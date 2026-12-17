@@ -14,7 +14,7 @@ assert summarize_tasks({})=={'total':0,'verified':0,'remaining':0,'model_calls':
 assert summarize_tasks({'x':{'status':'incomplete'}})['remaining']==1
 assert rows['a']=={'status':'verified','model_calls':3,'tokens':101}
 '''
-DASHBOARD = '''import json,tempfile
+DASHBOARD = '''import json,tempfile,re
 from pathlib import Path
 from project_runner import Project
 from project_dashboard import render
@@ -25,9 +25,10 @@ with tempfile.TemporaryDirectory() as tmp:
     m=b/'project.json';m.write_text(json.dumps({'tasks':[{'id':'a','objective':'Example <test>','depends':[],'verify_python':'check.py'},{'id':'b','objective':'Another task','depends':['a'],'verify_python':'check.py'}]}))
     p=Project(w,m,b);data=p.load();data['tasks']['a'].update(status='verified',model_calls=4,tokens=123);p.save(data)
     page=render(p,p.state/'dashboard.html').read_text(encoding='utf8')
-    assert 'Remaining tasks<strong>1</strong>' in page
-    assert 'Historically verified<strong>1/2</strong>' in page
-    assert 'Model calls<strong>4</strong>' in page and 'Generated tokens<strong>123</strong>' in page
+    expected=['Remaining tasks<strong>1</strong>','Historically verified<strong>1/2</strong>','Model calls<strong>4</strong>','Generated tokens<strong>123</strong>']
+    missing=[fragment for fragment in expected if fragment not in page]
+    actual=re.findall(r'<div class="metric">(.*?)</div>',page,re.S)
+    assert not missing, 'Missing expected metric fragments: '+repr(missing)+'; actual metric fragments: '+repr([v[:180] for v in actual[:10]])
     assert 'Example &lt;test&gt;' in page and 'Example <test>' not in page
     import project_dashboard
     with patch.object(project_dashboard,'summarize_tasks',wraps=summarize_tasks) as summary:

@@ -455,3 +455,30 @@ python jarvis.py
 The previous metrics queue remains an archived evaluation of the older committed snapshot. Do not rerun its dashboard task or apply its proposal to the new release; both reporting components are now in main. The historical engineering demo is no longer an appropriate fresh feature-generation exercise against this version.
 
 Validation: all 27 tests passed in 8.445 seconds, consisting of the original 24 component regressions and three reporting tests, including both original acceptance contracts. The source was tested in a local Linux copy; Windows UI rendering has not been verified. No new model, inference runtime, execution permissions, or automatic installation mechanisms were introduced.
+
+## V10.1: exact-source review, structured patch proposals, and offline coding curriculum
+
+The previous dashboard failure was an incorrect local-model implementation, not an unsolvable software defect. Important source text could be omitted by long-line pagination, exact-string edits repeatedly failed to match, and the dashboard verifier did not report the actual metric values.
+
+source_review.py now provides exact character-bounded source windows, including line and column continuations for long lines, and SHA-256-pinned line-range patch previews. It handles repeated source text, multiple non-overlapping replacements, CRLF, and Python syntax validation without writing or executing the proposed code. The explicit read-only --review-tools mode of agent.py exposes inspect_source and preview_lines for human-directed source review, with no edit/write, execution or MCP tools. The ordinary writable execution routes remain unchanged. Use the generated diff as a proposal for separate human review and testing.
+
+The dashboard verifier retains the previous required HTML fragments and now reports all missing expected metric fragments together with the actual rendered metric fragments. A deliberately incorrect metric is covered by a regression test. Old queue contracts remain pinned to their original verifier bytes.
+
+```powershell
+git pull --ff-only
+python -m unittest test_source_review test_coding_curriculum test_project_metrics -v
+python source_review.py --root . inspect project_dashboard.py --start 25
+```
+
+For a human-directed review of another local project, use agent.py with --workspace <project directory> --review-tools and a specific review objective. Do not combine this mode with --write, verification commands or MCP. Read-only proposals are not verified implementations.
+
+coding_curriculum.py exports eight manually authored supervised Python coding examples and four separate evaluation prompts with independent checks. These are a seed corpus, not sufficient training data for a reliable coding model. The reference implementations pass their checks and the defective original implementations fail. No model weights have been trained or changed, and no model-output execution, training loop, or automatic model installation is included.
+
+```powershell
+$corpus = "E:\LocalAI\coding-corpus-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+python coding_curriculum.py --export "$corpus"
+```
+
+Actual supervised tuning requires a compatible trainable checkpoint, an adequate training environment, a substantially larger reviewed dataset and a held-out evaluation. The existing inference GGUF and current 4 GB GPU are not evidence of sufficient training resources.
+
+Validation: 57 targeted tests ran in 9.947 seconds, 56 passed and one Windows-only junction test skipped. Real local-model use of the new review tools and Windows runtime behavior have not been validated. The full repository test suite was not run. Existing model weights, inference settings, and execution permissions remain unchanged.
