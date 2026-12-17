@@ -66,3 +66,18 @@ The probe reuses the already downloaded Qwen3.5-9B checkpoint at the default pat
 The staged 9B executor now defaults to --reasoning-budget 96 (verified in the pinned upstream server documentation, checked against the installed executable's help at startup) and a total maximum of 512 generated tokens per request. Optional arguments on evaluate_v7.py and orchestrator.py: --fallback-depth 0/1/2, --fallback-reasoning-budget, --fallback-output. Enable MTP only after its probe succeeds. The 4B launch parameters and token caps are unchanged. Truncated responses cannot execute partially generated tool calls. These limits can trade away reasoning quality; the larger model remains experimental.
 
 Local validation for V7.2: five new mocked tests passed; 53 passed and one platform-specific skip in the locally available regression suite. GPU tests and real 9B inference remain pending. The V7.1 boundary-recovery behavior was confirmed on the target laptop (zero new inference calls).
+
+## V7.3: strategic advisor routing
+
+Live 9B probe at 18 GPU layers: MTP2 improved code generation from 4.32 to 9.02 tokens/s and tool generation from 3.94 to 10.21 tokens/s. Both native tool-call probes passed. The 64-token code prefixes matched, but were incomplete; this does not establish coding accuracy. The MTP2 run peaked at 3317 MiB VRAM and 68 C. Those short measurements do not establish sustained thermal performance. MTP2 is now the fallback default for the tested 9B model; use --fallback-depth 0 for other models without MTP.
+
+Optional --advisor mode escalates to a single read-only 9B consultation after the fast and deep 4B stages fail to finish. The 9B receives bounded current source, the objective and recent verification evidence without tool schemas or the full conversation. Its output is capped at 320 tokens including a 96-token reasoning budget. Partial or tool-call responses are discarded. The 9B server then exits; the 4B implements justified recommendations under the original permissions. CPU-side verification remains authoritative. No additional downloads, dependencies or change to the fast model. Advisor-first is a fresh evaluation option to force the handoff even when 4B could solve the task unaided.
+
+```powershell
+$model = "E:\LocalAI\models\tournament\unsloth--Qwen3.5-9B-MTP-GGUF\Qwen3.5-9B-Q4_K_M.gguf"
+python evaluate_v7.py --advisor-first --fallback-model "$model" --allow-execute-generated-code --budget-min 3
+```
+
+Normal tasks: add --advisor --fallback-model "$model" to orchestrator.py. The evaluator uses a new fixture; it does not repeat the earlier suite. The time budget is soft, and model loading, cooling and authorized verification may extend it. The advisory step may fail or run out of budget; it cannot modify files. Generated code is still not sandboxed.
+
+Local software validation: 60 tests executed, 59 passed, one Windows-only skip, zero failures. Six new tests cover current-source retrieval, blocked secret paths, advisory output validation, one-server handoff, avoiding unnecessary consultation and rejected tool requests. Live handoff and benefit versus the fast model remain unverified.

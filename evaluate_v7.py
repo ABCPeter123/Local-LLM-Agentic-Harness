@@ -14,13 +14,17 @@ def main():
     p.add_argument('--budget-min',type=float,default=3);p.add_argument('--fallback-model',type=Path)
     p.add_argument('--larger-only',action='store_true');p.add_argument('--fallback-layers',type=int,default=18);p.add_argument('--allow-execute-generated-code',action='store_true')
     p.add_argument('--resume-run',type=Path,help='Resume an existing evaluation directory without recreating its files')
-    p.add_argument('--fallback-depth',type=int,choices=(0,1,2),default=0)
+    p.add_argument('--fallback-depth',type=int,choices=(0,1,2),default=2)
+    p.add_argument('--advisor',action='store_true')
+    p.add_argument('--advisor-first',action='store_true',help='Fresh test: one larger-model review followed by fast execution')
     p.add_argument('--fallback-reasoning-budget',type=int,default=96)
     p.add_argument('--fallback-output',type=int,default=512)
     a=p.parse_args()
     if not a.allow_execute_generated_code:p.error('Generated code runs with your OS privileges; explicit authorization required')
     if not 0<a.budget_min<=15 or not 0<=a.fallback_layers<=99:p.error('Invalid budget or layer count')
-    if a.larger_only and not a.fallback_model:p.error('--larger-only requires --fallback-model')
+    if (a.larger_only or a.advisor or a.advisor_first) and not a.fallback_model:p.error('Model mode requires --fallback-model')
+    if a.larger_only and (a.advisor or a.advisor_first):p.error('Choose executor or advisor mode')
+    if a.resume_run and a.advisor_first:p.error('Advisor-first requires a fresh fixture')
     name,task,files,test=next(c for c in CASES if c[0]==a.case)
     root=a.root.resolve();base=root/'agent-evaluation-v7'
     if a.resume_run and a.larger_only:p.error('Use a fresh fixture for larger-only evaluation')
@@ -40,7 +44,7 @@ def main():
         r=run_staged(ws,task,state/'checkpoint.json',root,a.port, fallback=a.fallback_model,
                      fallback_layers=a.fallback_layers,budget_seconds=a.budget_min*60,larger_only=a.larger_only,resume=bool(a.resume_run),
                      fallback_depth=a.fallback_depth,fallback_reasoning_budget=a.fallback_reasoning_budget,
-                     fallback_output=a.fallback_output)
+                     fallback_output=a.fallback_output,advisor=a.advisor,advisor_first=a.advisor_first)
     finally:ws.db.close()
     atomic(out/('results-resumed.json' if a.resume_run else 'results.json'),json.dumps(r,indent=2,ensure_ascii=False).encode());print(json.dumps(r,indent=2));print('Results:',out)
     return 0 if r['status']=='verified' else 2
