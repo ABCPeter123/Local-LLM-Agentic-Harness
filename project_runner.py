@@ -87,7 +87,8 @@ class Project:
         if audit_path.exists() and json.loads(audit_path.read_text(encoding='utf8')).get('status') in ('failed','checking'): return []
         return [name for name,task in self.tasks.items() if rows[name]['status']=='pending' and all(rows[d]['status']=='verified' for d in task['depends'])]
 
-    def run(self, max_tasks=2, task_seconds=180, retry=None, fallback=None, port=8081, runner=run_staged, accept_test_pass=False, verified_memory=False, regression_check=False):
+    def run(self, max_tasks=2, task_seconds=180, retry=None, fallback=None, port=8081, runner=run_staged, accept_test_pass=False, verified_memory=False, regression_check=False, reuse_passing=False):
+        if reuse_passing and not accept_test_pass:raise ValueError('Reuse requires explicit test-based acceptance')
         with project_lock(self.lock_state):
             from project_repair import guard_maintenance
             guard_maintenance(self)
@@ -112,6 +113,28 @@ class Project:
                     saved=json.loads(cp.read_text(encoding='utf8'))
                     if saved.get('pending') or saved.get('status') in ('verified','completed_unverified'): raise RuntimeError('Checkpoint needs manual inspection; no automatic replay')
                 elif cp.exists(): raise RuntimeError('Unexpected checkpoint; inspect local state')
+                if reuse_passing and not resume:
+                    from project_audit import run_check, mark_dirty
+                    row.update(status='running');self.save(data)
+                    if regression_check:mark_dirty(self)
+                    check=run_check(self,name)
+                    print('Existing-code verification:',name,check['status'],flush=True)
+                    if check['exit']==0:
+                        row.update(status='verified',verification=0,adopted=True,model_calls=0,tokens=0,
+                                   last_answer='Existing code passed the newly approved acceptance check.',precheck=check)
+                        self.save(data);completed+=1
+                        if regression_check:
+                            from project_audit import audit
+                            if audit(self,data)['status']=='failed':break
+                        continue
+                    if check['exit'] is None:
+                        row.update(status='interrupted',verification=None,last_answer='Existing-code verifier could not run.',precheck=check)
+                        self.save(data)
+                        if regression_check:
+                            from project_audit import audit
+                            audit(self,data)
+                        break
+                    row['precheck']=check
                 row.update(status='running',attempts=row['attempts']+1,checkpoint=str(cp)); self.save(data)
                 if regression_check:
                     from project_audit import mark_dirty
@@ -157,10 +180,12 @@ def main():
     p.add_argument('--regression-check',action='store_true',help='Run previous acceptance checks before and after each verified task')
     p.add_argument('--output',type=Path,help='Local HTML dashboard output outside the workspace')
     p.add_argument('--verified-memory',action='store_true',help='Store and retrieve local historical verification receipts for this workspace')
+    p.add_argument('--reuse-passing',action='store_true',help='Verify existing code for new eligible tasks before loading a model; requires --accept-test-pass')
     p.add_argument('--accept-test-pass',action='store_true',help='Treat passing authorized tests as sufficient acceptance when no recorded plan steps remain')
     p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
     if not 1<=a.max_tasks<=10 or not 0<a.task_budget_min<=15:p.error('Invalid task budget')
     if a.action in ('run','audit','repair') and not a.allow_execute_generated_code:p.error('Explicit execution authorization required; generated code is not sandboxed')
+    if a.reuse_passing and (a.action!='run' or not a.accept_test_pass):p.error('--reuse-passing requires run and --accept-test-pass')
     if not a.manifest.is_file():p.error('Manifest missing; complete plan/contract approval before running the project')
     project=Project(a.workspace,a.manifest,a.root)
     if a.action=='repair':
@@ -178,7 +203,7 @@ def main():
         from project_dashboard import render
         output=a.output or project.state/'dashboard.html'
         print('Dashboard:',render(project,output));return 0
-    data=project.run(a.max_tasks,a.task_budget_min*60,a.retry,a.fallback_model,a.port,accept_test_pass=a.accept_test_pass,verified_memory=a.verified_memory,regression_check=a.regression_check) if a.action=='run' else project.load()
+    data=project.run(a.max_tasks,a.task_budget_min*60,a.retry,a.fallback_model,a.port,accept_test_pass=a.accept_test_pass,verified_memory=a.verified_memory,regression_check=a.regression_check,reuse_passing=a.reuse_passing) if a.action=='run' else project.load()
     print(json.dumps(data,indent=2));print('Ready:',project.ready(data));print('Local state:',project.state)
     audit_path=project.state/'audit.json'
     if a.action=='run' and audit_path.exists() and json.loads(audit_path.read_text(encoding='utf8')).get('status') in ('failed','checking'):return 2
