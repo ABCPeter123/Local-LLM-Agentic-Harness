@@ -1,21 +1,43 @@
-# Local Agent V6: targeted context and verified multi-step work
+# Local LLM Agentic Harness: V7
 
-Extract `agent-v6` into `E:\LocalAI`. Preserve V5. V6 reuses the same PascalForge b13171 runtime and Qwen3.5-4B Q4_0 MTP2 weights, 8192 context, full offload, 128/64 batching and Q8 KV cache. No new downloads or dependencies. Stop other inference servers before running. Thermal cutoff remains 85 C.
+Source-only repository. Keep models, runtimes, caches, benchmarks, agent state and logs under E:\LocalAI outside this checkout. Do not commit local secrets or MCP credentials.
 
-```powershell
-cd E:\LocalAI\agent-v6
-python -m unittest test_agent test_adaptive test_smart -v
-python evaluate_v6.py --allow-execute-generated-code --budget-min 4
-```
+V7 preserves the winning PascalForge b13171, Qwen3.5-4B Q4_0 MTP2, full GPU offload, 8192 context, 128/64 batch and Q8 cache. No downloads by default.
 
-The paired test runs three tasks in both V5-compatible mode and V6 mode, alternating order, on freshly generated independent fixtures. Four-minute soft budget is checked between tasks; in-progress calls or verification may exceed it. For only three V6 runs use `--v6-only --budget-min 3`. Tests execute generated Python with your account privileges, not in a sandbox. Use a disposable account or VM for isolation. The trusted tests are outside editable workspace. Results and checkpoint records are under `E:\LocalAI\agent-evaluation-v6`. `paired.json` compares completed pairs; `results.json` is written after each task. An interrupted run may have only results.json.
-
-V6 supplies up to three small complete relevant source files, with exact revision hashes, in the initial context. Maximum source section budget is 2400 characters. Files outside the budget are not considered read for edits. It preserves stale-file checks, restricted paths, reparse-point protections and backups. The lexical index remains bounded and may miss relevant files. Empty workspaces receive an explicit direct-creation hint. The recall tool is omitted initially if no saved notes exist and the task does not request memory. Equivalent list/search requests normalize their default paths; search keys are case-insensitive. When the model records a plan, a final answer with outstanding steps receives up to two corrective prompts, then the task remains incomplete. This is a self-reported plan, not an independent proof that requirements are satisfied. Existing test gate still runs. Failure evidence is retained during context compaction. Neither passing tests nor plan status prove full correctness. No model routing changes or new larger model are included.
+## Quick start
 
 ```powershell
-python agent.py "Fix the failing tests" --workspace "E:\MyProject" --write --verify-python tests.py
+cd E:\LocalAI\Local-LLM-Agentic-Harness
+python -m unittest test_agent test_adaptive test_smart test_orchestrator -v
+python evaluate_v7.py --allow-execute-generated-code --budget-min 3
 ```
 
-Use `--no-smart` to select V5 behavior, or `--no-adaptive` to disable adaptive features as well. New V6 checkpoints record the selected mode; do not mix modes on resume. Optional existing GGUF fallback remains available via `--fallback-model`, `--fallback-layers`, `--fallback-steps`; it is not yet live validated. `evaluate.py` remains the original V5 suite; use `evaluate_v6.py` for the new features. MCP remains optional and explicitly approved. The existing runtime and tuned parameters are not automatically modified.
+The default evaluation tests the previously interrupted three-file order-policy case only. Generated code runs with your OS privileges, not in an OS sandbox. Use a disposable account or VM for isolation.
 
-Local software tests: 40 passed, one Windows-only junction test skipped, zero failures (Linux). Windows/live-model results still pending. The paired test is a small screening study, not a statistical guarantee of improvement.
+## Staged execution
+
+Fast executor: six calls. Deeper same-model reasoning: six additional calls. Optional larger local GGUF: ten additional calls. One server at a time; stage transitions reload the engine and lose KV cache. Adaptive thinking can also activate during the fast stage. Task files, receipts, verification and checkpoint state persist. Passing tests does not prove general correctness.
+
+At 80 C the agent checks for cooling to 75 C before generation; the existing 85 C cutoff stays active. One automatic restart per stage after a measured thermal cutoff, provided no tool operation is pending. Telemetry failures stop rather than trigger a restart. Retries share the stage call budget. The wall-time budget is soft: server startup, cooldown, tokenization and verification may extend it.
+
+## Optional stronger model
+
+```powershell
+python prepare_reasoner.py --download
+```
+
+This explicitly authorizes downloading the approximately 5.87 GB Qwen3.5-9B Q4_K_M candidate, with checksum validation and existing model reuse. Run the larger-model-only test command printed by the downloader. To test routing, use the same path with evaluate_v7.py --fallback-model instead. Initial fallback uses 18 GPU layers and no MTP. Performance, memory compatibility and reasoning improvements remain unverified on the target laptop.
+
+## Real work
+
+```powershell
+python orchestrator.py "Fix the failing tests" --workspace "E:\MyProject" --write --verify-python tests.py --budget-min 3
+```
+
+Use --resume with a checkpoint from the same workspace state directory and the same task, permissions and verification command. Unresolved tool operations require manual inspection, not automatic replay. Never run concurrent model servers. Original agent.py and evaluate_v6.py commands remain available. For V6 details see V6.md.
+
+## Validation
+
+Local Linux software suite: 50 passed, one Windows-only test skipped. Actual CUDA inference, thermal recovery, and larger-model routing still need live Windows validation.
+
+Model source: https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/blob/main/Qwen3.5-9B-Q4_K_M.gguf

@@ -31,6 +31,15 @@ def command(root,port,helptext,depth=2,config=None,model=None,layers=99):
         cmd.extend([k,str(v)])
     return cmd+flags
 
+class ThermalStop(RuntimeError):
+    """A measured over-temperature event, eligible for bounded recovery."""
+
+
+def check_guard(guard):
+    if guard.reason.startswith('Temperature reached '): raise ThermalStop(guard.reason)
+    if guard.reason: raise RuntimeError(guard.reason)
+
+
 @contextlib.contextmanager
 def server(root,port=8081,limit=85,model=None,layers=99,depth=2):
     root=Path(root).resolve(); ensure_port(port)
@@ -42,14 +51,19 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2):
     if idle is None or idle>1200: raise RuntimeError('GPU memory telemetry missing or other model servers are active')
     key=secrets.token_hex(24); cmd=command(root,port,helptext,depth=depth,model=model,layers=layers)+['--api-key',key]
     logs=root/'agent-logs'; logs.mkdir(parents=True,exist_ok=True)
-    with (logs/(time.strftime('%Y%m%d-%H%M%S')+'-server.log')).open('w',encoding='utf8') as log:
+    with (logs/(time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'-server.log')).open('w',encoding='utf8') as log:
         proc=subprocess.Popen(cmd,cwd=str(exe.parent),stdout=log,stderr=subprocess.STDOUT)
         try:
             with u.ThermalGuard(proc,limit) as guard:
-                api=u.API(port,key); api.ready(proc)
-                print('Fallback inference server ready.' if model else 'Winning inference server ready.',flush=True)
-                yield api
-                if guard.reason: raise RuntimeError(guard.reason)
+                api=u.API(port,key); api.thermal_guard=guard
+                try:
+                    api.ready(proc)
+                    print('Fallback inference server ready.' if model else 'Winning inference server ready.',flush=True)
+                    yield api
+                except Exception:
+                    check_guard(guard)
+                    raise
+                check_guard(guard)
         finally:
             if proc.poll() is None:
                 proc.terminate()

@@ -1,5 +1,5 @@
-﻿*
+*
 !/*.py
-!README.md
-!*.example.json
-!.gitignore
+!/*.md
+!/*.example.json
+!/.gitignore

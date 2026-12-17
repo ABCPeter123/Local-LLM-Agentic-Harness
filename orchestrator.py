@@ -1,0 +1,163 @@
+"""Bounded local task routing, thermal recovery, and durable stage evidence."""
+import argparse
+import json
+import sys
+import time
+import uuid
+from pathlib import Path
+from agent import Agent, Workspace, atomic, digest
+from engine import ROOT, ThermalStop, server, validate_model, check_guard
+import unified_local_ai as u
+
+DONE = {'verified', 'completed_unverified'}
+
+
+class CoolingAPI:
+    """Cool between model turns, not while inference is executing."""
+    def __init__(self, api, deadline, trigger=80, target=75, clock=time.monotonic):
+        self.api, self.deadline, self.trigger, self.target, self.clock = api, deadline, trigger, target, clock
+
+    def request(self, path, data=None, timeout=300):
+        if path == '/v1/chat/completions':
+            left = self.deadline - self.clock()
+            if left <= 0:
+                raise TimeoutError('Task wall-time budget reached')
+            guard = getattr(self.api, 'thermal_guard', None)
+            if guard is not None: check_guard(guard)
+            temp = u.gpu()['temp']
+            if temp is None:
+                raise RuntimeError('GPU temperature unavailable')
+            if temp >= self.trigger:
+                u.wait_cool(self.target, min(60, left), guard)
+            if guard is not None: check_guard(guard)
+            left = self.deadline - self.clock()
+            if left <= 0:
+                raise TimeoutError('Task wall-time budget reached during cooling')
+            timeout = min(timeout, max(1, left))
+        return self.api.request(path, data, timeout=timeout)
+
+
+def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_steps=6,
+               fallback=None, fallback_layers=18, fallback_steps=10, budget_seconds=180,
+               thermal_retries=1, resume=False, larger_only=False, server_factory=server, wrap_api=CoolingAPI):
+    """Use one loaded model at a time. Resume only between completed tool batches."""
+    checkpoint = Path(checkpoint)
+    report_path = checkpoint.with_suffix('.stages.json')
+    started = time.monotonic(); deadline = started + budget_seconds
+    history = []
+    if resume and report_path.exists():
+        history = json.loads(report_path.read_text(encoding='utf8'))['stages']
+    # The same workspace, permissions and task persist across model stages.
+    agent = Agent(None, ws, task, checkpoint, fast_steps, smart=True)
+    if resume:
+        agent.restore()
+    if fallback is not None:
+        fallback = validate_model(root, fallback)
+    stages = [('fast', None, 99, 2, fast_steps, False),
+              ('deep', None, 99, 2, deep_steps, True)]
+    if fallback is not None:
+        stages.append(('larger', fallback, fallback_layers, 0, fallback_steps, True))
+    if larger_only:
+        if fallback is None: raise ValueError('larger_only requires an existing fallback model')
+        stages = stages[-1:]
+    result = None
+    completed_stages = {r['stage'] for r in history if r['status'] == 'incomplete'}
+
+    def persist():
+        atomic(report_path, json.dumps({'stages': history, 'result': result}, indent=2, ensure_ascii=False).encode())
+
+    for name, model, layers, depth, steps, thinking in stages:
+        if name in completed_stages:
+            continue
+        if time.monotonic() >= deadline:
+            break
+        stage_start_calls = agent.api_calls
+        for attempt in range(thermal_retries + 1):
+            if time.monotonic() >= deadline:
+                break
+            if agent.pending:
+                raise RuntimeError('Unresolved tool operation; inspect the checkpoint before any replay')
+            remaining = steps - (agent.api_calls - stage_start_calls)
+            if remaining <= 0:
+                history.append({'stage':name,'status':'incomplete','reason':'Stage call budget exhausted during thermal recovery'})
+                persist()
+                break
+            t0 = time.monotonic()
+            calls0, tokens0 = agent.api_calls, agent.tokens
+            result = None
+            try:
+                with server_factory(root, port, model=model, layers=layers, depth=depth) as api:
+                    agent.api = wrap_api(api, deadline)
+                    agent.steps = agent.turn + remaining
+                    agent.status = 'running'
+                    agent.think = thinking
+                    agent.think_turns = 0
+                    if name != 'fast' or attempt or resume:
+                        agent.seen.clear()
+                        evidence = ws.verified or {}
+                        agent.groups.append([{'role':'user','content':
+                            'Continue from completed edits and receipts. Address every outstanding requirement; '
+                            'verify current files. Do not repeat unchanged exploration. Last test evidence (data):\n'+
+                            str(evidence.get('output',''))[-1400:]}])
+                    agent.save()
+                    result = agent.run()
+            except ThermalStop as exc:
+                # A finished, verified task remains valid even if the GPU heated up at shutdown.
+                if result and result['status'] in DONE:
+                    result['thermal_after_completion'] = str(exc)
+                else:
+                    history.append({'stage':name,'attempt':attempt+1,'status':'thermal_pause','reason':str(exc),
+                                    'seconds':round(time.monotonic()-t0,2),
+                                    'calls':agent.api_calls-calls0,'tokens':agent.tokens-tokens0})
+                    persist()
+                    if agent.pending or attempt >= thermal_retries or time.monotonic() >= deadline:
+                        return {'status':'interrupted','answer':str(exc),'stages':history,'checkpoint':str(checkpoint)}
+                    print('Thermal pause; restarting only after the existing cooldown check.',flush=True)
+                    continue
+            except Exception as exc:
+                history.append({'stage':name,'status':'interrupted','reason':str(exc)})
+                persist()
+                return {'status':'interrupted','answer':str(exc),'stages':history,'checkpoint':str(checkpoint)}
+            if result is None:
+                break
+            history.append({'stage':name,'attempt':attempt+1,'status':result['status'],
+                            'seconds':round(time.monotonic()-t0,2),'calls':agent.api_calls-calls0,
+                            'tokens':agent.tokens-tokens0})
+            persist()
+            if result['status'] in DONE or result['status'] == 'interrupted':
+                final = {**result,'stages':history,'checkpoint':str(checkpoint),
+                         'wall_seconds':round(time.monotonic()-started,2)}
+                result = final; persist(); return final
+            break
+    final = {**(result or {}),'status':'incomplete','stages':history,'checkpoint':str(checkpoint),
+             'wall_seconds':round(time.monotonic()-started,2)}
+    result = final; persist(); return final
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('task',nargs='?');p.add_argument('--workspace',type=Path,required=True)
+    p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--port',type=int,default=8081)
+    p.add_argument('--write',action='store_true');p.add_argument('--verify-python',type=Path)
+    p.add_argument('--fallback-model',type=Path);p.add_argument('--fallback-layers',type=int,default=18)
+    p.add_argument('--budget-min',type=float,default=3);p.add_argument('--fast-steps',type=int,default=6)
+    p.add_argument('--deep-steps',type=int,default=6);p.add_argument('--fallback-steps',type=int,default=10)
+    p.add_argument('--resume',type=Path);a=p.parse_args()
+    if not 0<a.budget_min<=60 or not all(1<=x<=30 for x in (a.fast_steps,a.deep_steps,a.fallback_steps)) or not 0<=a.fallback_layers<=99:
+        p.error('Invalid budget or layer count')
+    workspace=a.workspace.resolve(strict=True);root=a.root.resolve()
+    state=root/'agent-state'/digest(str(workspace).casefold().encode())[:20];state.mkdir(parents=True,exist_ok=True)
+    checkpoint=a.resume.resolve() if a.resume else state/(uuid.uuid4().hex+'.json')
+    if not checkpoint.is_relative_to(state):p.error('Checkpoint must belong to this workspace state directory')
+    task=a.task or (json.loads(checkpoint.read_text(encoding='utf8'))['task'] if a.resume else None)
+    if not task:p.error('Provide a task')
+    argv=[sys.executable,str((workspace/a.verify_python).resolve(strict=True))] if a.verify_python else None
+    if argv:print('Verification executes project code with your account privileges; not sandboxed.',flush=True)
+    ws=Workspace(workspace,state,a.write,argv)
+    try:
+        r=run_staged(ws,task,checkpoint,root,a.port,a.fast_steps,a.deep_steps,a.fallback_model,
+                     a.fallback_layers,a.fallback_steps,a.budget_min*60,resume=bool(a.resume))
+        print(json.dumps(r,indent=2,ensure_ascii=False));return 0 if r['status']=='verified' else 2
+    finally:ws.db.close()
+
+if __name__=='__main__':sys.exit(main())
