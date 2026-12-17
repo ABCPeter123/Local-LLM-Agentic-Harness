@@ -399,3 +399,26 @@ python developer_lab.py --case relative-imports --route reasoner-compact --fallb
 The existing reasoner route remains unchanged for comparison. The compact route is intended to reduce exploration overhead, not increase inherent model intelligence. No automatic deployment or patch installation, no model weight or thermal setting changes.
 
 Validation: 19 targeted tests passed, including three new compact-context tests, existing smart-context and repair-context tests. The three new tests were rerun successfully with a real relative-import acceptance subprocess and a controlled reference edit, rather than a trivial passing verifier. The whole suite and real 9B latency improvement remain unverified.
+
+## V9.8: resumable engineering queue
+
+The live V9.7 compact reasoner trial passed all 16 regressions and import acceptance in three model calls, 674 tokens and 183.87 seconds. The V9.6 direct reasoner took seven calls, 1,014 tokens and 228.44 seconds. The compact route reduced calls by 57.1%, tokens by 33.5%, and wall time by 19.5% on this case. This closes the repeated relative-import benchmark sequence.
+
+The new engineering_queue.py supports a user-approved DAG of up to 12 engineering tasks on a flat, UTF-8, committed Python repository. It captures committed source rather than dirty working files. Each task receives a fresh separate candidate derived from the last accepted snapshot, explicit editable Python file scope (including creation of approved new files), a selected local model route, and pinned trusted verifier scripts. The regression verifier plus every previously accepted task verifier plus the current task verifier must pass in separate subprocesses before the next candidate becomes the queue's accepted head. Rejected candidates remain separate, dependent tasks stay pending, and unresolved or interrupted operations halt further execution for inspection. Source and verifier hashes are checked between steps. State and a cumulative Git-compatible proposal patch persist under LocalAI/engineering-queues. The live repository is not edited, deployed, or updated automatically. This is not an OS sandbox; candidate code runs with the operator's privileges.
+
+The included engineering_demo.py provides a new two-stage JARVIS feature backlog: create a reusable project-metrics module, then integrate it into the existing dashboard while preserving current behavior. Review its objectives and independent checks before approval.
+
+```powershell
+git pull --ff-only
+$model = "E:\LocalAI\models\tournament\unsloth--Qwen3.5-9B-MTP-GGUF\Qwen3.5-9B-Q4_K_M.gguf"
+$q = "E:\LocalAI\engineering-queues\jarvis-metrics-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+python engineering_queue.py demo --queue "$q" --approve
+python engineering_queue.py run --queue "$q" --model "$model" --budget-min 5 --max-tasks 2 --allow-execute-generated-code
+python engineering_queue.py status --queue "$q"
+```
+
+Use the same queue path and run command to resume remaining pending work after a normal bounded run. Interrupted or rejected tasks are not automatically replayed. A successful queue produces proposal.patch; inspect it before any separate installation decision.
+
+For a custom project, use init --source <repository> --manifest <trusted JSON> --queue <new queue directory> --approve. Manifest schema: regression (path to an external, self-contained trusted Python verifier) and tasks (array of objects with id, objective, depends, files, route, verify_python). Allowed routes: fast, reasoner, compact. Paths to verifiers are relative to the manifest, or absolute; they must be outside source. Verifiers run with the candidate as working directory and on sys.path, and must exit nonzero on failure. Files lists up to five top-level Python files per task, excluding test_ files. The queue is fixed at approval, not a model-generated or self-expanding task list. Nested repositories, automatic general-purpose planning, automatic patch installation, and live model validation of the new feature backlog are not implemented in this release.
+
+Validation: five queue integration tests passed in 23.502 seconds with controlled executor responses, actual Git repositories, and real independent verifier subprocesses. The tests cover resume, dependency ordering, scoped file creation, cumulative regression rejection, interruption counters, tamper detection, cycle rejection, and git apply --check. A broader reference run of the JARVIS feature backlog reached both stages but exceeded the environment's execution time limit; no full demo or full-suite pass is claimed. The actual 4B/9B feature-development results are still unknown. Existing models and thermal settings are unchanged.
