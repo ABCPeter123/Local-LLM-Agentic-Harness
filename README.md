@@ -234,3 +234,18 @@ For an existing draft with flattened list arguments, the revise action requires 
 The opt-in --reuse-passing runner option requires --accept-test-pass and the usual execution authorization. For a newly eligible task, the scheduler runs the pinned approved verifier before starting a model. A pass records a verified adopted task with zero model calls; a nonzero exit starts normal implementation. A verifier that cannot run stops the task instead of using additional inference. Regression auditing remains available and checks the previously accepted tasks after adoption. This can recover existing work under a corrected contract without rewriting passing code.
 
 Validation: all seven new tests passed, and the 13 existing contract and recovery tests passed with the new validation/compiler. A broader regression command exceeded its execution time limit; it did not provide a complete suite result. Separately, the exact four-task draft from the live log was rejected, migrated in a temporary workspace, and all four corrected verifiers passed against an independently written reference implementation with zero model calls. The user's actual local source has not been inspected or verified under the new contract. No inference model, runtime or thermal settings changed. Execution still imports generated Python under the user's OS privileges, not in a sandbox.
+
+## V8.8: interactive local project console
+
+V8.7 live recovery succeeded: all four corrected tasks, covering 15 distinct approved cases, passed existing-code verification and cumulative regression audits. No additional model calls, tokens, or source changes were needed.
+
+Launch the browser console for an existing approved project:
+```powershell
+git pull --ff-only
+$base = "E:\LocalAI\contract-demos\20261217-143322"
+python local_app.py --workspace "$base\workspace" --manifest "$base\approved-v2\project.json"
+```
+
+The console opens a session URL on 127.0.0.1:8765 (default inference port 8081). Use the printed complete URL if the browser does not open. Keep the session URL private. The registry persists in E:\LocalAI\agent-app, so later launches need only python local_app.py. Register other approved manifests from the sidebar. The console presents the dependency backlog, current project status, audit and repair reports, token counts and the last 24 KB of the latest job log, refreshed every 1.8 seconds. Select a project, execution settings and explicit authorization to run, retry, audit or repair. The underlying runner remains unchanged; it handles workspace locks, checkpoints, thermal protection, model routing, and verifier execution. No shell command field, remote binding, package downloads or external web requests. This is a project control interface, not an operating-system sandbox. Do not expose the service to other devices. A hard crash can require manual inspection of the console job state and workspace locks. Keep the terminal open during a job; normal shutdown waits for the child process rather than forcibly stopping it. V8.8 registers approved manifests only; objective drafting and approval remain separate CLI steps.
+
+Validation: all five new console tests passed on the local checkout, including an actual subprocess run with zero-call code adoption, persistent registry/job receipts, manifest pinning, rejection of invalid execution options and unauthorized HTTP requests, and loopback host/origin checks. The broader regression command hit its time limit; no complete suite result is claimed. Browser behavior and Windows launch still require live validation. No inference settings changed.
