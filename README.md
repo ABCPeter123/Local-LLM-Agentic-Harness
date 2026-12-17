@@ -268,3 +268,20 @@ Mic activates the installed Windows System.Speech recognizer for one bounded dic
 Chat history (last 40 messages displayed), draft registry and job receipts persist locally in agent-app; new workspaces are under jarvis-projects. Clear chat removes the active conversation history, not archived job request/result files. Those files can contain private messages and metadata. Keep the local session URL and project state private. Execution still uses the user's OS permissions and existing explicit approval controls, not a sandbox.
 
 Validation: ten combined JARVIS and existing console unit tests passed, including mocked inference, persistent conversation, revision-bound contract approval and actual subprocess code adoption. Python compilation and JavaScript syntax checks passed. Browser smoke testing was blocked by the execution environment's navigation restrictions; the broader test command exceeded its time limit. The live Windows interface, microphone, local synthesis and real model conversation remain unverified. No model downloads or thermal setting changes.
+
+## V9.0: repository maintenance lab and targeted symbol retrieval
+
+The next development priority is actual software engineering performance, not additional interface features. The new developer_lab.py evaluates proposed repairs to selected JARVIS components in separate copies of the committed source. It never applies a patch to the active installation. The two initial tasks concern iterator support in memory_rank.py and relative Python import resolution in project_graph.py.
+
+```powershell
+git pull --ff-only
+python developer_lab.py --case memory-iterables --route fast --budget-min 3 --allow-execute-generated-code
+```
+
+The lab checks the original regression suite and confirms the new acceptance case fails before starting inference. Candidate editing tools are restricted to the task's existing target file. Each candidate receives an independent acceptance and regression recheck, and only a passing candidate with exactly the intended file changed receives a proposed patch. The original working tree is not edited. Reports, candidate source and proposed patches remain under E:\LocalAI\developer-lab. Review changes before applying them.
+
+Use --case relative-imports for the other task. Use --route compare --fallback-model with the existing 9B GGUF to compare the fast route against 9B-assisted routing on identical initial source. The soft budget is per trial. Test subprocesses and model startup can add time. This is a bounded maintenance benchmark, not unrestricted self-modification or a security sandbox: explicitly authorized candidate Python still runs with your OS privileges.
+
+Source preparation now recognizes explicitly named top-level Python functions in larger files. It includes complete bounded symbol excerpts, accurate line numbers and the file revision instead of forcing an extra full-file read. Stale edits remain rejected.
+
+Validation: five new maintenance/retrieval tests, eleven smart-context tests, and sixteen component tests passed locally. The maintenance test used a controlled reference repair and rejected a false success claim through real subprocess checks. Both acceptance cases reject the original code. Real local model repairs and any intelligence gains must still be measured on the target Windows machine. Model weights, thermal safeguards and inference settings have not changed.

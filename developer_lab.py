@@ -1,0 +1,146 @@
+"""Bounded repository maintenance benchmark. Produces proposals, never applies or deploys them."""
+import argparse
+import difflib
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zipfile
+from pathlib import Path
+from agent import Workspace, atomic, digest
+from engine import ROOT, validate_model
+from orchestrator import run_staged
+
+HERE=Path(__file__).resolve().parent
+CASES={
+    'memory-iterables':('memory_rank.py','Make memory_rank.rank(query, documents) accept any finite iterable of document strings, including one-shot iterators and empty iterables, for both empty and nonempty queries. Preserve list ranking results, order, and all existing behavior. Edit only memory_rank.py.'),
+    'relative-imports':('project_graph.py','Fix project_graph.resolve: Python relative imports may not ascend beyond the top-level package; root-level relative imports must not resolve. Keep valid sibling and parent package imports, absolute imports, JS behavior, and ambiguity handling unchanged. Edit only project_graph.py.')}
+
+
+class CandidateWorkspace(Workspace):
+    def __init__(self,root,state,allowed,verify):
+        super().__init__(root,state,True,verify,approval=lambda _:False)
+        self.allowed=allowed
+    def _call(self,n,a):
+        if n=='write_file':raise ValueError('Maintenance case permits no new source files')
+        if n=='edit_file' and self.path(a['path']).relative_to(self.root).as_posix()!=self.allowed:
+            raise ValueError('Edit restricted to '+self.allowed)
+        return super()._call(n,a)
+
+
+def committed_files(source):
+    def git(*args):return subprocess.run(['git','-C',str(source),*args],check=True,capture_output=True,timeout=20).stdout
+    revision=git('rev-parse','HEAD').decode().strip()
+    raw=git('archive','--format=zip',revision)
+    if len(raw)>5_000_000:raise ValueError('Source archive exceeds lab limit')
+    files={};total=0
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        for info in z.infolist():
+            name=info.filename
+            if '/' in name or '\\' in name or name.startswith('.') or not (name.endswith('.py') or name.endswith('.md') or name.endswith('.example.json')):continue
+            mode=info.external_attr>>16
+            if info.is_dir() or stat.S_ISLNK(mode):raise ValueError('Unexpected source archive entry')
+            total+=info.file_size
+            if total>3_000_000 or len(files)>=200:raise ValueError('Source snapshot exceeds lab limit')
+            files[name]=z.read(info)
+    if not {'agent.py','memory_rank.py','project_graph.py','test_project_graph.py','test_project_upgrade.py','test_solution_memory.py','developer_checks.py'}<=files.keys():raise ValueError('Expected committed JARVIS source files')
+    return revision,files
+
+
+def write_snapshot(path,files):
+    path.mkdir(parents=True,exist_ok=False)
+    for name,data in files.items():(path/name).write_bytes(data)
+
+
+def changes(path,files):
+    found={}
+    for p in path.iterdir():
+        if p.is_symlink() or getattr(p.lstat(),'st_file_attributes',0)&0x400:raise ValueError('Unexpected link in candidate')
+        if p.name=='__pycache__' and p.is_dir():continue
+        if not p.is_file():raise ValueError('Unexpected candidate directory: '+p.name)
+        if p.stat().st_size>1_000_000:raise ValueError('Oversized candidate file')
+        found[p.name]=p.read_bytes()
+    return sorted(k for k in found.keys()|files.keys() if found.get(k)!=files.get(k))
+
+
+def check_argv(driver,case,mode,workspace):
+    return [sys.executable,'-I','-B',str(driver),case,mode,'--workspace',str(workspace)]
+
+
+def check(driver,case,mode,workspace):
+    start=time.monotonic()
+    try:
+        with tempfile.TemporaryFile() as f:
+            r=subprocess.run(check_argv(driver,case,mode,workspace),cwd=workspace,stdout=f,stderr=subprocess.STDOUT,timeout=90,shell=False)
+            f.seek(0,2);f.seek(max(0,f.tell()-5000));out=f.read().decode('utf8','replace')
+        return {'exit':r.returncode,'seconds':round(time.monotonic()-start,3),'output':out}
+    except (OSError,subprocess.TimeoutExpired) as exc:return {'exit':None,'seconds':round(time.monotonic()-start,3),'output':str(exc)}
+
+
+def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner=run_staged):
+    target,objective=CASES[case];candidate=base/route;write_snapshot(candidate,files);state=base/(route+'-state')
+    ws=CandidateWorkspace(candidate,state,target,check_argv(driver,case,'all',candidate));start=time.monotonic()
+    try:
+        opts={'fallback':fallback,'advisor':True} if route=='adaptive' else {}
+        result=runner(ws,objective,state/'checkpoint.json',root=root,port=port,budget_seconds=budget,accept_test_pass=True,**opts)
+    except Exception as exc:result={'status':'interrupted','answer':str(exc)}
+    finally:ws.db.close()
+    report={'route':route,'executor_status':result.get('status'),'model_calls':result.get('model_calls',0),'tokens':result.get('tokens',0),'inference_wall_seconds':round(time.monotonic()-start,2),'status':'rejected'}
+    checkpoint=state/'checkpoint.json'
+    if checkpoint.exists() and json.loads(checkpoint.read_text(encoding='utf8')).get('pending'):
+        report['reason']='Unresolved operation; inspect candidate';return report
+    try:
+        delta=changes(candidate,files);report['changed_files']=delta
+        if delta!=[target]:report['reason']='Expected only approved target file to change';return report
+        report['independent_check']=check(driver,case,'all',candidate)
+        if changes(candidate,files)!=[target]:report['reason']='Candidate scope changed during verification';return report
+        if report['independent_check']['exit']!=0:report['reason']='Independent tests failed';return report
+        old=files[target].decode('utf8').splitlines(keepends=True);new=(candidate/target).read_bytes().decode('utf8').splitlines(keepends=True)
+        patch=''.join(difflib.unified_diff(old,new,fromfile='a/'+target,tofile='b/'+target))
+        path=base/(route+'.patch');path.write_text(patch,encoding='utf8');report.update(status='proposal_ready',patch=str(path))
+    except (OSError,ValueError,UnicodeError) as exc:report['reason']=str(exc)
+    return report
+
+
+def run_lab(source,root,case,route,budget=180,port=8081,fallback=None):
+    source=Path(source).resolve(strict=True);root=Path(root).resolve(strict=True)
+    if root.is_relative_to(source):raise ValueError('Lab state must be outside source repo')
+    if route in ('adaptive','compare'):
+        if fallback is None:raise ValueError('Adaptive/compare requires existing 9B GGUF')
+        fallback=validate_model(root,fallback)
+    revision,files=committed_files(source);base=root/'developer-lab'/uuid.uuid4().hex;base.mkdir(parents=True)
+    # Driver copied from the committed snapshot, outside all writable candidate workspaces.
+    driver=base/'pinned_checks.py';driver.write_bytes(files['developer_checks.py']);driver_hash=digest(driver.read_bytes())
+    baseline=base/'baseline';write_snapshot(baseline,files)
+    report={'source_revision':revision,'case':case,'route':route,'driver_sha':driver_hash,'status':'baseline','trials':[]}
+    def save():atomic(base/'report.json',json.dumps(report,indent=2,ensure_ascii=False).encode())
+    report['baseline_regression']=check(driver,case,'regression',baseline)
+    report['baseline_acceptance']=check(driver,case,'acceptance',baseline);save()
+    if report['baseline_regression']['exit']!=0:report['status']='baseline_regression_failed';save();return base,report
+    if report['baseline_acceptance']['exit']!=1:
+        report['status']='already_passes' if report['baseline_acceptance']['exit']==0 else 'baseline_acceptance_error';save();return base,report
+    if changes(baseline,files) or digest(driver.read_bytes())!=driver_hash:raise ValueError('Baseline or pinned checker changed')
+    for selected in (('fast','adaptive') if route=='compare' else (route,)):
+        if digest(driver.read_bytes())!=driver_hash:raise ValueError('Pinned checker changed')
+        print('Developer trial:',case,selected,flush=True)
+        row=run_trial(base,files,driver,case,selected,root,port,budget,fallback)
+        if digest(driver.read_bytes())!=driver_hash:raise ValueError('Pinned checker changed')
+        report['trials'].append(row);save()
+        if row.get('executor_status')=='interrupted':break
+    report['status']='proposal_ready' if any(r['status']=='proposal_ready' for r in report['trials']) else 'no_verified_proposal';save()
+    return base,report
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--case',choices=CASES,default='memory-iterables');p.add_argument('--route',choices=('fast','adaptive','compare'),default='fast');p.add_argument('--source',type=Path,default=HERE);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--port',type=int,default=8081);p.add_argument('--budget-min',type=float,default=3);p.add_argument('--fallback-model',type=Path);p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
+    if not a.allow_execute_generated_code:p.error('Explicit authorization required: candidate Python runs with your OS permissions, not in a sandbox')
+    if not 0<a.budget_min<=10:p.error('Budget must be 0-10 minutes per trial')
+    base,report=run_lab(a.source,a.root,a.case,a.route,a.budget_min*60,a.port,a.fallback_model)
+    print(json.dumps(report,indent=2));print('Lab report:',base/'report.json');return 0 if report['status'] in ('proposal_ready','already_passes') else 2
+
+if __name__=='__main__':sys.exit(main())
