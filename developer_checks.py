@@ -49,25 +49,32 @@ def readiness_checks(scheduler_only=False):
         project=Project(work,manifest,base);data=project.load()
         def dashboard():
             project.save(data);return render(project,project.state/'dashboard.html').read_text(encoding='utf8')
-        def status(page,key,value):
-            row=page.split('<strong>'+key+'</strong>',1)[1].split('</tr>',1)[0]
-            assert '<td>'+value+'</td>' in row,(key,value,row)
-        assert project.ready(data)==['first','independent']
-        if not scheduler_only:
-            page=dashboard();status(page,'first','ready');status(page,'dependent','blocked')
+        errors=[]
+        def equal(scenario,subject,actual,expected):
+            if actual!=expected:errors.append(f'{scenario}: {subject}: expected {expected!r}, got {actual!r}')
+        def status(page,scenario,key,value):
+            marker='<strong>'+key+'</strong>'
+            if marker not in page:
+                errors.append(f'{scenario}: dashboard row {key} is missing');return
+            row=page.split(marker,1)[1].split('</tr>',1)[0]
+            cells=row.split('<td>')
+            actual=cells[2].split('</td>',1)[0] if len(cells)>2 else '<missing status>'
+            equal(scenario,'dashboard '+key,actual,value)
+        def scenario(label,ready,expected):
+            equal(label,'Project.ready',project.ready(data),ready)
+            if not scheduler_only:
+                page=dashboard()
+                for key,value in expected.items():status(page,label,key,value)
+        scenario('Initially pending',['first','independent'],{'first':'ready','independent':'ready','dependent':'blocked'})
         data['tasks']['first']['status']='running'
-        assert project.ready(data)==[]
-        if not scheduler_only:
-            page=dashboard();status(page,'independent','blocked');status(page,'first','running')
+        scenario('First task running',[],{'first':'running','independent':'blocked','dependent':'blocked'})
         data['tasks']['first']['status']='verified'
-        assert project.ready(data)==['independent','dependent']
-        if not scheduler_only:
-            page=dashboard();status(page,'first','verified');status(page,'dependent','ready')
+        scenario('First task verified',['independent','dependent'],{'first':'verified','independent':'ready','dependent':'ready'})
         for audit_status in ('failed','checking'):
             (project.state/'audit.json').write_text(json.dumps({'status':audit_status}),encoding='utf8')
-            assert project.ready(data)==[]
-            if not scheduler_only:
-                page=dashboard();status(page,'independent','audit-blocked');status(page,'first','verified')
+            scenario('Audit '+audit_status,[],{'first':'verified','independent':'audit-blocked','dependent':'audit-blocked'})
+        assert not errors,'; '.join(errors)
+
 
 
 CASES={'memory-iterables':memory_checks,'relative-imports':graph_checks,'project-readiness':readiness_checks}

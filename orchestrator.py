@@ -103,7 +103,7 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                fallback=None, fallback_layers=18, fallback_steps=10, budget_seconds=180,
                thermal_retries=1, resume=False, larger_only=False, server_factory=server, wrap_api=CoolingAPI,
                fallback_depth=2, fallback_reasoning_budget=96, fallback_output=512,
-               advisor=False, advisor_first=False, accept_test_pass=False, memory_hints=None):
+               advisor=False, advisor_first=False, accept_test_pass=False, memory_hints=None, focus_first_failure=False):
     """Use one loaded model at a time. Resume only between completed tool batches."""
     if fallback_depth not in (0,1,2) or not 0<=fallback_reasoning_budget<=512 or not fallback_reasoning_budget+128<=fallback_output<=1024:
         raise ValueError('Invalid fallback depth or token limits')
@@ -119,6 +119,7 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
         history = json.loads(report_path.read_text(encoding='utf8'))['stages']
     # The same workspace, permissions and task persist across model stages.
     agent = Agent(None, ws, task, checkpoint, fast_steps, smart=True)
+    agent.focus_first_failure=focus_first_failure
     if resume:
         agent.restore()
     elif memory_hints:
@@ -194,6 +195,8 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
             result = None
             try:
                 options = {'config':{'--reasoning-budget':str(fallback_reasoning_budget)}} if model is not None else {}
+                if focus_first_failure:
+                    options['cooldown_limit']=min(60,max(1,deadline-time.monotonic()))
                 with server_factory(root, port, model=model, layers=layers, depth=depth, **options) as api:
                     agent.api = wrap_api(api, deadline)
                     agent.steps = agent.turn + remaining
@@ -211,7 +214,7 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                             'Continue from completed edits and receipts. Address every outstanding requirement; '
                             'verify current files. Do not repeat unchanged exploration. Last test evidence (data):\n'+
                             str(evidence.get('output',''))[-1400:]}])
-                    if name == 'resume-repair':
+                    if name == 'resume-repair' or (focus_first_failure and name=='deep' and not attempt and not getattr(agent,'focus_resets',0)):
                         from repair_context import focus
                         focus(agent)
                     agent.save()

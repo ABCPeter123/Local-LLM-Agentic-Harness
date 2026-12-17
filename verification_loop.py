@@ -62,7 +62,8 @@ class VerificationLoop:
         print('Automatic verification:', str(output)[-500:], flush=True)
         from repair_context import failure_signature, focus
         signature = failure_signature(ws)
-        if signature and signature == self.last_failure and not self.reset_used:
+        first=getattr(a,'focus_first_failure',False) and getattr(a,'focus_resets',0)<2
+        if signature and (signature == self.last_failure or first) and not self.reset_used:
             self.reset_used = focus(a)
         self.last_failure = signature
 

@@ -33,11 +33,12 @@ def named_symbol(rel, source, task, budget):
     return name,start,start+len(out)-1,'\n'.join(out),len(out)==len(lines)
 
 
-def prepare(ws, task, max_chars=2400):
+def prepare(ws, task, max_chars=2400, only=None):
     idx=ws.repo_index()
     if not idx.total and not idx.partial:
         return ('The bounded workspace scan found no accessible files. For a requested new module, create it directly; do not list or search an empty repository again unless it changes.', [])
     ranked=idx.rank(task)
+    if only is not None:ranked=[r for r in ranked if r[1] in only]
     if not ranked or ranked[0][0]<=0:
         return ('No confident source match. Inspect relevant files using tools.', [])
     # A unique explicitly qualified symbol outranks incidental mentions in tests/docs.

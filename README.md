@@ -317,3 +317,22 @@ The new staged route uses a fixed, human-authored decomposition for this benchma
 Interrupted orchestration results now retain recorded calls, tokens, tool counts and verification evidence. The lab also checks saved counters to avoid displaying an artificial zero after interruptions. Calls can include attempted requests, and tokens reflect completed responses recorded so far.
 
 Validation: 20 existing retrieval and orchestration tests and four new stage tests passed, run in separate commands. The new staged workflow was exercised using a controlled reference repair with actual independent subprocess verification; failure of the first stage prevented the second, and interrupted counters were preserved. The full regression suite and live-model staged benchmark remain unverified. No weights or thermal limits changed.
+
+## V9.3: first-failure repair context and staged 9B assistance
+
+The V9.2 live trial verified the scheduler in three model calls and 425 tokens. The dashboard stage spent eight calls and 909 tokens, passed all 16 component regressions but failed its integration acceptance check and reached the 85 C cutoff. The final proposal was rejected. Total trial time was 156.09 seconds.
+
+The scoped maintenance lab now opts into focused repair on the first failed automatic check, rather than waiting for a repeated failure. For external assertion failures without an editable traceback frame, the repair context retrieves the latest bounded target symbol from the approved file scope and replaces stale exploration. A focused repair can use the visible current revision directly, with ordinary stale-revision checks. Existing repeated-failure recovery remains. The extra early focus is bounded; the ordinary orchestrator retains its prior default. Maintenance startup cooldowns are bounded by the remaining inference budget, capped at 60 seconds, without changing the thermal thresholds.
+
+The readiness acceptance test reports the expected and actual status for each failing scenario in one check. It still requires every scheduler and dashboard scenario to pass, including audit blocking. The human-authored dashboard objective explicitly names its scheduler dependency, allowing both relevant source excerpts to be prefetched. This improves the task evidence, not the underlying model weights.
+
+The staged-adaptive route runs up to five fast calls per stage, skips the normal deep 4B stage, and can consult the optional 9B advisor before up to six fast repair calls (subject to the existing repair allowance and shared soft trial budget). Advisor consultation is conditional, not guaranteed if time or thermal limits intervene. Model loading remains sequential.
+
+```powershell
+git pull --ff-only
+python developer_lab.py --case project-readiness --route staged-adaptive --fallback-model "$model" --budget-min 5 --allow-execute-generated-code
+```
+
+Set $model to the existing local 9B GGUF path first if it is not already set. Alternatively use the staged route without a fallback. Each trial starts from the committed source in a separate candidate directory, never installs its patch, and requires independent acceptance, regression and file-revision checks. Candidate Python runs with the user's OS permissions, not in a sandbox.
+
+Validation: 38 targeted tests passed in separate commands (32 existing tests and six new tests). The new tests exercise scoped repair from an external assertion, first-failure context reset, revision checks, multi-scenario diagnostics, dependency-method prefetch, and staged-adaptive routing with a controlled reference repair and real verifier subprocesses. Actual 9B-assisted maintenance, complete regression-suite results and speed improvements remain unverified on the target computer. No model weights, inference kernel or thermal limit changes.

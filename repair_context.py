@@ -56,6 +56,8 @@ def focus(agent):
         return False
     output = str(v.get('output', ''))
     locations = frames(ws, output)
+    scope=getattr(ws,'allowed',None)
+    if scope is not None:locations={k:v for k,v in locations.items() if k in scope}
     sections = []
     budget = 3000
     ws.read_hash.clear()
@@ -82,6 +84,15 @@ def focus(agent):
                 break
         except (OSError, ValueError, UnicodeError):
             continue
+    # External assertion failures often have no editable traceback frame.
+    # Reuse current named source, not the obsolete failed edit or test path.
+    retrieved=[]
+    if not sections and agent.smart:
+        from smart_context import prepare
+        context,retrieved=prepare(ws,agent.task,max_chars=budget-500,only=scope)
+        if retrieved and len(context)<=budget:sections.append(context)
+        else:
+            ws.read_hash.clear();retrieved=[]
     # Persist the prior conversation before discarding it from the model context.
     agent.save()
     archive = agent.checkpoint.with_name(agent.checkpoint.stem+'.history-'+uuid.uuid4().hex+'.json')
@@ -105,7 +116,7 @@ def focus(agent):
     agent.repair_focus_until = agent.turn+2 if sections else agent.turn
     agent.focus_resets = getattr(agent,'focus_resets',0)+1
     agent.save()
-    print('Focused repair:', ', '.join(locations) or 'verifier evidence only', flush=True)
+    print('Focused repair:', ', '.join(locations or retrieved) or 'verifier evidence only', flush=True)
     return True
 
 
