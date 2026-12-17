@@ -1,0 +1,138 @@
+"""Persistent, sequential project DAG runner; requires explicit execution authorization."""
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from agent import Workspace, atomic, digest
+from engine import ROOT
+from orchestrator import run_staged
+
+
+def load_manifest(path, workspace):
+    path = Path(path).resolve(strict=True)
+    if path.is_relative_to(workspace):
+        raise ValueError('Keep the trusted manifest outside the editable workspace')
+    spec = json.loads(path.read_text(encoding='utf-8-sig'))
+    if not isinstance(spec, dict) or set(spec) != {'tasks'} or not isinstance(spec['tasks'], list) or not 1 <= len(spec['tasks']) <= 100:
+        raise ValueError('Manifest requires 1-100 tasks')
+    tasks = {}
+    for row in spec['tasks']:
+        if not isinstance(row, dict) or set(row) != {'id','objective','depends','verify_python'}:
+            raise ValueError('Each task requires id, objective, depends, verify_python')
+        name, objective, deps = row['id'], row['objective'], row['depends']
+        if not isinstance(name,str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,47}',name) or name in tasks:
+            raise ValueError('Invalid or duplicate task id')
+        if not isinstance(objective,str) or not objective.strip() or len(objective)>4000:
+            raise ValueError('Invalid objective')
+        if not isinstance(deps,list) or any(not isinstance(d,str) for d in deps) or len(set(deps))!=len(deps):
+            raise ValueError('Invalid dependencies')
+        if not isinstance(row['verify_python'],str) or not row['verify_python'].strip(): raise ValueError('Invalid verifier path')
+        verifier = (path.parent / row['verify_python']).resolve(strict=True)
+        if not verifier.is_file() or verifier.suffix.lower()!='.py' or verifier.is_relative_to(workspace):
+            raise ValueError('Trusted Python verifier must be outside the editable workspace')
+        tasks[name] = dict(row, verify_python=str(verifier), verifier_sha=hashlib.sha256(verifier.read_bytes()).hexdigest())
+    done=set()
+    while len(done)<len(tasks):
+        ready={k for k,v in tasks.items() if k not in done and set(v['depends'])<=done}
+        if not ready: raise ValueError('Unknown dependency or dependency cycle')
+        done.update(ready)
+    return tasks
+
+
+@contextlib.contextmanager
+def project_lock(state):
+    """Exclusive lock; stale locks require manual inspection after a crash."""
+    lock=state/'runner.lock'
+    fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+    try:
+        os.write(fd,str(os.getpid()).encode()); os.close(fd); fd=None
+        yield
+    finally:
+        if fd is not None: os.close(fd)
+        lock.unlink()
+
+
+class Project:
+    def __init__(self, workspace, manifest, root=ROOT):
+        self.workspace=Path(workspace).resolve(strict=True); self.root=Path(root).resolve()
+        if not self.workspace.is_dir() or self.workspace==Path(self.workspace.anchor): raise ValueError('Invalid workspace')
+        self.manifest=Path(manifest).resolve(strict=True)
+        self.tasks=load_manifest(self.manifest,self.workspace)
+        self.state=self.root/'agent-projects'/digest((str(self.workspace)+'\0'+str(self.manifest)).casefold().encode())[:24]
+        if self.state.is_relative_to(self.workspace): raise ValueError('Project state must be outside workspace')
+        self.state.mkdir(parents=True,exist_ok=True)
+        self.lock_state=self.state.parent/('workspace-'+digest(str(self.workspace).casefold().encode())[:24])
+        self.lock_state.mkdir(parents=True,exist_ok=True)
+        self.file=self.state/'backlog.json'
+        self.identity=digest(json.dumps(self.tasks,sort_keys=True).encode())
+
+    def load(self):
+        if self.file.exists():
+            data=json.loads(self.file.read_text(encoding='utf8'))
+            if data['identity']!=self.identity: raise ValueError('Manifest or trusted verifier changed; create a new manifest path for a new project')
+            return data
+        return {'identity':self.identity,'workspace':str(self.workspace),'tasks':{name:{'status':'pending','attempts':0} for name in self.tasks}}
+
+    def save(self,data):
+        atomic(self.file,json.dumps(data,indent=2,ensure_ascii=False).encode())
+
+    def ready(self,data):
+        rows=data['tasks']
+        return [name for name,task in self.tasks.items() if rows[name]['status']=='pending' and all(rows[d]['status']=='verified' for d in task['depends'])]
+
+    def run(self, max_tasks=2, task_seconds=180, retry=None, fallback=None, port=8081, runner=run_staged):
+        with project_lock(self.lock_state):
+            data=self.load(); rows=data['tasks']; completed=0
+            if any(r['status']=='running' for r in rows.values()): raise RuntimeError('A previous task stopped while running; inspect checkpoint before recovery')
+            if retry is not None and (retry not in rows or rows[retry]['status'] not in ('incomplete','interrupted')):
+                raise ValueError('Retry requires an incomplete or interrupted task id')
+            while completed<max_tasks:
+                ready=self.ready(data); name=retry if retry is not None else (ready[0] if ready else None)
+                if name is None: break
+                task=self.tasks[name]; row=rows[name]; resume=row['status']!='pending';retry=None
+                if not all(rows[d]['status']=='verified' for d in task['depends']): raise RuntimeError('Unverified dependency')
+                cp=self.state/(name+'.json')
+                verifier=Path(task['verify_python'])
+                if digest(verifier.read_bytes())!=task['verifier_sha']: raise RuntimeError('Trusted verifier changed')
+                if resume:
+                    if not cp.is_file(): raise RuntimeError('No checkpoint to resume; inspect local state')
+                    saved=json.loads(cp.read_text(encoding='utf8'))
+                    if saved.get('pending') or saved.get('status') in ('verified','completed_unverified'): raise RuntimeError('Checkpoint needs manual inspection; no automatic replay')
+                elif cp.exists(): raise RuntimeError('Unexpected checkpoint; inspect local state')
+                row.update(status='running',attempts=row['attempts']+1,checkpoint=str(cp)); self.save(data)
+                print('Project task:',name,flush=True)
+                try:
+                    ws=Workspace(self.workspace,self.state,True,[sys.executable,str(verifier)],approval=lambda _:False)
+                    try:
+                        result=runner(ws,task['objective'],cp,root=self.root,port=port,budget_seconds=task_seconds,resume=resume,fallback=None if resume else fallback,advisor=bool(fallback and not resume))
+                    finally: ws.db.close()
+                    v=result.get('verification') or {}
+                    status='verified' if result.get('status')=='verified' and v.get('exit')==0 else ('interrupted' if result.get('status')=='interrupted' else 'incomplete')
+                    row.update(status=status,model_calls=result.get('model_calls',0),tokens=result.get('tokens',0),last_answer=str(result.get('answer',''))[:1200],verification=v.get('exit'))
+                except Exception as exc:
+                    row.update(status='interrupted',last_answer=str(exc)[:1200])
+                self.save(data); completed+=1
+                if row['status']!='verified': break
+            return data
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('action',choices=('status','run'));p.add_argument('--workspace',type=Path,required=True)
+    p.add_argument('--manifest',type=Path,required=True);p.add_argument('--root',type=Path,default=ROOT)
+    p.add_argument('--max-tasks',type=int,default=2);p.add_argument('--task-budget-min',type=float,default=3)
+    p.add_argument('--retry');p.add_argument('--fallback-model',type=Path);p.add_argument('--port',type=int,default=8081)
+    p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
+    if not 1<=a.max_tasks<=10 or not 0<a.task_budget_min<=15:p.error('Invalid task budget')
+    if a.action=='run' and not a.allow_execute_generated_code:p.error('Explicit execution authorization required; generated code is not sandboxed')
+    project=Project(a.workspace,a.manifest,a.root)
+    data=project.run(a.max_tasks,a.task_budget_min*60,a.retry,a.fallback_model,a.port) if a.action=='run' else project.load()
+    print(json.dumps(data,indent=2));print('Ready:',project.ready(data));print('Local state:',project.state)
+    return 0 if a.action=='status' or all(r['status']=='verified' for r in data['tasks'].values()) else 2
+
+if __name__=='__main__':sys.exit(main())

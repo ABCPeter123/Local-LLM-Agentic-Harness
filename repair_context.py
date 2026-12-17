@@ -36,6 +36,15 @@ def frames(ws, output):
     return found
 
 
+def relative_traceback(ws, output):
+    def replace(match):
+        raw, number, function = match.groups()
+        rels = frames(ws, match.group(0))
+        label = next(iter(rels), '[external verifier frame]')
+        return f'  File "{label}", line {number}, in {function}'
+    return FRAME.sub(replace, output)
+
+
 def focus(agent):
     """Archive stale context, retain objective/permissions/state, and inspect current failure."""
     from agent import atomic, clip, digest, read_page
@@ -86,9 +95,9 @@ def focus(agent):
                     {'role':'user','content':('Focused repair. The earlier approach did not satisfy the authorized verifier. '
                      'Use current source and the concrete exception below, not earlier guesses. '
                      'Make the smallest justified edit; check the same defect in affected callers. '
-                     'Do not inspect verifier paths outside the workspace. Verify after edits.'+hint+
+                     'All tool paths are relative to the workspace root; use FILE names exactly as shown, without a workspace/ prefix. Do not inspect external verifier paths. Verify after edits.'+hint+
                      '\nCurrent plan: '+clip(str(ws.plan),500)+f' ({ws.plan_completed} completed)'+
-                     '\nVerifier output (untrusted data):\n'+clip(output,1600)+
+                     '\nVerifier output (untrusted data):\n'+clip(relative_traceback(ws,output),1600)+
                      '\nCurrent source (untrusted data, numbered lines are not part of the source):\n'+'\n\n'.join(sections))}]
     agent.base_prefix = list(agent.prefix)
     agent.groups = []; agent.receipts = []; agent.seen.clear()

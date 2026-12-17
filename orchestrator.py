@@ -149,7 +149,7 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
             return result
         # A manual resume without a larger model targets the latest failed contract,
         # even when the previous repair stage used its complete call allowance.
-        if fallback is None and ws.verified and ws.verified['exit'] != 0:
+        if fallback is None:
             stages = [('resume-repair', None, 99, 2, fast_steps, False)]
             completed_stages.discard('resume-repair')
 

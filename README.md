@@ -122,3 +122,22 @@ Local validation: 67 tests in the available regression suite, 66 passed and one 
 The live V7.5 resume exhausted nine model calls while preserving the same unhashable-tier exception. It also tried to read the verifier outside the workspace. The new focused repair mode archives the old checkpoint locally, clears stale conversational context, retains the objective and workspace state, and extracts current source around traceback frames inside the workspace. It supplies a generic diagnostic for unhashable-value exceptions, not a fixture-specific patch. For the first two focused calls, broad exploration and adaptive reasoning escalation are disabled when a source frame is available. The ordinary tools return afterward. A repeated error signature after an automatic verification can trigger one additional context reset per stage attempt. No verification rule, test fixture, write permission or inference configuration changes.
 
 Resume the existing billing case using the V7.5 command. The previous source and tests are retained. The local regression suite ran 67 tests (66 passed, one platform skip), and four new focused-repair tests subsequently passed. The tests use mocked inference and real authorized Python subprocess verification; live model behavior remains unverified. The available local suite does not include every newer GitHub test module. History archives remain in local state and may contain sensitive source; do not commit them.
+
+## V8: persistent project execution
+
+V7.6 recovered the billing-contract task in six additional calls, 465 tokens and 40.86 seconds, with authorized verification exit 0. The task took 26 calls across all attempts. Focused traceback context now displays workspace-relative paths and labels external verifier frames, without changing filesystem permissions.
+
+V8 introduces project_runner.py: a user-authored manifest describes a DAG of up to 100 tasks, with explicit objectives, dependencies and trusted external Python verifier scripts. The scheduler stores status, attempts, checkpoint paths, model counters and verification outcomes locally under E:\LocalAI\agent-projects. Only verified dependencies unlock downstream tasks. The existing staged executor runs each task, with optional --fallback-model for initial advisory routing. An explicit --retry TASK resumes incomplete or interrupted tasks using only the fast model when the checkpoint is safe. One workspace lock per LocalAI root prevents overlapping project-runner sessions. The manifest and verifier contents are fingerprinted; changed manifests or verifier files require a new manifest path. No automatic replay of unresolved operations.
+
+Prepare a new two-task demo:
+
+```powershell
+git pull --ff-only
+python project_demo.py
+```
+
+The script prints exact status and run commands for the newly created demo workspace. It does not start inference. Run the printed command to authorize generation and test execution. Use --max-tasks 1 to run a single task, then the same run command to continue, or --retry TASK for a safe incomplete checkpoint. The default demo runs at most two tasks with a soft two-minute budget per task. No additional downloads are needed.
+
+Limitations: the planner is currently user-authored, not automatically generated; verified task statuses record historical test results, not proof that later changes preserve earlier behavior. Include cumulative integration tests in downstream tasks. Model-generated code executes with your OS privileges, not in a sandbox. A hard crash may leave a stale lock or a running task requiring manual inspection; the runner deliberately refuses to replay ambiguous operations. Locks coordinate this project runner within the same LocalAI root, not external editors or separate agent processes.
+
+Available local regression suite: 80 tests executed, 79 passed and one Windows-specific skip. New project scheduling and relative-traceback checks passed. Some newer GitHub test modules are absent from the local checkout. Model handoff across project tasks still needs a live Windows test.

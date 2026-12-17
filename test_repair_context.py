@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from agent import Agent, Workspace
-from repair_context import focus, frames, failure_signature
+from repair_context import focus, frames, failure_signature, relative_traceback
 from test_agent import Fake, call
 
 
@@ -51,5 +51,10 @@ class Tests(unittest.TestCase):
         self.assertIn('unhashable type',failure_signature(self.ws));a.auto_verify=True
         r=a.run();self.assertEqual(r['status'],'verified');self.assertEqual(r['focus_resets'],1)
         self.assertEqual(r['automatic_verifications'],2)
+
+    def test_traceback_paths_are_relative(self):
+        self.ws.call('verify',{});out=relative_traceback(self.ws,self.ws.verified['output'])
+        self.assertIn('File "lookup.py"',out);self.assertIn('[external verifier frame]',out)
+        self.assertNotIn(str(self.root),out);self.assertNotIn(str(self.test),out)
 
 if __name__=='__main__':unittest.main()
