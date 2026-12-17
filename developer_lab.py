@@ -13,7 +13,7 @@ import uuid
 import zipfile
 from pathlib import Path
 from agent import Workspace, atomic, digest
-from engine import ROOT, validate_model
+from engine import ROOT, validate_model, thermal_mode
 from orchestrator import run_staged
 
 HERE=Path(__file__).resolve().parent
@@ -160,7 +160,7 @@ def run_lab(source,root,case,route,budget=180,port=8081,fallback=None):
     # Driver copied from the committed snapshot, outside all writable candidate workspaces.
     driver=base/'pinned_checks.py';driver.write_bytes(files['developer_checks.py']);driver_hash=digest(driver.read_bytes())
     baseline=base/'baseline';write_snapshot(baseline,files)
-    report={'source_revision':revision,'case':case,'route':route,'driver_sha':driver_hash,'status':'baseline','trials':[]}
+    report={'source_revision':revision,'case':case,'route':route,'driver_sha':driver_hash,'status':'baseline','trials':[],'thermal_mode':thermal_mode()}
     def save():atomic(base/'report.json',json.dumps(report,indent=2,ensure_ascii=False).encode())
     report['baseline_regression']=check(driver,case,'regression',baseline)
     report['baseline_acceptance']=check(driver,case,'acceptance',baseline);save()

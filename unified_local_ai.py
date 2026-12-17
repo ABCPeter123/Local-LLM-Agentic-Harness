@@ -62,7 +62,7 @@ class ThermalGuard:
                 g=gpu(); self.samples.append(g)
                 if g['temp'] is None: raise ValueError('Temperature missing')
                 failures=0
-                if g['temp']>=self.limit:
+                if self.limit is not None and g['temp']>=self.limit:
                     self.reason=f'Temperature reached {g["temp"]} C (benchmark cutoff {self.limit} C)'
             except Exception as e:
                 failures+=1

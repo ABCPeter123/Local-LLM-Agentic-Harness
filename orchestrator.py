@@ -27,7 +27,7 @@ class CoolingAPI:
             temp = u.gpu()['temp']
             if temp is None:
                 raise RuntimeError('GPU temperature unavailable')
-            if temp >= self.trigger:
+            if getattr(self.api,'manual_thermal',False) is not True and temp >= self.trigger:
                 u.wait_cool(self.target, min(60, left), guard)
             if guard is not None: check_guard(guard)
             left = self.deadline - self.clock()

@@ -7,6 +7,13 @@ EXE=Path('runtimes/pascalforge-v013-b13171/llama-server.exe')
 MODEL=Path('models/tournament/unsloth--Qwen3.5-4B-MTP-GGUF/Qwen3.5-4B-Q4_0.gguf')
 BASE=dict(u.BASE)
 
+def thermal_mode():
+    mode=os.environ.get('LOCALAI_THERMAL_MODE','guarded').strip().lower()
+    if mode not in ('guarded','manual'):
+        raise ValueError('LOCALAI_THERMAL_MODE must be guarded or manual')
+    return mode
+
+
 def ensure_port(port):
     with socket.socket() as s:
         try: s.bind(('127.0.0.1',port))
@@ -46,7 +53,11 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
     exe=root/EXE
     helptext=u.inspect(exe,'--help')
     if '--api-key' not in helptext: raise RuntimeError('Authenticated server support required')
-    u.wait_cool(75,cooldown_limit)
+    manual=thermal_mode()=='manual'
+    if manual:
+        print('Manual thermal mode: application temperature cutoff and cooldown disabled; native GPU protection unchanged.',flush=True)
+    else:
+        u.wait_cool(75,cooldown_limit)
     idle=u.gpu()['vram_mib']
     if idle is None or idle>1200: raise RuntimeError('GPU memory telemetry missing or other model servers are active')
     key=secrets.token_hex(24); cmd=command(root,port,helptext,depth=depth,model=model,layers=layers,config=config)+['--api-key',key]
@@ -54,8 +65,8 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
     with (logs/(time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'-server.log')).open('w',encoding='utf8') as log:
         proc=subprocess.Popen(cmd,cwd=str(exe.parent),stdout=log,stderr=subprocess.STDOUT)
         try:
-            with u.ThermalGuard(proc,limit) as guard:
-                api=u.API(port,key); api.thermal_guard=guard
+            with u.ThermalGuard(proc,None if manual else limit) as guard:
+                api=u.API(port,key); api.thermal_guard=guard; api.manual_thermal=manual
                 try:
                     api.ready(proc)
                     print('Fallback inference server ready.' if model else 'Winning inference server ready.',flush=True)

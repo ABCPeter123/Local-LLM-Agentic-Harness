@@ -336,3 +336,19 @@ python developer_lab.py --case project-readiness --route staged-adaptive --fallb
 Set $model to the existing local 9B GGUF path first if it is not already set. Alternatively use the staged route without a fallback. Each trial starts from the committed source in a separate candidate directory, never installs its patch, and requires independent acceptance, regression and file-revision checks. Candidate Python runs with the user's OS permissions, not in a sandbox.
 
 Validation: 38 targeted tests passed in separate commands (32 existing tests and six new tests). The new tests exercise scoped repair from an external assertion, first-failure context reset, revision checks, multi-scenario diagnostics, dependency-method prefetch, and staged-adaptive routing with a controlled reference repair and real verifier subprocesses. Actual 9B-assisted maintenance, complete regression-suite results and speed improvements remain unverified on the target computer. No model weights, inference kernel or thermal limit changes.
+
+## V9.4: operator-managed thermal mode
+
+The V9.3 Windows staged-adaptive readiness trial succeeded in 9 model calls, 1,532 tokens and 90.98 seconds. Both stages and the final independent integration check passed, including all 16 component regression tests. The dashboard initially called an invalid instance attribute; first-failure focused repair corrected it. The log does not show a 9B advisor consultation. The generated two-file patch is a proposal, not an installed change.
+
+For operator-managed inference sessions, set LOCALAI_THERMAL_MODE=manual before launching the agent or developer lab. This disables the harness startup temperature cooldown, inter-turn temperature cooldown and application 85 C cutoff for engine-based inference, while retaining telemetry sampling, monitoring-failure handling, idle VRAM checks, task budgets, and normal subprocess cleanup. It does not change GPU firmware, power limits, clocks, drivers or native thermal protection. Guarded mode remains the default for other sessions. Sustained high temperatures may reduce performance and hardware lifespan; monitor the laptop yourself in manual mode. The standalone inference tuning tournament retains its controlled temperature settings for comparable results. Developer lab reports record the selected thermal mode.
+
+```powershell
+git pull --ff-only
+$env:LOCALAI_THERMAL_MODE = "manual"
+python developer_lab.py --case relative-imports --route fast --budget-min 3 --allow-execute-generated-code
+```
+
+To restore application safeguards in the current PowerShell session, set $env:LOCALAI_THERMAL_MODE = "guarded" or remove the variable. A separate PowerShell window can display GPU telemetry with nvidia-smi -l 2. No model downloads or inference kernel changes.
+
+Validation: 14 targeted tests passed (six new thermal-mode tests and eight existing orchestrator tests). Python compilation passed. Startup, inter-turn cooling, the cutoff, monitoring failure and deadlines were exercised with mocked GPU and process telemetry; actual hot-GPU behavior on Windows was not tested. The full regression suite was not run.
