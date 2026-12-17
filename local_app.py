@@ -94,15 +94,18 @@ class Console:
             if action in ('run','retry'):
                 for keyflag,flag in zip(flags,('--accept-test-pass','--reuse-passing','--verified-memory','--regression-check')):
                     if data.get(keyflag):args.append(flag)
-            ident=uuid.uuid4().hex;log=self.state/(ident+'.log')
-            self.job={'id':ident,'project':key,'action':action,'status':'running','started_at':int(time.time())}
-            save_json(self.job_file,self.job)
-            try:
-                with log.open('xb') as out:
-                    self.child=subprocess.Popen(args,cwd=HERE,stdout=out,stderr=subprocess.STDOUT,shell=False,env={**os.environ,'PYTHONIOENCODING':'utf-8'})
-            except Exception:
-                self.job.update(status='launch_failed');save_json(self.job_file,self.job);raise
-            return self.job.copy()
+            return self.launch(args, key, action)
+
+    def launch(self, args, key, action, ident=None):
+        ident=ident or uuid.uuid4().hex;log=self.state/(ident+'.log')
+        self.job={'id':ident,'project':key,'action':action,'status':'running','started_at':int(time.time())}
+        save_json(self.job_file,self.job)
+        try:
+            with log.open('xb') as out:
+                self.child=subprocess.Popen(args,cwd=HERE,stdout=out,stderr=subprocess.STDOUT,shell=False,env={**os.environ,'PYTHONIOENCODING':'utf-8'})
+        except Exception:
+            self.job.update(status='launch_failed');save_json(self.job_file,self.job);raise
+        return self.job.copy()
 
     def snapshot(self, key=None):
         with self.mu:
@@ -129,7 +132,7 @@ class Console:
                 self.child.wait();self.refresh_job()
 
 
-def make_server(console, port=8765, token=None):
+def make_server(console, port=8765, token=None, page=PAGE):
     token=token or secrets.token_hex(32)
     nonce=secrets.token_hex(16)
     class Handler(BaseHTTPRequestHandler):
@@ -148,7 +151,7 @@ def make_server(console, port=8765, token=None):
         def do_GET(self):
             path=urlsplit(self.path)
             if path.path=='/' and self.headers.get('Host')==f'127.0.0.1:{self.server.server_port}':
-                self.send_bytes(200,PAGE.replace('__NONCE__',nonce).encode(),'text/html; charset=utf-8');return
+                self.send_bytes(200,page.replace('__NONCE__',nonce).encode(),'text/html; charset=utf-8');return
             if not self.allowed():self.respond(403,{'error':'Unauthorized'});return
             if path.path!='/api/state':self.respond(404,{'error':'Unknown route'});return
             try:self.respond(200,console.snapshot(parse_qs(path.query).get('project',[None])[0]))
@@ -162,6 +165,7 @@ def make_server(console, port=8765, token=None):
                 if not isinstance(data,dict):raise ValueError('Expected JSON object')
                 if self.path=='/api/register':result={'id':console.register(data.get('workspace'),data.get('manifest'))}
                 elif self.path=='/api/start':result=console.start(data)
+                elif self.path=='/api/assistant' and hasattr(console,'assistant'):result=console.assistant(data)
                 else:self.respond(404,{'error':'Unknown route'});return
                 self.respond(200,result)
             except (OSError,ValueError,RuntimeError,KeyError,TypeError) as exc:self.respond(400,{'error':str(exc)})
@@ -169,16 +173,16 @@ def make_server(console, port=8765, token=None):
     return httpd,token
 
 
-def main():
+def main(console_factory=Console, page=PAGE):
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--port',type=int,default=8765);p.add_argument('--inference-port',type=int,default=8081)
     p.add_argument('--workspace');p.add_argument('--manifest');p.add_argument('--no-open',action='store_true');a=p.parse_args()
     if bool(a.workspace)!=bool(a.manifest):p.error('Provide both workspace and manifest')
     if not 1<=a.port<=65535 or not 1<=a.inference_port<=65535 or a.port==a.inference_port:p.error('Use distinct valid ports')
-    c=Console(a.root,a.inference_port)
+    c=console_factory(a.root,a.inference_port)
     with project_lock(c.state):
         c.projects=read_json(c.registry,{});c.job=read_json(c.job_file,{})
         if a.workspace:c.register(a.workspace,a.manifest)
-        httpd,token=make_server(c,a.port)
+        httpd,token=make_server(c,a.port,page=page)
         url=f'http://127.0.0.1:{httpd.server_port}/#{token}'
         print('Local project console:',url,flush=True)
         if not a.no_open:webbrowser.open(url)
