@@ -285,3 +285,18 @@ Use --case relative-imports for the other task. Use --route compare --fallback-m
 Source preparation now recognizes explicitly named top-level Python functions in larger files. It includes complete bounded symbol excerpts, accurate line numbers and the file revision instead of forcing an extra full-file read. Stale edits remain rejected.
 
 Validation: five new maintenance/retrieval tests, eleven smart-context tests, and sixteen component tests passed locally. The maintenance test used a controlled reference repair and rejected a false success claim through real subprocess checks. Both acceptance cases reject the original code. Real local model repairs and any intelligence gains must still be measured on the target Windows machine. Model weights, thermal safeguards and inference settings have not changed.
+
+## V9.1: verified maintenance result and multi-file benchmark
+
+The first V9.0 Windows fast-model maintenance trial produced a passing memory-iterables proposal in three model calls, 381 tokens and 27.03 seconds. All 16 component regression tests and the independent acceptance check passed. The active source tree was not modified, and the generated patch still requires review.
+
+V9.1 prioritizes unambiguous, explicitly qualified Python symbols in source preparation, rather than allowing incidental references in tests and documentation to crowd out the named source file. Existing source and revision limits still apply. The development lab now supports explicitly scoped multi-file maintenance cases. The new project-readiness task checks consistent readiness reporting between the project scheduler and static dashboard. Its acceptance tests fail against the original source and pass against a separately written reference repair. A proposal requires exactly the specified files to change and the candidate hashes to remain unchanged across independent verification. Proposed patches are not automatically applied or deployed.
+
+```powershell
+git pull --ff-only
+python developer_lab.py --case project-readiness --route fast --budget-min 3 --allow-execute-generated-code
+```
+
+The lab retains its existing single-task, bounded execution and explicit authorization. Do not automatically install candidate changes. The current model weights and thermal configuration remain unchanged.
+
+Validation: eight targeted retrieval and edit-scope tests passed. The new multi-file acceptance check was executed against the original and separately repaired source; it correctly failed and passed, respectively. Python compilation passed. The combined regression and multi-file trial test command exceeded the local execution limit, so a complete regression pass is not claimed. Live model performance on the new multi-file case remains unverified.

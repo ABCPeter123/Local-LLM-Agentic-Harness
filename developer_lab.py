@@ -19,17 +19,18 @@ from orchestrator import run_staged
 HERE=Path(__file__).resolve().parent
 CASES={
     'memory-iterables':('memory_rank.py','Make memory_rank.rank(query, documents) accept any finite iterable of document strings, including one-shot iterators and empty iterables, for both empty and nonempty queries. Preserve list ranking results, order, and all existing behavior. Edit only memory_rank.py.'),
-    'relative-imports':('project_graph.py','Fix project_graph.resolve: Python relative imports may not ascend beyond the top-level package; root-level relative imports must not resolve. Keep valid sibling and parent package imports, absolute imports, JS behavior, and ambiguity handling unchanged. Edit only project_graph.py.')}
+    'relative-imports':('project_graph.py','Fix project_graph.resolve: Python relative imports may not ascend beyond the top-level package; root-level relative imports must not resolve. Keep valid sibling and parent package imports, absolute imports, JS behavior, and ambiguity handling unchanged. Edit only project_graph.py.'),
+    'project-readiness':(('project_runner.py','project_dashboard.py'),'Make Project.ready in project_runner.py return no runnable tasks while any task is running, even independent pending tasks. In project_dashboard.render, display eligible pending tasks as ready and other pending tasks as blocked, using Project.ready as the source of truth. Preserve audit-blocked status for failed or checking audits, historical verified statuses, and HTML escaping. Edit only project_runner.py and project_dashboard.py.')}
 
 
 class CandidateWorkspace(Workspace):
     def __init__(self,root,state,allowed,verify):
         super().__init__(root,state,True,verify,approval=lambda _:False)
-        self.allowed=allowed
+        self.allowed=frozenset((allowed,) if isinstance(allowed,str) else allowed)
     def _call(self,n,a):
         if n=='write_file':raise ValueError('Maintenance case permits no new source files')
-        if n=='edit_file' and self.path(a['path']).relative_to(self.root).as_posix()!=self.allowed:
-            raise ValueError('Edit restricted to '+self.allowed)
+        if n=='edit_file' and self.path(a['path']).relative_to(self.root).as_posix() not in self.allowed:
+            raise ValueError('Edit restricted to '+', '.join(sorted(self.allowed)))
         return super()._call(n,a)
 
 
@@ -83,7 +84,7 @@ def check(driver,case,mode,workspace):
 
 
 def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner=run_staged):
-    target,objective=CASES[case];candidate=base/route;write_snapshot(candidate,files);state=base/(route+'-state')
+    target,objective=CASES[case];targets=sorted([target] if isinstance(target,str) else target);candidate=base/route;write_snapshot(candidate,files);state=base/(route+'-state')
     ws=CandidateWorkspace(candidate,state,target,check_argv(driver,case,'all',candidate));start=time.monotonic()
     try:
         opts={'fallback':fallback,'advisor':True} if route=='adaptive' else {}
@@ -96,12 +97,17 @@ def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner
         report['reason']='Unresolved operation; inspect candidate';return report
     try:
         delta=changes(candidate,files);report['changed_files']=delta
-        if delta!=[target]:report['reason']='Expected only approved target file to change';return report
+        if delta!=targets:report['reason']='Expected exactly the approved target files to change';return report
+        revisions={name:digest((candidate/name).read_bytes()) for name in targets}
         report['independent_check']=check(driver,case,'all',candidate)
-        if changes(candidate,files)!=[target]:report['reason']='Candidate scope changed during verification';return report
+        if changes(candidate,files)!=targets or any(digest((candidate/name).read_bytes())!=h for name,h in revisions.items()):report['reason']='Candidate changed during verification';return report
         if report['independent_check']['exit']!=0:report['reason']='Independent tests failed';return report
-        old=files[target].decode('utf8').splitlines(keepends=True);new=(candidate/target).read_bytes().decode('utf8').splitlines(keepends=True)
-        patch=''.join(difflib.unified_diff(old,new,fromfile='a/'+target,tofile='b/'+target))
+        parts=[]
+        for name in targets:
+            old=files[name].decode('utf8').splitlines(keepends=True);new=(candidate/name).read_bytes().decode('utf8').splitlines(keepends=True)
+            parts.extend(difflib.unified_diff(old,new,fromfile='a/'+name,tofile='b/'+name))
+        patch=''.join(parts)
+        report['candidate_sha']=revisions
         path=base/(route+'.patch');path.write_text(patch,encoding='utf8');report.update(status='proposal_ready',patch=str(path))
     except (OSError,ValueError,UnicodeError) as exc:report['reason']=str(exc)
     return report

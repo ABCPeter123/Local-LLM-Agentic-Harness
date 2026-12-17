@@ -28,10 +28,22 @@ def prepare(ws, task, max_chars=2400):
     ranked=idx.rank(task)
     if not ranked or ranked[0][0]<=0:
         return ('No confident source match. Inspect relevant files using tools.', [])
+    # A unique explicitly qualified symbol outranks incidental mentions in tests/docs.
+    explicit={}
+    for row in ranked:
+        _,rel,syms,_=row
+        if Path(rel).suffix.lower() != '.py':continue
+        for _,name in syms:
+            if re.search(r'(?<![\w.])'+re.escape(Path(rel).stem+'.'+name)+r'(?![\w])',task):
+                explicit.setdefault(Path(rel).stem+'.'+name,set()).add(rel)
+    exact={next(iter(paths)) for paths in explicit.values() if len(paths)==1}
+    highest=ranked[0][0]
+    ranked=sorted(ranked,key=lambda row:(row[1] not in exact,-row[0],row[1]))
     sections=[]; selected=[]; remaining=max_chars
     # Only small complete files, and never enable editing without registering the exact bytes read.
     for score,rel,_,_ in ranked:
-        if score<max(2.0,ranked[0][0]*0.42) or len(selected)>=3: break
+        if len(selected)>=3: break
+        if rel not in exact and score<max(2.0,highest*0.42):continue
         if Path(rel).suffix.lower() not in {'.py','.js','.jsx','.ts','.tsx','.lua','.luau','.go','.rs','.java','.cs','.cpp','.c','.h','.hpp','.sql'}: continue
         try:
             p=ws.path(rel); b,source=ws.read(p)

@@ -3,6 +3,8 @@ import argparse
 import math
 import sys
 import unittest
+import json
+import tempfile
 from pathlib import Path
 
 
@@ -36,7 +38,35 @@ def graph_checks():
     assert absolute.outgoing['main.py']=={'helper.py'}
 
 
-CASES={'memory-iterables':memory_checks,'relative-imports':graph_checks}
+def readiness_checks():
+    from project_runner import Project
+    from project_dashboard import render
+    with tempfile.TemporaryDirectory() as directory:
+        base=Path(directory);work=base/'work';work.mkdir()
+        (base/'check.py').write_text('pass',encoding='utf8')
+        manifest=base/'project.json'
+        manifest.write_text(json.dumps({'tasks':[{'id':key,'objective':'Task '+key,'depends':deps,'verify_python':'check.py'} for key,deps in [('first',[]),('independent',[]),('dependent',['first'])]]}),encoding='utf8')
+        project=Project(work,manifest,base);data=project.load()
+        def dashboard():
+            project.save(data);return render(project,project.state/'dashboard.html').read_text(encoding='utf8')
+        def status(page,key,value):
+            row=page.split('<strong>'+key+'</strong>',1)[1].split('</tr>',1)[0]
+            assert '<td>'+value+'</td>' in row,(key,value,row)
+        assert project.ready(data)==['first','independent']
+        page=dashboard();status(page,'first','ready');status(page,'dependent','blocked')
+        data['tasks']['first']['status']='running'
+        assert project.ready(data)==[]
+        page=dashboard();status(page,'independent','blocked');status(page,'first','running')
+        data['tasks']['first']['status']='verified'
+        assert project.ready(data)==['independent','dependent']
+        page=dashboard();status(page,'first','verified');status(page,'dependent','ready')
+        for audit_status in ('failed','checking'):
+            (project.state/'audit.json').write_text(json.dumps({'status':audit_status}),encoding='utf8')
+            assert project.ready(data)==[]
+            page=dashboard();status(page,'independent','audit-blocked');status(page,'first','verified')
+
+
+CASES={'memory-iterables':memory_checks,'relative-imports':graph_checks,'project-readiness':readiness_checks}
 
 
 def main():
