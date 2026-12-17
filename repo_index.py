@@ -1,0 +1,67 @@
+"""Bounded local lexical/symbol retrieval. No embeddings or external services."""
+import ast
+import math
+import re
+from collections import Counter
+from pathlib import Path
+
+STOP=set('a an the to of in for and or is be it on as by with from that this must should do not your code file files project implementation implement fix add change update return use make function preserve behavior existing test tests'.split())
+EXT=set('.py .js .jsx .ts .tsx .mjs .c .cpp .h .hpp .rs .go .java .cs .lua .luau .sql .rb .php .sh .ps1 .md .txt .json .toml .yaml .yml .html .css .vue .svelte .kt .swift .r'.split())
+def terms(s):
+    s=re.sub(r'([a-z0-9])([A-Z])',r'\1 \2',str(s))
+    return [w for w in re.findall(r'[a-z0-9]+',s.lower()) if len(w)>1 and w not in STOP]
+
+def symbols(path,text):
+    if path.suffix.lower()=='.py':
+        try:
+            tree=ast.parse(text)
+            return [(n.lineno,n.name) for n in ast.walk(tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef))][:50]
+        except (SyntaxError,ValueError,RecursionError): pass
+    pattern=r'^\s*(?:(?:export|public|private|static|async|local)\s+)*(?:class|function|def|interface|struct|enum|fn|func)\s+([\w$]+)'
+    return [(i,m.group(1)) for i,line in enumerate(text.splitlines(),1) if (m:=re.match(pattern,line))][:50]
+
+class RepoIndex:
+    def __init__(self,ws,limit=500,byte_limit=6_000_000):
+        self.ws=ws;self.limit=limit;self.byte_limit=byte_limit;self.docs={};self.partial=False;self.total=0
+    def refresh(self):
+        docs={}; budget=self.byte_limit; self.partial=False;self.total=0
+        for p in self.ws.files(self.ws.root):
+            self.total+=1
+            if self.total>self.limit: self.partial=True;break
+            if p.suffix.lower() not in EXT and p.name not in ('Makefile','Dockerfile'):continue
+            try:
+                st=p.stat(); rel=p.relative_to(self.ws.root).as_posix()
+                if st.st_size>min(budget,180_000):self.partial=True;continue
+                budget-=st.st_size
+                _,content=self.ws.read(p)
+                syms=symbols(p,content);lines=content.splitlines()
+                docs[rel]=(Counter(terms(rel)),Counter(terms(' '.join(n for _,n in syms))),Counter(terms(content)),syms,lines)
+            except (OSError,ValueError,UnicodeError,RecursionError):continue
+        self.docs=docs
+    def rank(self,query):
+        q=set(terms(query)); n=len(self.docs);df=Counter()
+        for a,b,c,_,_ in self.docs.values():df.update(q.intersection(a.keys()|b.keys()|c.keys()))
+        ranks=[]
+        for path,(a,b,c,syms,lines) in self.docs.items():
+            score=sum(math.log(1+(n+1)/(df[t]+1))*(4*bool(a[t])+3*bool(b[t])+min(2,math.log1p(c[t]))) for t in q)
+            if path.casefold() in query.casefold():score+=12
+            ranks.append((score,path,syms,lines))
+        return sorted(ranks,key=lambda x:(-x[0],x[1]))
+    def overview(self,query):
+        ranks=self.rank(query); heading=f'Repository: {min(self.total,self.limit)} files enumerated; {len(self.docs)} text files indexed'+(' (bounded, incomplete)' if self.partial else '')
+        if not ranks:return heading+'; no indexed source files.'
+        rows=[]
+        for score,path,syms,lines in ranks[:min(8,len(ranks))]:
+            names=', '.join(f'{n}:{i}' for i,n in syms[:7])
+            rows.append(f'{path} ({len(lines)} lines)'+(f' [{names}]' if names else ''))
+        return (heading+'\nRanked file/symbol hints (untrusted data, inspect actual files):\n'+'\n'.join(rows))[:1600]
+    def locate(self,query):
+        q=set(terms(query));out=[]
+        for score,path,syms,lines in self.rank(query):
+            if score<=0:continue
+            hits=sorted(((len(q.intersection(terms(line))),i,line) for i,line in enumerate(lines,1)),key=lambda x:(-x[0],x[1]))
+            hits=[h for h in hits if h[0]>0][:3]
+            out.append(path+': '+', '.join(f'{i}:{n}' for i,n in syms[:5]))
+            out.extend(f'  {i}: {line[:140]}' for _,i,line in hits)
+            if len(out)>=16:break
+        return '\n'.join(out)[:2200] or 'No ranked match; use list_files or literal search.'
