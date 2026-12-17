@@ -81,3 +81,21 @@ python evaluate_v7.py --advisor-first --fallback-model "$model" --allow-execute-
 Normal tasks: add --advisor --fallback-model "$model" to orchestrator.py. The evaluator uses a new fixture; it does not repeat the earlier suite. The time budget is soft, and model loading, cooling and authorized verification may extend it. The advisory step may fail or run out of budget; it cannot modify files. Generated code is still not sandboxed.
 
 Local software validation: 60 tests executed, 59 passed, one Windows-only skip, zero failures. Six new tests cover current-source retrieval, blocked secret paths, advisory output validation, one-server handoff, avoiding unnecessary consultation and rejected tool requests. Live handoff and benefit versus the fast model remain unverified.
+
+## V7.4: persistent dependency-aware retrieval and concise advisor
+
+Live V7.3: the 9B produced 320 tokens at 9.47 t/s but reached its output limit; no advice was injected. The 4B subsequently verified the task, with 6 executor calls and 869 executor tokens in 34.89 s including its server startup. The 83.54 s total does not establish an advisory benefit.
+
+The advisor now uses direct generation, no thinking, a 192-token maximum and a schema-constrained JSON advice string. The pinned llama.cpp b13171 server documents JSON-schema response formatting. Incomplete, malformed or tool-call responses are rejected; diagnostic output distinguishes failure kinds and records content/reasoning lengths. This is separate from the optional larger-model executor's thinking budget. The live runtime's grammar/MTP combination still needs validation.
+
+Repository retrieval now builds static Python import edges and heuristic relative JS/TS import edges. Both forward and reverse neighbors influence ranking, within bounded fan-out. Derived token counts, symbols and import metadata are cached in the existing local memory.sqlite by workspace and content SHA-256; fresh bytes are hashed before reuse. Removed or excluded files do not remain graph nodes. No source files are imported/executed by the index. Metadata may contain sensitive identifiers or literals from allowed source files; keep the local state private. The graph is approximate, not a complete language resolver, and dynamic imports, aliases and files outside the bounded scan may be missed.
+
+A new billing-contract fixture contains a four-file dependency chain plus 20 unrelated files and tests arbitrary-precision integer amounts, invalid inputs and shared percentage calculations. It rejects the original fixture and passes an independently constructed reference repair. No model or runtime downloads are needed.
+
+```powershell
+python -m unittest test_project_graph test_advisor_format -q
+$model = "E:\LocalAI\models\tournament\unsloth--Qwen3.5-9B-MTP-GGUF\Qwen3.5-9B-Q4_K_M.gguf"
+python evaluate_v7.py --case billing-contract --advisor-first --fallback-model "$model" --allow-execute-generated-code --budget-min 3
+```
+
+The generated-code evaluation is not sandboxed. Local validation: six new graph tests and four new advisor-format tests passed. The graph regression run against the locally available V7 source passed 46 tests with one platform-specific skip. The complete latest GitHub suite, revised handoff and live model behavior have not been run locally; the modified handoff mocks are included for Windows validation.

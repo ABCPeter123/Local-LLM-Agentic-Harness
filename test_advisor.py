@@ -29,9 +29,9 @@ class Tests(unittest.TestCase):
         a=Agent(None,self.ws,'fix answer.py',self.cp)
         class API:
             def request(inner,path,data,timeout):
-                self.assertNotIn('tools',data);self.assertEqual(data['max_tokens'],320)
-                self.assertEqual(timeout,90);self.assertTrue(data['chat_template_kwargs']['enable_thinking'])
-                return {'choices':[{'message':{'content':'Fix boundary conditions.'},'finish_reason':'stop'}],'usage':{'completion_tokens':10}}
+                self.assertNotIn('tools',data);self.assertEqual(data['max_tokens'],192)
+                self.assertEqual(timeout,90);self.assertFalse(data['chat_template_kwargs']['enable_thinking'])
+                return {'choices':[{'message':{'content':'{"advice":"Fix boundary conditions."}'},'finish_reason':'stop'}],'usage':{'completion_tokens':10}}
         r=consult(API(),a);self.assertEqual(r['status'],'advised');self.assertEqual(r['tokens'],10)
         self.assertFalse(self.ws.changed)
 
@@ -55,8 +55,8 @@ class Tests(unittest.TestCase):
             self.assertFalse(active);active.append(1);starts.append((kw['model'],kw['depth']))
             try:
                 if kw['model']:
-                    self.assertEqual(kw['config'],{'--reasoning-budget':'96'})
-                    yield Fake([{'content':'Use answer = 42'}])
+                    self.assertEqual(kw['config'],{'--reasoning-budget':'0'})
+                    yield Fake([{'content':'{"advice":"Use answer = 42"}'}])
                 else:yield Executor([call('write_file',path='answer.py',content='answer = 42'),{'content':'done'}])
             finally:active.pop()
         r=self.run_route(factory,advisor_first=True)

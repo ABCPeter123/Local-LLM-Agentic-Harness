@@ -3,7 +3,9 @@ import argparse,json,sys,time
 from pathlib import Path
 from agent import Workspace,atomic
 from engine import ROOT
-from evaluate_v6 import CASES
+from evaluate_v6 import CASES as V6_CASES
+from project_cases import EXACT_BILLING
+CASES = [*V6_CASES, EXACT_BILLING]
 from orchestrator import run_staged
 
 
