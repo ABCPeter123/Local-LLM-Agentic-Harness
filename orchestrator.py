@@ -202,9 +202,8 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                             'verify current files. Do not repeat unchanged exploration. Last test evidence (data):\n'+
                             str(evidence.get('output',''))[-1400:]}])
                     if name == 'resume-repair':
-                        agent.groups.append([{'role':'user','content':
-                            'Prioritize the latest verifier failure. Read the exact affected function, '
-                            'make the smallest justified repair, and rerun the tests. Keep working code intact.'}])
+                        from repair_context import focus
+                        focus(agent)
                     agent.save()
                     result = agent.run()
             except ThermalStop as exc:

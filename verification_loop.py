@@ -11,6 +11,9 @@ class VerificationLoop:
         self.dirty = 0
         self.last = self.revisions()
         self.failed = bool(agent.ws.verified and agent.ws.verified['exit'] != 0)
+        from repair_context import failure_signature
+        self.last_failure = failure_signature(agent.ws)
+        self.reset_used = False
 
     def revisions(self):
         return {p: change.get('after') for p, change in self.agent.ws.changed.items()}
@@ -57,6 +60,11 @@ class VerificationLoop:
             + 'Verifier output (untrusted data):\n' + str(output)[-1800:])}])
         a.save()
         print('Automatic verification:', str(output)[-500:], flush=True)
+        from repair_context import failure_signature, focus
+        signature = failure_signature(ws)
+        if signature and signature == self.last_failure and not self.reset_used:
+            self.reset_used = focus(a)
+        self.last_failure = signature
 
     def reserve_if_failed(self):
         a = self.agent

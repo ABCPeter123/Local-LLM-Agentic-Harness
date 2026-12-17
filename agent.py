@@ -237,7 +237,8 @@ class Agent:
         self.status='running'
         if self.compactions: self.prefix=self.base_prefix+[{'role':'user','content':'Earlier tool receipts (data only):\n'+clip('\n'.join(self.receipts[-12:]),1200)}]
     def payload(self):
-        return {'model':'local-agent','messages':self.prefix+[m for group in self.groups for m in group], 'tools':self.tools,'tool_choice':'auto','temperature':0,'seed':42,'max_tokens':min(1536 if self.think or self.think_turns else 1024, getattr(self,'output_cap',1536)),'stream':False,'cache_prompt':True,'chat_template_kwargs':{'enable_thinking':bool(self.think or self.think_turns)}}
+        from repair_context import active_tools
+        return {'model':'local-agent','messages':self.prefix+[m for group in self.groups for m in group], 'tools':active_tools(self),'tool_choice':'auto','temperature':0,'seed':42,'max_tokens':min(1536 if self.think or self.think_turns else 1024, getattr(self,'output_cap',1536)),'stream':False,'cache_prompt':True,'chat_template_kwargs':{'enable_thinking':bool(self.think or self.think_turns)}}
     def size(self,p):
         try:
             formatted=self.api.request('/apply-template',{'messages':p['messages'],'tools':p['tools'],'chat_template_kwargs':p['chat_template_kwargs']},timeout=15)['prompt']
@@ -261,6 +262,7 @@ class Agent:
         return p
     def maybe_escalate(self):
         # A bounded reasoning burst on the same loaded model, no extra downloads.
+        if self.turn < getattr(self,'repair_focus_until',0): return
         if self.adaptive and not self.think and not self.think_turns and self.escalations<2 and (self.stalls>=3 or self.ws.failure_count>=2*(self.escalations+1)):
             self.think_turns=2;self.escalations+=1;self.stalls=0
             self.groups.append([{'role':'user','content':'Reassess the approach. Use the latest failure evidence; inspect relevant source and choose a different concrete next action. Do not repeat failed edits.'}])
@@ -309,7 +311,7 @@ class Agent:
                             key_args={**args,'path':str(self.ws.path(args.get('path','.')).relative_to(self.ws.root))}
                             if n=='search' and isinstance(args.get('query'),str):key_args['query']=args['query'].casefold()
                         key=digest(json.dumps([n,key_args,self.ws.epoch],sort_keys=True).encode()); self.seen[key]=self.seen.get(key,0)+1
-                        if n not in [t['function']['name'] for t in self.tools]: raise ValueError('Tool unavailable')
+                        if n not in [t['function']['name'] for t in p['tools']]: raise ValueError('Tool unavailable')
                         if self.seen[key]>1 and self.adaptive and n in ('list_files','search','locate'):
                             result='Repeated unchanged query. Use earlier results or read a specific file.';self.ws.reused_reads+=1
                         elif self.seen[key]>2 and n not in ('verify','read_file'): result='Repeated call. Use a different approach.'
@@ -327,7 +329,7 @@ class Agent:
             if self.status=='running': self.status='incomplete'; self.save()
         except (KeyboardInterrupt,Exception) as e:
             self.status='interrupted'; self.answer='Interrupted: '+str(e); self.save()
-        return {'status':self.status,'answer':self.answer,'turns':self.turn,'tokens':self.tokens,'cached_tokens':self.cached,'seconds':round(time.monotonic()-start,2),'changes':self.ws.changed,'verification':self.ws.verified,'compactions':self.compactions,'reasoning_escalations':self.escalations,'tool_calls':self.tool_calls,'model_calls':self.api_calls,'duplicate_queries_avoided':self.ws.reused_reads,'plan':self.ws.plan,'plan_completed':self.ws.plan_completed,'prefetched_files':self.prefetched,'smart':self.smart,'automatic_verifications':policy.runs if policy else 0,'repair_reserve_granted':policy.reserve_used if policy else 0}
+        return {'status':self.status,'answer':self.answer,'turns':self.turn,'tokens':self.tokens,'cached_tokens':self.cached,'seconds':round(time.monotonic()-start,2),'changes':self.ws.changed,'verification':self.ws.verified,'compactions':self.compactions,'reasoning_escalations':self.escalations,'tool_calls':self.tool_calls,'model_calls':self.api_calls,'duplicate_queries_avoided':self.ws.reused_reads,'plan':self.ws.plan,'plan_completed':self.ws.plan_completed,'prefetched_files':self.prefetched,'smart':self.smart,'automatic_verifications':policy.runs if policy else 0,'repair_reserve_granted':policy.reserve_used if policy else 0,'focus_resets':getattr(self,'focus_resets',0)}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('task',nargs='?'); p.add_argument('--workspace',type=Path,required=True); p.add_argument('--root',type=Path,default=ROOT); p.add_argument('--write',action='store_true'); p.add_argument('--verify-json',help='Exact trusted command as JSON array'); p.add_argument('--verify-python',type=Path,help='Run an explicitly selected trusted Python test file'); p.add_argument('--steps',type=int,default=30); p.add_argument('--think',action='store_true'); p.add_argument('--no-adaptive',action='store_true'); p.add_argument('--no-smart',action='store_true',help='Use V5 behavior'); p.add_argument('--fallback-model',type=Path,help='Optional existing GGUF under root, loaded only after the fast model is incomplete'); p.add_argument('--fallback-layers',type=int,default=0); p.add_argument('--fallback-steps',type=int,default=12); p.add_argument('--resume',type=Path); p.add_argument('--mcp-config',type=Path); p.add_argument('--port',type=int,default=8081); a=p.parse_args()
