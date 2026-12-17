@@ -367,3 +367,19 @@ python developer_lab.py --case relative-imports --route adaptive --fallback-mode
 ```
 
 Validation: 15 targeted tests passed (12 existing compatibility tests and three new regression-feedback tests). A simulated absolute-import defect reproduced the four relevant regression failures, and the compact diagnostics preserved each test name and the absolute-import acceptance failure. Tests also checked first-edit verification and read-only advisor source retrieval. The complete regression suite and actual model performance have not been verified for this release. No changes to GPU settings, model weights, or the active import resolver. Candidate patches remain review-only.
+
+## V9.6: independent larger-model implementation and clean-candidate recovery
+
+The V9.5 relative-imports adaptive trial was rejected after 15 calls, 6,203 tokens and 285.82 seconds. The larger-model advisor correctly noticed the absolute-import regression, but its advice was insufficient: an attempted edit left stems uninitialized, and subsequent edits reintroduced the absolute-import failure. Continuing from a regressed candidate consumed the remaining budget.
+
+The new reasoner route starts directly from the original committed source, with the baseline acceptance failure as bounded evidence. The 9B model uses the existing larger-only executor (18 GPU layers, MTP depth 2, 96-token reasoning budget, 512-token response cap, up to eight calls), not the advisor. It must implement and verify the repair itself. No model weights or runtime settings changed.
+
+```powershell
+git pull --ff-only
+$model = "E:\LocalAI\models\tournament\unsloth--Qwen3.5-9B-MTP-GGUF\Qwen3.5-9B-Q4_K_M.gguf"
+python developer_lab.py --case relative-imports --route reasoner --fallback-model "$model" --budget-min 5 --allow-execute-generated-code
+```
+
+The optional recover route screens the original source using a bounded five-call 4B attempt, with at most 40% of the shared soft trial budget. If that candidate changes exactly the approved files and independently fails acceptance or regression tests with a normal failure exit, the reasoner gets a separate clean copy of the original files, the remaining budget and bounded prior verifier evidence. No failed changes or conversation history are inherited. No retry follows a passing candidate, an unresolved operation, unexpected file changes, interrupted execution, or verifier launch/timeout failure. A candidate with no changes does not qualify for recovery. The baseline and pinned driver are checked before retry. The original candidate remains available for inspection. Reports now include actual model-stage labels and recorded stage counts, allowing a distinction between direct 9B execution and advisor consultation.
+
+Validation: four new recovery workflow tests passed (8.488 seconds), exercising real acceptance subprocesses with controlled reference edits and mocked component regression results. The initial full-subprocess test run exceeded the execution limit; a complete regression pass is not claimed. Production verification still requires both independent regression and acceptance gates. Live 9B coding capability remains unverified. No changes were made to the active import resolver or to the operator's thermal settings. Candidates remain proposals for review, not automatically installed changes.

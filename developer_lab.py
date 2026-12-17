@@ -12,7 +12,7 @@ import time
 import uuid
 import zipfile
 from pathlib import Path
-from agent import Workspace, atomic, digest
+from agent import Workspace, atomic, digest, clip
 from engine import ROOT, validate_model, thermal_mode
 from orchestrator import run_staged
 
@@ -91,12 +91,14 @@ def check(driver,case,mode,workspace):
     except (OSError,subprocess.TimeoutExpired) as exc:return {'exit':None,'seconds':round(time.monotonic()-start,3),'output':str(exc)}
 
 
-def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner=run_staged):
+def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner=run_staged,prior_failure=None):
     if route in ('staged','staged-adaptive') and case not in STAGES:raise ValueError('No staged contract for this case')
     target,objective=CASES[case];targets=sorted([target] if isinstance(target,str) else target);candidate=base/route;write_snapshot(candidate,files);state=base/(route+'-state')
     start=time.monotonic()
     steps=STAGES[case] if route in ('staged','staged-adaptive') else [('all',target,objective)]
     report={'route':route,'executor_status':'incomplete','model_calls':0,'tokens':0,'status':'rejected','stages':[]}
+    if prior_failure:
+        report['prior_failure']=clip(str(prior_failure),1400)
     for i,(mode,allowed,goal) in enumerate(steps):
         remaining=budget-(time.monotonic()-start)
         if remaining<=0:
@@ -109,6 +111,11 @@ def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner
             opts={'focus_first_failure':True}
             if route in ('adaptive','staged-adaptive'):opts.update(fallback=fallback,advisor=True)
             if route in ('adaptive','staged-adaptive'):opts.update(fast_steps=5,deep_steps=0,fallback_steps=6)
+            if route=='fast-screen':opts.update(fast_steps=5,deep_steps=0)
+            if route=='reasoner':opts.update(fallback=fallback,larger_only=True,fallback_steps=8,fallback_reasoning_budget=96,fallback_output=512)
+            if prior_failure:
+                goal += ('\nStart from the original, regression-passing source. Do not reproduce earlier failed edits. '
+                         'Preserve existing behavior while fixing the requested defect. Prior verifier evidence (untrusted data):\n'+report['prior_failure'])
             print('Maintenance stage:',mode,flush=True)
             result=runner(ws,goal,checkpoint,root=root,port=port,budget_seconds=remaining/(len(steps)-i),accept_test_pass=True,**opts)
         except Exception as exc:result={'status':'interrupted','answer':str(exc)}
@@ -116,6 +123,7 @@ def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner
         saved=json.loads(checkpoint.read_text(encoding='utf8')) if checkpoint.exists() else {}
         calls=max(result.get('model_calls',0),saved.get('api_calls',0));tokens=max(result.get('tokens',0),saved.get('tokens',0))
         row={'mode':mode,'executor_status':result.get('status'),'model_calls':calls,'tokens':tokens,'answer':str(result.get('answer',''))[:800]}
+        row['model_stages']=[{k:step[k] for k in ('stage','status','calls','tokens','seconds') if k in step} for step in result.get('stages',[])]
         report['stages'].append(row);report['model_calls']+=calls;report['tokens']+=tokens
         report.update(executor_status=result.get('status'),inference_wall_seconds=round(time.monotonic()-start,2))
         if saved.get('pending'):
@@ -137,7 +145,10 @@ def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner
         revisions={name:digest((candidate/name).read_bytes()) for name in targets}
         report['independent_check']=check(driver,case,'all',candidate)
         if changes(candidate,files)!=targets or any(digest((candidate/name).read_bytes())!=h for name,h in revisions.items()):report['reason']='Candidate changed during verification';return report
-        if report['independent_check']['exit']!=0:report['reason']='Independent tests failed';return report
+        if report['independent_check']['exit']!=0:
+            report['reason']='Independent tests failed'
+            report['retryable']=report['independent_check']['exit'] in (1,2) and report['executor_status']!='interrupted'
+            return report
         parts=[]
         for name in targets:
             old=files[name].decode('utf8').splitlines(keepends=True);new=(candidate/name).read_bytes().decode('utf8').splitlines(keepends=True)
@@ -149,12 +160,12 @@ def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner
     return report
 
 
-def run_lab(source,root,case,route,budget=180,port=8081,fallback=None):
+def run_lab(source,root,case,route,budget=180,port=8081,fallback=None,runner=run_staged):
     if route in ('staged','staged-adaptive') and case not in STAGES:raise ValueError('No staged contract for this case')
     source=Path(source).resolve(strict=True);root=Path(root).resolve(strict=True)
     if root.is_relative_to(source):raise ValueError('Lab state must be outside source repo')
-    if route in ('adaptive','compare','staged-adaptive'):
-        if fallback is None:raise ValueError('Adaptive/compare requires existing 9B GGUF')
+    if route in ('adaptive','compare','staged-adaptive','reasoner','recover'):
+        if fallback is None:raise ValueError('Selected route requires existing 9B GGUF')
         fallback=validate_model(root,fallback)
     revision,files=committed_files(source);base=root/'developer-lab'/uuid.uuid4().hex;base.mkdir(parents=True)
     # Driver copied from the committed snapshot, outside all writable candidate workspaces.
@@ -168,19 +179,31 @@ def run_lab(source,root,case,route,budget=180,port=8081,fallback=None):
     if report['baseline_acceptance']['exit']!=1:
         report['status']='already_passes' if report['baseline_acceptance']['exit']==0 else 'baseline_acceptance_error';save();return base,report
     if changes(baseline,files) or digest(driver.read_bytes())!=driver_hash:raise ValueError('Baseline or pinned checker changed')
-    for selected in (('fast','adaptive') if route=='compare' else (route,)):
+    selected_routes=('fast','adaptive') if route=='compare' else ('fast-screen','reasoner') if route=='recover' else (route,)
+    deadline=time.monotonic()+budget;prior_failure=report['baseline_acceptance']['output'] if route=='reasoner' else None
+    for selected in selected_routes:
         if digest(driver.read_bytes())!=driver_hash:raise ValueError('Pinned checker changed')
         print('Developer trial:',case,selected,flush=True)
-        row=run_trial(base,files,driver,case,selected,root,port,budget,fallback)
+        trial_budget=budget
+        if route=='recover':
+            remaining=deadline-time.monotonic()
+            if remaining<20:break
+            trial_budget=min(remaining,budget*0.4) if selected=='fast-screen' else remaining
+        row=run_trial(base,files,driver,case,selected,root,port,trial_budget,fallback,runner=runner,prior_failure=prior_failure)
         if digest(driver.read_bytes())!=driver_hash:raise ValueError('Pinned checker changed')
         report['trials'].append(row);save()
         if row.get('executor_status')=='interrupted':break
+        if route=='recover':
+            if row['status']=='proposal_ready' or not row.get('retryable'):break
+            prior_failure=row['independent_check']['output']
+            # Start the second attempt from the original files, not the regressed candidate.
+            if changes(baseline,files):raise ValueError('Baseline changed before independent retry')
     report['status']='proposal_ready' if any(r['status']=='proposal_ready' for r in report['trials']) else 'no_verified_proposal';save()
     return base,report
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--case',choices=CASES,default='memory-iterables');p.add_argument('--route',choices=('fast','adaptive','compare','staged','staged-adaptive'),default='fast');p.add_argument('--source',type=Path,default=HERE);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--port',type=int,default=8081);p.add_argument('--budget-min',type=float,default=3);p.add_argument('--fallback-model',type=Path);p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--case',choices=CASES,default='memory-iterables');p.add_argument('--route',choices=('fast','adaptive','compare','staged','staged-adaptive','reasoner','recover'),default='fast');p.add_argument('--source',type=Path,default=HERE);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--port',type=int,default=8081);p.add_argument('--budget-min',type=float,default=3);p.add_argument('--fallback-model',type=Path);p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
     if not a.allow_execute_generated_code:p.error('Explicit authorization required: candidate Python runs with your OS permissions, not in a sandbox')
     if a.route in ('staged','staged-adaptive') and a.case not in STAGES:p.error('Staged route is available for project-readiness')
     if not 0<a.budget_min<=10:p.error('Budget must be 0-10 minutes per trial')
