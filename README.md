@@ -52,3 +52,17 @@ To recover the previously interrupted order-policy evaluation, use the actual ru
 python evaluate_v7.py --resume-run "E:\LocalAI\agent-evaluation-v7\20261217-110707" --allow-execute-generated-code --budget-min 3
 ```
 Original results.json is retained; results-resumed.json records the new outcome. Use a fresh run for comparing the 9B model independently.
+
+## V7.2: short 9B diagnostic and bounded reasoning
+
+The previous live 9B trial loaded the model but timed out before completing its first unrestricted thinking request. Measure inference before running another full agent task:
+
+```powershell
+python reasoner_probe.py --budget-min 3
+```
+
+The probe reuses the already downloaded Qwen3.5-9B checkpoint at the default path. It compares 18 GPU layers with MTP off and depth 2, using a 64-token code-generation request and a 96-token native tool-call request per profile, with thinking disabled. The tool is checked but not executed; the code sample is not a correctness evaluation. Results, including timing, temperature, memory usage and tool-call validity, are saved under E:\LocalAI\benchmarks-reasoner. Use --model for an alternate local GGUF or --no-mtp for a baseline-only run. The budget is soft; startup and cleanup may extend it. Stop on a thermal or runtime interruption rather than continuing blindly.
+
+The staged 9B executor now defaults to --reasoning-budget 96 (verified in the pinned upstream server documentation, checked against the installed executable's help at startup) and a total maximum of 512 generated tokens per request. Optional arguments on evaluate_v7.py and orchestrator.py: --fallback-depth 0/1/2, --fallback-reasoning-budget, --fallback-output. Enable MTP only after its probe succeeds. The 4B launch parameters and token caps are unchanged. Truncated responses cannot execute partially generated tool calls. These limits can trade away reasoning quality; the larger model remains experimental.
+
+Local validation for V7.2: five new mocked tests passed; 53 passed and one platform-specific skip in the locally available regression suite. GPU tests and real 9B inference remain pending. The V7.1 boundary-recovery behavior was confirmed on the target laptop (zero new inference calls).

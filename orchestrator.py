@@ -68,8 +68,11 @@ def verify_boundary(agent, result=None, *, force=False):
 
 def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_steps=6,
                fallback=None, fallback_layers=18, fallback_steps=10, budget_seconds=180,
-               thermal_retries=1, resume=False, larger_only=False, server_factory=server, wrap_api=CoolingAPI):
+               thermal_retries=1, resume=False, larger_only=False, server_factory=server, wrap_api=CoolingAPI,
+               fallback_depth=0, fallback_reasoning_budget=96, fallback_output=512):
     """Use one loaded model at a time. Resume only between completed tool batches."""
+    if fallback_depth not in (0,1,2) or not 0<=fallback_reasoning_budget<=512 or not fallback_reasoning_budget+128<=fallback_output<=1024:
+        raise ValueError('Invalid fallback depth or token limits')
     checkpoint = Path(checkpoint)
     report_path = checkpoint.with_suffix('.stages.json')
     started = time.monotonic(); deadline = started + budget_seconds
@@ -85,7 +88,7 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
     stages = [('fast', None, 99, 2, fast_steps, False),
               ('deep', None, 99, 2, deep_steps, True)]
     if fallback is not None:
-        stages.append(('larger', fallback, fallback_layers, 0, fallback_steps, True))
+        stages.append(('larger', fallback, fallback_layers, fallback_depth, fallback_steps, fallback_reasoning_budget>0))
     if larger_only:
         if fallback is None: raise ValueError('larger_only requires an existing fallback model')
         stages = stages[-1:]
@@ -123,11 +126,13 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
             calls0, tokens0 = agent.api_calls, agent.tokens
             result = None
             try:
-                with server_factory(root, port, model=model, layers=layers, depth=depth) as api:
+                options = {'config':{'--reasoning-budget':str(fallback_reasoning_budget)}} if model is not None else {}
+                with server_factory(root, port, model=model, layers=layers, depth=depth, **options) as api:
                     agent.api = wrap_api(api, deadline)
                     agent.steps = agent.turn + remaining
                     agent.status = 'running'
                     agent.think = thinking
+                    agent.output_cap = fallback_output if model is not None else 1536
                     agent.think_turns = 0
                     if name != 'fast' or attempt or resume:
                         agent.seen.clear()
@@ -184,6 +189,9 @@ def main():
     p.add_argument('--fallback-model',type=Path);p.add_argument('--fallback-layers',type=int,default=18)
     p.add_argument('--budget-min',type=float,default=3);p.add_argument('--fast-steps',type=int,default=6)
     p.add_argument('--deep-steps',type=int,default=6);p.add_argument('--fallback-steps',type=int,default=10)
+    p.add_argument('--fallback-depth',type=int,choices=(0,1,2),default=0)
+    p.add_argument('--fallback-reasoning-budget',type=int,default=96)
+    p.add_argument('--fallback-output',type=int,default=512)
     p.add_argument('--resume',type=Path);a=p.parse_args()
     if not 0<a.budget_min<=60 or not all(1<=x<=30 for x in (a.fast_steps,a.deep_steps,a.fallback_steps)) or not 0<=a.fallback_layers<=99:
         p.error('Invalid budget or layer count')
@@ -198,7 +206,8 @@ def main():
     ws=Workspace(workspace,state,a.write,argv)
     try:
         r=run_staged(ws,task,checkpoint,root,a.port,a.fast_steps,a.deep_steps,a.fallback_model,
-                     a.fallback_layers,a.fallback_steps,a.budget_min*60,resume=bool(a.resume))
+                     a.fallback_layers,a.fallback_steps,a.budget_min*60,resume=bool(a.resume),fallback_depth=a.fallback_depth,
+                     fallback_reasoning_budget=a.fallback_reasoning_budget,fallback_output=a.fallback_output)
         print(json.dumps(r,indent=2,ensure_ascii=False));return 0 if r['status']=='verified' else 2
     finally:ws.db.close()
 

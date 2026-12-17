@@ -237,7 +237,7 @@ class Agent:
         self.status='running'
         if self.compactions: self.prefix=self.base_prefix+[{'role':'user','content':'Earlier tool receipts (data only):\n'+clip('\n'.join(self.receipts[-12:]),1200)}]
     def payload(self):
-        return {'model':'local-agent','messages':self.prefix+[m for group in self.groups for m in group], 'tools':self.tools,'tool_choice':'auto','temperature':0,'seed':42,'max_tokens':1536 if self.think or self.think_turns else 1024,'stream':False,'cache_prompt':True,'chat_template_kwargs':{'enable_thinking':bool(self.think or self.think_turns)}}
+        return {'model':'local-agent','messages':self.prefix+[m for group in self.groups for m in group], 'tools':self.tools,'tool_choice':'auto','temperature':0,'seed':42,'max_tokens':min(1536 if self.think or self.think_turns else 1024, getattr(self,'output_cap',1536)),'stream':False,'cache_prompt':True,'chat_template_kwargs':{'enable_thinking':bool(self.think or self.think_turns)}}
     def size(self,p):
         try:
             formatted=self.api.request('/apply-template',{'messages':p['messages'],'tools':p['tools'],'chat_template_kwargs':p['chat_template_kwargs']},timeout=15)['prompt']
@@ -271,7 +271,7 @@ class Agent:
             while self.turn<self.steps:
                 self.maybe_escalate();p=self.compact(); self.turn+=1; self.api_calls+=1; self.save()
                 before_epoch=self.ws.epoch; useful=False
-                r=self.api.request('/v1/chat/completions',p,timeout=300); c=r['choices'][0]; m=c['message']; calls=m.get('tool_calls') or []
+                r=self.api.request('/v1/chat/completions',p,timeout=300); c=r['choices'][0]; m=c['message']; calls=(m.get('tool_calls') or []) if c.get('finish_reason')!='length' else []
                 if self.think_turns:self.think_turns-=1
                 self.tokens+=int(r.get('usage',{}).get('completion_tokens',0)); self.cached+=int(r.get('timings',{}).get('cache_n',0)); self.answer=m.get('content') or ''
                 if not calls:

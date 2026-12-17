@@ -41,15 +41,15 @@ def check_guard(guard):
 
 
 @contextlib.contextmanager
-def server(root,port=8081,limit=85,model=None,layers=99,depth=2):
+def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cooldown_limit=300):
     root=Path(root).resolve(); ensure_port(port)
     exe=root/EXE
     helptext=u.inspect(exe,'--help')
     if '--api-key' not in helptext: raise RuntimeError('Authenticated server support required')
-    u.wait_cool(75,300)
+    u.wait_cool(75,cooldown_limit)
     idle=u.gpu()['vram_mib']
     if idle is None or idle>1200: raise RuntimeError('GPU memory telemetry missing or other model servers are active')
-    key=secrets.token_hex(24); cmd=command(root,port,helptext,depth=depth,model=model,layers=layers)+['--api-key',key]
+    key=secrets.token_hex(24); cmd=command(root,port,helptext,depth=depth,model=model,layers=layers,config=config)+['--api-key',key]
     logs=root/'agent-logs'; logs.mkdir(parents=True,exist_ok=True)
     with (logs/(time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'-server.log')).open('w',encoding='utf8') as log:
         proc=subprocess.Popen(cmd,cwd=str(exe.parent),stdout=log,stderr=subprocess.STDOUT)
