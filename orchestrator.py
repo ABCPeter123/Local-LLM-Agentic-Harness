@@ -37,6 +37,35 @@ class CoolingAPI:
         return self.api.request(path, data, timeout=timeout)
 
 
+def verify_boundary(agent, result=None, *, force=False):
+    """Use the authorized verifier without inference, never replay a pending operation."""
+    ws = agent.ws
+    if (agent.pending or not ws.verify_argv or not ws.changed or
+            (ws.plan and ws.plan_completed < len(ws.plan))):
+        return result
+    previous = ws.verified
+    if force or not previous or previous['hashes'] != ws.snapshot():
+        agent.pending = {'tool': 'verify', 'boundary': True}
+        agent.save()
+        ws.verified = None
+        output = ws.call('verify', {})
+        agent.pending = None
+        agent.receipts.append('boundary verify: ' + str(output)[-500:])
+        agent.save()
+        print('Boundary verification:', str(output)[:500], flush=True)
+    v = ws.verified
+    if not v or v['exit'] != 0 or v['hashes'] != ws.snapshot():
+        return {**result, 'verification': v} if result is not None else result
+    agent.status = 'verified'
+    agent.answer = 'Authorized verification passed at a stage boundary without another model call.'
+    agent.save()
+    return {**(result or {}), 'status': 'verified', 'answer': agent.answer,
+            'turns': agent.turn, 'tokens': agent.tokens, 'cached_tokens': agent.cached,
+            'model_calls': agent.api_calls, 'tool_calls': agent.tool_calls,
+            'changes': ws.changed, 'verification': v, 'plan': ws.plan,
+            'plan_completed': ws.plan_completed, 'boundary_verified': True}
+
+
 def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_steps=6,
                fallback=None, fallback_layers=18, fallback_steps=10, budget_seconds=180,
                thermal_retries=1, resume=False, larger_only=False, server_factory=server, wrap_api=CoolingAPI):
@@ -65,6 +94,14 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
 
     def persist():
         atomic(report_path, json.dumps({'stages': history, 'result': result}, indent=2, ensure_ascii=False).encode())
+
+    if resume:
+        result = verify_boundary(agent, force=True)
+        if result and result['status'] == 'verified':
+            history.append({'stage': 'resume-verification', 'status': 'verified', 'calls': 0, 'tokens': 0})
+            result.update(stages=history, checkpoint=str(checkpoint), wall_seconds=round(time.monotonic()-started,2))
+            persist()
+            return result
 
     for name, model, layers, depth, steps, thinking in stages:
         if name in completed_stages:
@@ -102,6 +139,9 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                     agent.save()
                     result = agent.run()
             except ThermalStop as exc:
+                # The inference context has exited; verification needs no GPU server.
+                if not result or result['status'] not in DONE:
+                    result = verify_boundary(agent, result)
                 # A finished, verified task remains valid even if the GPU heated up at shutdown.
                 if result and result['status'] in DONE:
                     result['thermal_after_completion'] = str(exc)
@@ -120,6 +160,8 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                 return {'status':'interrupted','answer':str(exc),'stages':history,'checkpoint':str(checkpoint)}
             if result is None:
                 break
+            if result['status'] == 'incomplete':
+                result = verify_boundary(agent, result)
             history.append({'stage':name,'attempt':attempt+1,'status':result['status'],
                             'seconds':round(time.monotonic()-t0,2),'calls':agent.api_calls-calls0,
                             'tokens':agent.tokens-tokens0})

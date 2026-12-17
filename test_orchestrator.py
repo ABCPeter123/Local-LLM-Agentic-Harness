@@ -76,4 +76,45 @@ class Tests(unittest.TestCase):
         r=self.run_fake(server,fallback=model,larger_only=True)
         self.assertEqual(r['status'],'completed_unverified');self.assertEqual(seen,[model])
 
+    def test_boundary_pass_no_more_inference(self):
+        self.ws.verify_argv=[sys.executable,'-c','from pathlib import Path; assert Path("answer").read_text()=="42"']
+        active=[]
+        @contextlib.contextmanager
+        def server(*a,**k):
+            active.append(1);yield Fake([call('write_file',path='answer',content='42')]);active.pop()
+        original=self.ws.call
+        def checked(n,a):
+            if n=='verify':self.assertFalse(active)
+            return original(n,a)
+        with patch.object(self.ws,'call',side_effect=checked):r=self.run_fake(server,fast_steps=1)
+        self.assertEqual(r['status'],'verified');self.assertTrue(r['boundary_verified']);self.assertEqual(r['model_calls'],1)
+    def test_boundary_after_thermal(self):
+        self.ws.verify_argv=[sys.executable,'-c','from pathlib import Path; assert Path("answer").read_text()=="42"']
+        @contextlib.contextmanager
+        def server(*a,**k):
+            yield Fake([call('write_file',path='answer',content='42')]);raise ThermalStop('Temperature reached 85 C')
+        r=self.run_fake(server,fast_steps=1,thermal_retries=0)
+        self.assertEqual(r['status'],'verified');self.assertIn('thermal_after_completion',r)
+    def test_boundary_failure_escalates(self):
+        self.ws.verify_argv=[sys.executable,'-c','from pathlib import Path; assert Path("answer").read_text()=="42"']
+        responses=[[call('write_file',path='answer',content='41')],[call('read_file',path='answer'),call('edit_file',path='answer',old='41',new='42')]]
+        @contextlib.contextmanager
+        def server(*a,**k):yield Fake(responses.pop(0))
+        r=self.run_fake(server,fast_steps=1,deep_steps=2)
+        self.assertEqual(r['status'],'verified');self.assertEqual(self.ws.failure_count,1);self.assertEqual(len(r['stages']),2)
+    def test_boundary_resume_without_server(self):
+        from agent import Agent
+        self.ws.verify_argv=[sys.executable,'-c','from pathlib import Path; assert Path("answer").read_text()=="42"']
+        a=Agent(Fake([call('write_file',path='answer',content='42')]),self.ws,'write answer',self.cp,1,smart=True);a.run()
+        @contextlib.contextmanager
+        def server(*a,**k):self.fail('Resume should verify without inference');yield None
+        r=self.run_fake(server,resume=True);self.assertEqual(r['status'],'verified');self.assertEqual(r['stages'][-1]['calls'],0)
+    def test_boundary_does_not_bypass_unfinished_plan(self):
+        from agent import Agent
+        from orchestrator import verify_boundary
+        self.ws.verify_argv=[sys.executable,'-c','raise AssertionError("must not run")']
+        a=Agent(Fake([call('write_file',path='answer',content='42')]),self.ws,'write answer',self.cp,1,smart=True);a.run()
+        self.ws.plan=['one','two'];self.ws.plan_completed=1
+        self.assertIsNone(verify_boundary(a));self.assertIsNone(self.ws.verified)
+
 if __name__=='__main__':unittest.main()

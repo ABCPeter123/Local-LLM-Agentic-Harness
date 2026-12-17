@@ -38,6 +38,17 @@ Use --resume with a checkpoint from the same workspace state directory and the s
 
 ## Validation
 
-Local Linux software suite: 50 passed, one Windows-only test skipped. Actual CUDA inference, thermal recovery, and larger-model routing still need live Windows validation.
+Local Linux software suite: 55 passed, one Windows-only test skipped. Actual CUDA inference, thermal recovery, and larger-model routing still need live Windows validation.
 
 Model source: https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/blob/main/Qwen3.5-9B-Q4_K_M.gguf
+
+## V7.1: verification outside inference
+
+At a stage boundary or confirmed thermal shutdown, the controller can verify modified files with the already authorized command after the server exits. It does not replay pending operations or declare success with unfinished recorded plan steps. Passing tests are evidence of tested behavior, not proof of every requirement. On resume it reruns the verifier before starting a model; a passing task needs no additional inference. Verification runs with your OS privileges.
+
+To recover the previously interrupted order-policy evaluation, use the actual run directory:
+
+```powershell
+python evaluate_v7.py --resume-run "E:\LocalAI\agent-evaluation-v7\20261217-110707" --allow-execute-generated-code --budget-min 3
+```
+Original results.json is retained; results-resumed.json records the new outcome. Use a fresh run for comparing the 9B model independently.
