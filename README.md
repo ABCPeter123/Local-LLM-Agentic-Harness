@@ -352,3 +352,18 @@ python developer_lab.py --case relative-imports --route fast --budget-min 3 --al
 To restore application safeguards in the current PowerShell session, set $env:LOCALAI_THERMAL_MODE = "guarded" or remove the variable. A separate PowerShell window can display GPU telemetry with nvidia-smi -l 2. No model downloads or inference kernel changes.
 
 Validation: 14 targeted tests passed (six new thermal-mode tests and eight existing orchestrator tests). Python compilation passed. Startup, inter-turn cooling, the cutoff, monitoring failure and deadlines were exercised with mocked GPU and process telemetry; actual hot-GPU behavior on Windows was not tested. The full regression suite was not run.
+
+## V9.5: regression-aware development feedback
+
+The V9.4 Windows relative-imports trial ran in manual thermal mode without temperature-triggered restarts. Its candidate failed four component regression tests after 12 calls, 2,790 tokens and 135.55 seconds. The failed edit broke ordinary absolute imports; the independent verifier correctly rejected it.
+
+Maintenance checks now summarize failed test names and bounded exception details instead of allowing normal test logs to crowd out failure evidence. The relative-import acceptance check reports each mismatched scenario, including absolute imports, even when the regression suite fails. Both gates remain mandatory. The scoped early-repair mode checks the first changed batch rather than spending additional model calls exploring before verification. The larger-model advisor receives a bounded named-function excerpt when available and a larger failure-evidence budget. Advisor inspection does not authorize edits. The adaptive single-task route now skips the deep 4B stage in favor of earlier conditional 9B consultation, consistent with staged-adaptive.
+
+```powershell
+git pull --ff-only
+$env:LOCALAI_THERMAL_MODE = "manual"
+$model = "E:\LocalAI\models\tournament\unsloth--Qwen3.5-9B-MTP-GGUF\Qwen3.5-9B-Q4_K_M.gguf"
+python developer_lab.py --case relative-imports --route adaptive --fallback-model "$model" --budget-min 5 --allow-execute-generated-code
+```
+
+Validation: 15 targeted tests passed (12 existing compatibility tests and three new regression-feedback tests). A simulated absolute-import defect reproduced the four relevant regression failures, and the compact diagnostics preserved each test name and the absolute-import acceptance failure. Tests also checked first-edit verification and read-only advisor source retrieval. The complete regression suite and actual model performance have not been verified for this release. No changes to GPU settings, model weights, or the active import resolver. Candidate patches remain review-only.

@@ -19,7 +19,7 @@ from orchestrator import run_staged
 HERE=Path(__file__).resolve().parent
 CASES={
     'memory-iterables':('memory_rank.py','Make memory_rank.rank(query, documents) accept any finite iterable of document strings, including one-shot iterators and empty iterables, for both empty and nonempty queries. Preserve list ranking results, order, and all existing behavior. Edit only memory_rank.py.'),
-    'relative-imports':('project_graph.py','Fix project_graph.resolve: Python relative imports may not ascend beyond the top-level package; root-level relative imports must not resolve. Keep valid sibling and parent package imports, absolute imports, JS behavior, and ambiguity handling unchanged. Edit only project_graph.py.'),
+    'relative-imports':('project_graph.py','Fix project_graph.resolve: Python relative imports may not ascend beyond the top-level package; root-level relative imports must not resolve. Keep valid sibling and parent package imports, all absolute imports (level=0), JS behavior, and ambiguity handling unchanged. Edit only project_graph.py.'),
     'project-readiness':(('project_runner.py','project_dashboard.py'),'Make project_runner.Project.ready in project_runner.py return no runnable tasks while any task is running, even independent pending tasks. In project_dashboard.render, display eligible pending tasks as ready and other pending tasks as blocked, using Project.ready as the source of truth. Preserve audit-blocked status for failed or checking audits, historical verified statuses, and HTML escaping. Edit only project_runner.py and project_dashboard.py.')}
 
 
@@ -108,7 +108,7 @@ def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner
         try:
             opts={'focus_first_failure':True}
             if route in ('adaptive','staged-adaptive'):opts.update(fallback=fallback,advisor=True)
-            if route=='staged-adaptive':opts.update(fast_steps=5,deep_steps=0,fallback_steps=6)
+            if route in ('adaptive','staged-adaptive'):opts.update(fast_steps=5,deep_steps=0,fallback_steps=6)
             print('Maintenance stage:',mode,flush=True)
             result=runner(ws,goal,checkpoint,root=root,port=port,budget_seconds=remaining/(len(steps)-i),accept_test_pass=True,**opts)
         except Exception as exc:result={'status':'interrupted','answer':str(exc)}

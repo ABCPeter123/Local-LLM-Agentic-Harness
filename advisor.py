@@ -2,7 +2,8 @@
 from agent import clip, digest
 
 
-def evidence(agent, source_budget=1600):
+def evidence(agent, source_budget=2200):
+    from smart_context import named_symbol
     ws = agent.ws
     # Refresh after edits or tests, and read current bytes rather than old tool history.
     ranked = [path for score,path,_,_ in ws.repo_index().rank(agent.task) if score > 0]
@@ -20,14 +21,18 @@ def evidence(agent, source_budget=1600):
         allowance = min(700, remaining-len(header)-2)
         if allowance < 80:
             continue
-        part = header + clip(text, allowance)
+        symbol=named_symbol(rel,text,agent.task,remaining-len(header)-100)
+        if symbol:
+            name,start,end,page,complete=symbol
+            part=header+f'{name}, lines {start}-{end} ({"complete" if complete else "prefix"})\n'+page
+        else:part = header + clip(text, allowance)
         if len(part) > remaining:
             continue
         sections.append(part)
         remaining -= len(part)+2
     failure = ws.verified or {}
     return {'objective':clip(agent.task,1000), 'plan':clip(str(ws.plan),350),
-            'verification':{'exit':failure.get('exit'),'output':clip(str(failure.get('output','')),700)},
+            'verification':{'exit':failure.get('exit'),'output':clip(str(failure.get('output','')),1400)},
             'source':sections, 'recent_receipts':clip('\n'.join(agent.receipts[-4:]),450)}
 
 

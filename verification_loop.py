@@ -40,7 +40,7 @@ class VerificationLoop:
         # At most two intermediate checks and one final check per stage attempt.
         if not self.dirty or self.runs >= (3 if remaining <= 0 else 2):
             return
-        if not (self.dirty >= 3 or remaining <= 3 or self.failed):
+        if not (self.dirty >= 3 or remaining <= 3 or self.failed or getattr(a,'focus_first_failure',False)):
             return
         if self.time_left() <= 0:
             return
