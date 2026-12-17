@@ -99,3 +99,20 @@ python evaluate_v7.py --case billing-contract --advisor-first --fallback-model "
 ```
 
 The generated-code evaluation is not sandboxed. Local validation: six new graph tests and four new advisor-format tests passed. The graph regression run against the locally available V7 source passed 46 tests with one platform-specific skip. The complete latest GitHub suite, revised handoff and live model behavior have not been run locally; the modified handoff mocks are included for Windows validation.
+
+## V7.5: verification-driven repair and focused continuation
+
+The V7.4 billing-contract run returned valid 9B advice (57 tokens, 27.92 s), and the executor used the dependency graph. It exhausted its ten-call stage before receiving a failing test: unhashable tier input raised TypeError instead of ValueError. The task is incomplete, not verified.
+
+Staged coding runs with at least five remaining calls, and all advisor repair/resume-repair stages, now run the already authorized verifier automatically after three changed tool batches, near the call limit, or after a change following a failed check. At most two intermediate and one final automatic checks are permitted per stage attempt. Unchanged verified revisions are not retested by this policy. Verification does not itself expand write permissions or bypass the normal completion gate. The advisor repair and focused resume-repair stages can receive a single additional three-call allowance if the current revision still fails and at least 15 seconds of the soft wall budget remain. Thermal stops retain the original guard and cannot restart an exhausted call allowance. Verification and startup may still extend the wall budget.
+
+Resume without a fallback model when the latest authorized verifier has failed: the controller uses only the 4B model, prioritizes the concrete traceback and preserves existing work. The same failed snapshot rechecked on resume is not counted as a fresh failed repair attempt.
+
+```powershell
+git pull --ff-only
+python evaluate_v7.py --case billing-contract --resume-run "E:\LocalAI\agent-evaluation-v7\20261217-123013" --allow-execute-generated-code --budget-min 2
+```
+
+The existing task and tests are reused; no model download or advisor call is needed for this resume. Only the authorized verifier is run, but generated code is not sandboxed.
+
+Local validation: 67 tests in the available regression suite, 66 passed and one platform-specific skip, before the duplicate-failure-accounting adjustment. All eight new tests passed again after that adjustment. The changed agent/controller sources were based on the exact V7.4 Git blobs. Some other newer test modules were not present in the local regression checkout, so the full latest Windows suite and live billing recovery remain to be validated.

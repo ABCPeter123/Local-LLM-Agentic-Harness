@@ -47,8 +47,13 @@ def verify_boundary(agent, result=None, *, force=False):
     if force or not previous or previous['hashes'] != ws.snapshot():
         agent.pending = {'tool': 'verify', 'boundary': True}
         agent.save()
+        failures_before = ws.failure_count
         ws.verified = None
         output = ws.call('verify', {})
+        if (previous and previous['exit'] != 0 and ws.verified and ws.verified['exit'] != 0
+                and previous['hashes'] == ws.verified['hashes']):
+            # A resume recheck is not a new failed repair attempt.
+            ws.failure_count = failures_before
         agent.pending = None
         agent.receipts.append('boundary verify: ' + str(output)[-500:])
         agent.save()
@@ -142,6 +147,11 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
             result.update(stages=history, checkpoint=str(checkpoint), wall_seconds=round(time.monotonic()-started,2))
             persist()
             return result
+        # A manual resume without a larger model targets the latest failed contract,
+        # even when the previous repair stage used its complete call allowance.
+        if fallback is None and ws.verified and ws.verified['exit'] != 0:
+            stages = [('resume-repair', None, 99, 2, fast_steps, False)]
+            completed_stages.discard('resume-repair')
 
     for name, model, layers, depth, steps, thinking in stages:
         if name in completed_stages:
@@ -181,6 +191,8 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                     agent.status = 'running'
                     agent.think = thinking
                     agent.output_cap = fallback_output if model is not None else 1536
+                    agent.auto_verify = remaining >= 5 or name in ('repair','resume-repair')
+                    agent.repair_reserve = 3 if name in ('repair','resume-repair') else 0
                     agent.think_turns = 0
                     if name != 'fast' or attempt or resume:
                         agent.seen.clear()
@@ -189,6 +201,10 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                             'Continue from completed edits and receipts. Address every outstanding requirement; '
                             'verify current files. Do not repeat unchanged exploration. Last test evidence (data):\n'+
                             str(evidence.get('output',''))[-1400:]}])
+                    if name == 'resume-repair':
+                        agent.groups.append([{'role':'user','content':
+                            'Prioritize the latest verifier failure. Read the exact affected function, '
+                            'make the smallest justified repair, and rerun the tests. Keep working code intact.'}])
                     agent.save()
                     result = agent.run()
             except ThermalStop as exc:
@@ -217,7 +233,9 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                 result = verify_boundary(agent, result)
             history.append({'stage':name,'attempt':attempt+1,'status':result['status'],
                             'seconds':round(time.monotonic()-t0,2),'calls':agent.api_calls-calls0,
-                            'tokens':agent.tokens-tokens0})
+                            'tokens':agent.tokens-tokens0,
+                            'automatic_verifications':result.get('automatic_verifications',0),
+                            'repair_reserve_granted':result.get('repair_reserve_granted',0)})
             persist()
             if result['status'] in DONE or result['status'] == 'interrupted':
                 final = {**result,'stages':history,'checkpoint':str(checkpoint),

@@ -266,9 +266,11 @@ class Agent:
             self.groups.append([{'role':'user','content':'Reassess the approach. Use the latest failure evidence; inspect relevant source and choose a different concrete next action. Do not repeat failed edits.'}])
             print('Adaptive reasoning: enabling thinking for up to two turns',flush=True)
     def run(self):
+        from verification_loop import VerificationLoop
         start=time.monotonic(); nudges=0
+        policy=VerificationLoop(self,getattr(self,'repair_reserve',0)) if getattr(self,'auto_verify',False) and self.ws.verify_argv and self.ws.allow_write else None
         try:
-            while self.turn<self.steps:
+            while self.turn<self.steps or (policy is not None and policy.reserve_if_failed()):
                 self.maybe_escalate();p=self.compact(); self.turn+=1; self.api_calls+=1; self.save()
                 before_epoch=self.ws.epoch; useful=False
                 r=self.api.request('/v1/chat/completions',p,timeout=300); c=r['choices'][0]; m=c['message']; calls=(m.get('tool_calls') or []) if c.get('finish_reason')!='length' else []
@@ -321,10 +323,11 @@ class Agent:
                     self.save()
                 self.stalls=0 if useful or self.ws.epoch!=before_epoch else self.stalls+1
                 self.groups.append(group); self.pending=None; self.save()
+                if policy is not None: policy.after_batch()
             if self.status=='running': self.status='incomplete'; self.save()
         except (KeyboardInterrupt,Exception) as e:
             self.status='interrupted'; self.answer='Interrupted: '+str(e); self.save()
-        return {'status':self.status,'answer':self.answer,'turns':self.turn,'tokens':self.tokens,'cached_tokens':self.cached,'seconds':round(time.monotonic()-start,2),'changes':self.ws.changed,'verification':self.ws.verified,'compactions':self.compactions,'reasoning_escalations':self.escalations,'tool_calls':self.tool_calls,'model_calls':self.api_calls,'duplicate_queries_avoided':self.ws.reused_reads,'plan':self.ws.plan,'plan_completed':self.ws.plan_completed,'prefetched_files':self.prefetched,'smart':self.smart}
+        return {'status':self.status,'answer':self.answer,'turns':self.turn,'tokens':self.tokens,'cached_tokens':self.cached,'seconds':round(time.monotonic()-start,2),'changes':self.ws.changed,'verification':self.ws.verified,'compactions':self.compactions,'reasoning_escalations':self.escalations,'tool_calls':self.tool_calls,'model_calls':self.api_calls,'duplicate_queries_avoided':self.ws.reused_reads,'plan':self.ws.plan,'plan_completed':self.ws.plan_completed,'prefetched_files':self.prefetched,'smart':self.smart,'automatic_verifications':policy.runs if policy else 0,'repair_reserve_granted':policy.reserve_used if policy else 0}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('task',nargs='?'); p.add_argument('--workspace',type=Path,required=True); p.add_argument('--root',type=Path,default=ROOT); p.add_argument('--write',action='store_true'); p.add_argument('--verify-json',help='Exact trusted command as JSON array'); p.add_argument('--verify-python',type=Path,help='Run an explicitly selected trusted Python test file'); p.add_argument('--steps',type=int,default=30); p.add_argument('--think',action='store_true'); p.add_argument('--no-adaptive',action='store_true'); p.add_argument('--no-smart',action='store_true',help='Use V5 behavior'); p.add_argument('--fallback-model',type=Path,help='Optional existing GGUF under root, loaded only after the fast model is incomplete'); p.add_argument('--fallback-layers',type=int,default=0); p.add_argument('--fallback-steps',type=int,default=12); p.add_argument('--resume',type=Path); p.add_argument('--mcp-config',type=Path); p.add_argument('--port',type=int,default=8081); a=p.parse_args()
