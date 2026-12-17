@@ -439,3 +439,19 @@ python engineering_queue.py run --queue "$q" --retry dashboard --retry-route fas
 This is a fresh bounded 4B attempt on the dashboard alone, not a resume of the interrupted model conversation. If the checkpoint is unresolved, stop and inspect rather than clearing it. No live source changes, patch installation, model downloads or thermal changes are performed. A successful run updates the cumulative proposal patch for separate review.
 
 Validation: all seven queue tests passed in two separate runs, including five existing tests and two new recovery integration tests using real independent verifier subprocesses and controlled executor responses. The tests exercise retained accepted state, separate retry directories, route override, prior test evidence, reopening the accepted retry head, and refusal to replay pending operations. The actual Windows retry and the full regression suite remain unverified.
+
+## V10.0: shipped project reporting
+
+The V9.9 live dashboard retry was rejected after 12 model calls, 1,796 tokens and 159.63 seconds. The already accepted metrics candidate and the 24 existing regression tests remained valid. Rather than repeat inference, this release ships a separate, directly authored implementation of the metrics module and dashboard integration. It is not a claim of successful local-model implementation.
+
+The dashboard now uses the shared project_metrics.summarize_tasks function for historical verification counts, remaining tasks, model calls and generated tokens. The pure summary function also returns counts by task status. Existing audit reporting, escaping and output restrictions are preserved. The original acceptance contracts are retained and run by test_project_metrics.py.
+
+```powershell
+git pull --ff-only
+python -m unittest test_project_metrics -v
+python jarvis.py
+```
+
+The previous metrics queue remains an archived evaluation of the older committed snapshot. Do not rerun its dashboard task or apply its proposal to the new release; both reporting components are now in main. The historical engineering demo is no longer an appropriate fresh feature-generation exercise against this version.
+
+Validation: all 27 tests passed in 8.445 seconds, consisting of the original 24 component regressions and three reporting tests, including both original acceptance contracts. The source was tested in a local Linux copy; Windows UI rendering has not been verified. No new model, inference runtime, execution permissions, or automatic installation mechanisms were introduced.
