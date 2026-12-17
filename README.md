@@ -156,3 +156,18 @@ Run the printed draft command to invoke the fast local model, inspect the genera
 The project runner now also accepts --accept-test-pass. This is opt-in: if the current changed-file snapshot passes its authorized verifier, no operation is pending, and no recorded plan step remains incomplete, the agent can stop without another inference request. Only use this option when the chosen tests adequately represent the entire task contract. Passing tests are not a general guarantee of correctness. Existing execution semantics remain the default.
 
 Local regression validation: 87 tests executed, 86 passed and one platform-specific skip. Seven new planner/early-completion tests passed; the demo preparation and printed commands were also checked. The planner tests use mocked model output; the live 4B schema-constrained planning request and end-to-end approved plan still require Windows validation. No changes to the fast or advanced model configurations.
+
+## V8.2: verified solution receipts
+
+The V8.1 live planner produced a valid two-task dependency plan and both tasks passed acceptance in five executor calls and 497 executor tokens (versus eight calls and 621 tokens in V8, excluding the new planner request).
+
+The optional --verified-memory flag stores up to 100 historical receipts per workspace under the existing local project lock directory (verified-memory.json). A receipt records a bounded task objective, edited-file revisions, approved verifier identity, timestamp and model counters. It is recorded only after a real successful verification with matching current edited-file hashes. Retrieval uses bounded lexical overlap, checks the recorded file content hashes and checks that the verifier is still authorized by the current manifest with an unchanged hash. At most three relevant receipts enter a fresh task's context. No source bodies, executable patches or model-generated claims are stored in these receipts. They are advisory data, not instructions or grounds for skipping a test. The flag is off by default. Local objectives and file names can still be sensitive; keep this state private.
+
+```powershell
+git pull --ff-only
+python -m unittest test_solution_memory -q
+```
+
+For a live handoff, prepare a fresh two-task demo with project_demo.py --plan and use its printed commands. For any approved project, add --verified-memory to project_runner.py run. Run one task with --max-tasks 1, then run again with the same flag to observe persistence. The backlog includes memory_retrieved and memory_saved counts/flags. An already completed project is not rerun or retroactively indexed. Demo explanatory text is now a PowerShell comment.
+
+Local regression suite: 92 tests executed, 91 passed, one platform-specific skip. Five new tests covered recall, changed source/verifier, unverified results, workspace isolation and cross-session handoff. The tests use mocked inference and actual subprocess verification; live memory-conditioned inference remains unverified. This is lexical historical receipt retrieval, not semantic embedding memory, learned weights or replayable solutions. Matching the recorded edited-file hashes does not prove all transitive dependencies remain unchanged. Current tests are still required. No new model downloads or inference configuration changes.

@@ -35,9 +35,9 @@ def main():
         objective='Build a reusable Python numeric clamping utility and a summary module that imports it and reports clamped totals and counts.'
         common=f'--workspace "{workspace}" --catalog "{catalog}" --draft "{draft}" --root "{a.root.resolve()}"'
         print(f'python project_plan.py draft {common} --objective "{objective}"')
-        print('Review draft.json, then run:')
+        print('# Review draft.json, then run:')
         print(f'python project_plan.py approve {common} --manifest "{approved}" --approve-plan')
-        print(f'python project_runner.py run --workspace "{workspace}" --manifest "{approved}" --root "{a.root.resolve()}" --max-tasks 2 --task-budget-min 2 --accept-test-pass --allow-execute-generated-code')
+        print(f'python project_runner.py run --workspace "{workspace}" --manifest "{approved}" --root "{a.root.resolve()}" --max-tasks 2 --task-budget-min 2 --accept-test-pass --verified-memory --allow-execute-generated-code')
         return
     print('python project_runner.py status '+args)
     print('python project_runner.py run '+args+' --max-tasks 2 --task-budget-min 2 --allow-execute-generated-code')
