@@ -191,3 +191,20 @@ python project_runner.py dashboard --workspace "$base\workspace" --manifest "$ba
 Use --regression-check and --verified-memory on future project runs. Existing completed tasks are not rerun by the model or retroactively added to memory.
 
 Validation: 18 targeted tests passed, including five new tests covering concept matching, real subprocess regression detection, blocked scheduling, persistent audit gating and HTML escaping. The full available regression run exceeded the execution timeout; no full-suite pass is claimed. Windows live audit and memory-conditioned inference remain unverified. The optimized model settings remain unchanged. Automatic test authoring, true embedding retrieval and a live management interface are future work.
+
+## V8.4: objective-to-contract planning and cumulative verification
+
+V8.3 (f60b990) introduced deterministic concept-aware memory ranking, the regression audit, and a static local project dashboard. Its ranking is curated vocabulary and cosine similarity, not a learned embedding model.
+
+V8.4 adds project_contract.py. Given a plain-language objective for a small Python project, the local planner drafts 1-6 dependent tasks with 2-8 examples per task. Each task targets one top-level public Python function with JSON-compatible positional arguments and return values, or an allowed built-in exception. The model generates data, not test scripts, commands or tools. Validate task names, dependency ordering, distinct inputs, JSON size/depth, finite numeric values and expected exception types. Review every expectation and dependency before approval. Approval compiles the accepted cases into fixed verifier source outside the workspace, plus a normal project manifest. Each verifier also checks all its transitive prerequisite cases. Exact return types are checked recursively, even with Python optimization enabled. Drafts and approved directories are never overwritten.
+
+```powershell
+git pull --ff-only
+python project_contract.py demo
+```
+
+Run the printed draft command, review the JSON, then run the printed approval and execution commands. The demo includes verified memory, test-based early completion and project regression checks. No new dependencies or model downloads. Planning and approval do not execute project code. Running the project imports and executes generated Python with your OS permissions; not a sandbox. This prototype does not generate hidden, randomized or property tests, arbitrary test scripts, or browser/integration tests. Generated cases may be incorrect or incomplete, and visible examples may encourage overfitting. Human review and further independent tests remain necessary.
+
+Regression audits now remain active across invocations after first use, and run after incomplete or interrupted tasks as well as successful tasks. A failed audit reports no ready tasks and marks pending dashboard entries audit-blocked. Repair the regression and run an authorized audit to unblock; automatic rollback is not implemented.
+
+Local validation: 33 targeted tests passed across the contract, project upgrade, planner, scheduler and memory modules, including eight new contract and audit tests. Generated verifier scripts were executed in actual local Python subprocesses against passing and deliberately broken implementations. Demo preparation was checked. The full latest regression suite and real-model Windows contract drafting have not been run in this iteration. Existing inference settings are unchanged.

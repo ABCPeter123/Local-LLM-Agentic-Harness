@@ -83,13 +83,16 @@ class Project:
 
     def ready(self,data):
         rows=data['tasks']
+        audit_path=self.state/'audit.json'
+        if audit_path.exists() and json.loads(audit_path.read_text(encoding='utf8')).get('status')=='failed': return []
         return [name for name,task in self.tasks.items() if rows[name]['status']=='pending' and all(rows[d]['status']=='verified' for d in task['depends'])]
 
     def run(self, max_tasks=2, task_seconds=180, retry=None, fallback=None, port=8081, runner=run_staged, accept_test_pass=False, verified_memory=False, regression_check=False):
         with project_lock(self.lock_state):
             data=self.load(); rows=data['tasks']; completed=0
             if any(r['status']=='running' for r in rows.values()): raise RuntimeError('A previous task stopped while running; inspect checkpoint before recovery')
-            if regression_check or (self.state/'audit.json').exists():
+            regression_check = regression_check or (self.state/'audit.json').exists()
+            if regression_check:
                 from project_audit import audit
                 if audit(self,data)['status']=='failed':return data
             if retry is not None and (retry not in rows or rows[retry]['status'] not in ('incomplete','interrupted')):
@@ -133,10 +136,10 @@ class Project:
                 except Exception as exc:
                     row.update(status='interrupted',last_answer=str(exc)[:1200])
                 self.save(data); completed+=1
-                if row['status']!='verified': break
                 if regression_check:
                     from project_audit import audit
                     if audit(self,data)['status']=='failed':break
+                if row['status']!='verified': break
             return data
 
 

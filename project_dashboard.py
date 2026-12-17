@@ -18,7 +18,8 @@ def render(project, output):
     tr=[]
     for name,t in project.tasks.items():
         r=rows[name];status=r['status']
-        if status=='pending' and any(rows[d]['status']!='verified' for d in t['depends']):status='blocked'
+        if status=='pending' and audit.get('status')=='failed':status='audit-blocked'
+        elif status=='pending' and any(rows[d]['status']!='verified' for d in t['depends']):status='blocked'
         tr.append('<tr><td><strong>'+esc(name)+'</strong><p>'+esc(t['objective'])+'</p></td><td>'+esc(', '.join(t['depends']) or 'None')+'</td><td>'+esc(status)+'</td><td>'+esc(r['attempts'])+'</td><td>'+esc(r.get('model_calls',0))+'</td><td>'+esc(r.get('tokens',0))+'</td></tr>')
     audits=''.join('<tr><td>'+esc(r['task'])+'</td><td>'+esc(r['status'])+'</td><td><pre>'+esc(r.get('output',''))+'</pre></td></tr>' for r in audit.get('checks',[]))
     stamp=datetime.fromtimestamp(audit['checked_at'],timezone.utc).isoformat() if audit.get('checked_at') else 'Not yet run'
