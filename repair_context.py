@@ -124,4 +124,6 @@ def active_tools(agent):
     if agent.turn < getattr(agent, 'repair_focus_until', 0):
         return [t for t in agent.tools if t['function']['name'] in
                 {'read_file','edit_file','write_file','verify','calculate','set_plan'}]
+    if getattr(agent,'compact_start',False) and agent.turn<2:
+        return [t for t in agent.tools if t['function']['name'] in {'read_file','edit_file','verify'}]
     return agent.tools

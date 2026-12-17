@@ -383,3 +383,19 @@ python developer_lab.py --case relative-imports --route reasoner --fallback-mode
 The optional recover route screens the original source using a bounded five-call 4B attempt, with at most 40% of the shared soft trial budget. If that candidate changes exactly the approved files and independently fails acceptance or regression tests with a normal failure exit, the reasoner gets a separate clean copy of the original files, the remaining budget and bounded prior verifier evidence. No failed changes or conversation history are inherited. No retry follows a passing candidate, an unresolved operation, unexpected file changes, interrupted execution, or verifier launch/timeout failure. A candidate with no changes does not qualify for recovery. The baseline and pinned driver are checked before retry. The original candidate remains available for inspection. Reports now include actual model-stage labels and recorded stage counts, allowing a distinction between direct 9B execution and advisor consultation.
 
 Validation: four new recovery workflow tests passed (8.488 seconds), exercising real acceptance subprocesses with controlled reference edits and mocked component regression results. The initial full-subprocess test run exceeded the execution limit; a complete regression pass is not claimed. Production verification still requires both independent regression and acceptance gates. Live 9B coding capability remains unverified. No changes were made to the active import resolver or to the operator's thermal settings. Candidates remain proposals for review, not automatically installed changes.
+
+## V9.7: compact direct-reasoner experiment
+
+The live V9.6 direct 9B relative-imports trial succeeded in seven model calls, 1,014 tokens and 228.44 seconds. The original 16 component regressions and independent acceptance checks passed. The earlier V9.5 advisor-assisted trial failed after 15 calls, 6,203 tokens and 285.82 seconds. This is evidence for using the 9B as a direct executor on this case, not proof that it is superior on every task. The successful patch remains a local reviewable proposal.
+
+The new reasoner-compact route retains the direct 9B model configuration and acceptance gates. If a single authorized existing file contains a complete explicitly named symbol within the source budget, the controller reads that exact symbol without scanning the repository, registers its current revision, and removes the general metadata prompt. The first two calls offer read_file, edit_file and verify, then restore ordinary discovery tools. Incomplete or ambiguous symbol matches fall back to the existing context preparation. Resume clears the compact opening restriction and requires a fresh read before edits. The lab reports prefetched file names and tool-call counts where available.
+
+```powershell
+git pull --ff-only
+$model = "E:\LocalAI\models\tournament\unsloth--Qwen3.5-9B-MTP-GGUF\Qwen3.5-9B-Q4_K_M.gguf"
+python developer_lab.py --case relative-imports --route reasoner-compact --fallback-model "$model" --budget-min 5 --allow-execute-generated-code
+```
+
+The existing reasoner route remains unchanged for comparison. The compact route is intended to reduce exploration overhead, not increase inherent model intelligence. No automatic deployment or patch installation, no model weight or thermal setting changes.
+
+Validation: 19 targeted tests passed, including three new compact-context tests, existing smart-context and repair-context tests. The three new tests were rerun successfully with a real relative-import acceptance subprocess and a controlled reference edit, rather than a trivial passing verifier. The whole suite and real 9B latency improvement remain unverified.
