@@ -18,7 +18,7 @@ def render(project, output):
     tr=[]
     for name,t in project.tasks.items():
         r=rows[name];status=r['status']
-        if status=='pending' and audit.get('status')=='failed':status='audit-blocked'
+        if status=='pending' and audit.get('status') in ('failed','checking'):status='audit-blocked'
         elif status=='pending' and any(rows[d]['status']!='verified' for d in t['depends']):status='blocked'
         tr.append('<tr><td><strong>'+esc(name)+'</strong><p>'+esc(t['objective'])+'</p></td><td>'+esc(', '.join(t['depends']) or 'None')+'</td><td>'+esc(status)+'</td><td>'+esc(r['attempts'])+'</td><td>'+esc(r.get('model_calls',0))+'</td><td>'+esc(r.get('tokens',0))+'</td></tr>')
     audits=''.join('<tr><td>'+esc(r['task'])+'</td><td>'+esc(r['status'])+'</td><td><pre>'+esc(r.get('output',''))+'</pre></td></tr>' for r in audit.get('checks',[]))
@@ -28,4 +28,9 @@ def render(project, output):
     page+='<p>'+esc(project.workspace)+'</p><section>' + ''.join(f'<div class="metric">{esc(k)}<strong>{esc(v)}</strong></div>' for k,v in [('Historically verified',f'{verified}/{len(rows)}'),('Model calls',calls),('Generated tokens',tokens),('Last audit',audit.get('status','not checked'))])+'</section>'
     page+='<h2>Task backlog</h2><div class="scroll"><table><thead><tr><th>Task / objective</th><th>Depends on</th><th>Status</th><th>Attempts</th><th>Calls</th><th>Tokens</th></tr></thead><tbody>'+''.join(tr)+'</tbody></table></div>'
     page+='<h2>Regression audit</h2><p>'+esc(stamp)+'</p><div class="scroll"><table><thead><tr><th>Task</th><th>Result</th><th>Output</th></tr></thead><tbody>'+audits+'</tbody></table></div><p><small>Historical verification does not guarantee current correctness. Regenerate this report to refresh it. No data leaves the device.</small></p></main></html>'
+    repair_path=state/'repair.json'
+    if repair_path.exists():
+        repair=json.loads(repair_path.read_text(encoding='utf8'))
+        section='<h2>Latest regression repair</h2><p>'+esc(repair.get('task',''))+' · '+esc(repair.get('status','unknown'))+' · '+esc(repair.get('model_calls',0))+' calls</p>'
+        page=page.replace('</main></html>',section+'</main></html>')
     p.parent.mkdir(parents=True,exist_ok=True);atomic(p,page.encode());return p

@@ -84,11 +84,13 @@ class Project:
     def ready(self,data):
         rows=data['tasks']
         audit_path=self.state/'audit.json'
-        if audit_path.exists() and json.loads(audit_path.read_text(encoding='utf8')).get('status')=='failed': return []
+        if audit_path.exists() and json.loads(audit_path.read_text(encoding='utf8')).get('status') in ('failed','checking'): return []
         return [name for name,task in self.tasks.items() if rows[name]['status']=='pending' and all(rows[d]['status']=='verified' for d in task['depends'])]
 
     def run(self, max_tasks=2, task_seconds=180, retry=None, fallback=None, port=8081, runner=run_staged, accept_test_pass=False, verified_memory=False, regression_check=False):
         with project_lock(self.lock_state):
+            from project_repair import guard_maintenance
+            guard_maintenance(self)
             data=self.load(); rows=data['tasks']; completed=0
             if any(r['status']=='running' for r in rows.values()): raise RuntimeError('A previous task stopped while running; inspect checkpoint before recovery')
             regression_check = regression_check or (self.state/'audit.json').exists()
@@ -111,6 +113,9 @@ class Project:
                     if saved.get('pending') or saved.get('status') in ('verified','completed_unverified'): raise RuntimeError('Checkpoint needs manual inspection; no automatic replay')
                 elif cp.exists(): raise RuntimeError('Unexpected checkpoint; inspect local state')
                 row.update(status='running',attempts=row['attempts']+1,checkpoint=str(cp)); self.save(data)
+                if regression_check:
+                    from project_audit import mark_dirty
+                    mark_dirty(self)
                 print('Project task:',name,flush=True)
                 try:
                     ws=Workspace(self.workspace,self.state,True,[sys.executable,str(verifier)],approval=lambda _:False)
@@ -145,7 +150,7 @@ class Project:
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=('status','run','audit','dashboard'));p.add_argument('--workspace',type=Path,required=True)
+    p.add_argument('action',choices=('status','run','audit','dashboard','repair'));p.add_argument('--workspace',type=Path,required=True)
     p.add_argument('--manifest',type=Path,required=True);p.add_argument('--root',type=Path,default=ROOT)
     p.add_argument('--max-tasks',type=int,default=2);p.add_argument('--task-budget-min',type=float,default=3)
     p.add_argument('--retry');p.add_argument('--fallback-model',type=Path);p.add_argument('--port',type=int,default=8081)
@@ -155,12 +160,19 @@ def main():
     p.add_argument('--accept-test-pass',action='store_true',help='Treat passing authorized tests as sufficient acceptance when no recorded plan steps remain')
     p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
     if not 1<=a.max_tasks<=10 or not 0<a.task_budget_min<=15:p.error('Invalid task budget')
-    if a.action in ('run','audit') and not a.allow_execute_generated_code:p.error('Explicit execution authorization required; generated code is not sandboxed')
+    if a.action in ('run','audit','repair') and not a.allow_execute_generated_code:p.error('Explicit execution authorization required; generated code is not sandboxed')
     if not a.manifest.is_file():p.error('Manifest missing; complete plan/contract approval before running the project')
     project=Project(a.workspace,a.manifest,a.root)
+    if a.action=='repair':
+        from project_repair import repair
+        report=repair(project,a.task_budget_min*60,a.port)
+        print(json.dumps(report,indent=2));return 0 if report['status'] in ('restored','no_regression') else 2
     if a.action=='audit':
         from project_audit import audit
-        with project_lock(project.lock_state): report=audit(project,project.load())
+        with project_lock(project.lock_state):
+            from project_repair import guard_maintenance
+            guard_maintenance(project)
+            report=audit(project,project.load())
         print(json.dumps(report,indent=2));return 0 if report['status']=='passed' else 2
     if a.action=='dashboard':
         from project_dashboard import render
@@ -169,7 +181,7 @@ def main():
     data=project.run(a.max_tasks,a.task_budget_min*60,a.retry,a.fallback_model,a.port,accept_test_pass=a.accept_test_pass,verified_memory=a.verified_memory,regression_check=a.regression_check) if a.action=='run' else project.load()
     print(json.dumps(data,indent=2));print('Ready:',project.ready(data));print('Local state:',project.state)
     audit_path=project.state/'audit.json'
-    if a.action=='run' and audit_path.exists() and json.loads(audit_path.read_text(encoding='utf8')).get('status')=='failed':return 2
+    if a.action=='run' and audit_path.exists() and json.loads(audit_path.read_text(encoding='utf8')).get('status') in ('failed','checking'):return 2
     return 0 if a.action=='status' or all(r['status']=='verified' for r in data['tasks'].values()) else 2
 
 if __name__=='__main__':sys.exit(main())

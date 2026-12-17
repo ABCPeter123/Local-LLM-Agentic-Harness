@@ -8,8 +8,14 @@ from pathlib import Path
 from agent import atomic, digest
 
 
+def mark_dirty(project):
+    report={'identity':project.identity,'status':'checking','checks':[]}
+    atomic(project.state/'audit.json',json.dumps(report,indent=2).encode())
+
+
 def audit(project, data, timeout=30):
     """Caller holds project workspace lock and authorizes executing the trusted tests."""
+    mark_dirty(project)
     rows=[]
     for name,task in project.tasks.items():
         if data['tasks'][name]['status']!='verified':continue
