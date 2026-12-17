@@ -61,6 +61,12 @@ EVAL = [
 ]
 
 
+from coding_examples import MORE_TRAIN, MORE_EVAL
+
+TRAIN += MORE_TRAIN
+EVAL += MORE_EVAL
+
+
 def training_records():
     return [{'id': key, 'messages': [{'role': 'user', 'content': task + '\n\nOriginal source:\n' + old},
                                     {'role': 'assistant', 'content': new}]} for key, task, old, new, _ in TRAIN]

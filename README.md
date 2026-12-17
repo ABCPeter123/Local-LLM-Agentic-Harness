@@ -482,3 +482,24 @@ python coding_curriculum.py --export "$corpus"
 Actual supervised tuning requires a compatible trainable checkpoint, an adequate training environment, a substantially larger reviewed dataset and a held-out evaluation. The existing inference GGUF and current 4 GB GPU are not evidence of sufficient training resources.
 
 Validation: 57 targeted tests ran in 9.947 seconds, 56 passed and one Windows-only junction test skipped. Real local-model use of the new review tools and Windows runtime behavior have not been validated. The full repository test suite was not run. Existing model weights, inference settings, and execution permissions remain unchanged.
+
+## V10.2: independent coding-quality assessment
+
+The supervised curriculum now has 20 curated examples, up from eight. The separate evaluation suite now has 12 problems, up from four. The new coding_assessment.py utility prepares standalone Python repair questions for a human-directed assessment. It exports only the prompts and defective starter source, not reference answers or test code. Keep the evaluator outside the model's context. Evaluation examples are excluded from exported training records, but are not guaranteed novel to pretrained models.
+
+```powershell
+git pull --ff-only
+python -m unittest test_coding_curriculum test_coding_assessment -v
+$eval = "E:\LocalAI\coding-assessment-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+python coding_assessment.py prepare --directory "$eval"
+```
+
+Obtain complete corrected Python answers for the selected prompts using the model or interface you wish to assess. After reviewing the code, save approved answers as answers/<task_id>.py in the assessment directory. The evaluator does not invoke a model or automatically populate answers.
+
+```powershell
+python coding_assessment.py score --directory "$eval" --label qwen4b-baseline --reviewed
+```
+
+Scoring requires explicit authorization of reviewed code, which executes with the operator's OS privileges, not in a sandbox. It captures submitted bytes, runs fixed checks in separate temporary directories and interpreters, enforces per-answer timeouts, and records pass rates, task status, source fingerprints, bounded diagnostics and test duration. Test duration is not inference speed. Missing answers count against the overall score. The normal test-completion marker and a zero exit code are required. The compare command accepts two result JSON files and reports changes on the same fingerprinted question and test suite. Existing reports cannot be overwritten using the same label. No model loading, automatic repair, training, adapter installation or project-source modification is performed.
+
+Validation: seven curriculum and assessment tests and 41 existing source-review, metrics, agent and smart-context tests ran successfully (47 passed, one Windows-only test skipped). All 32 curated reference implementations passed and the 32 defective originals failed. The independent subprocess evaluator scored the reference answers 12/12 and the defective answers 0/12. These are test-suite checks, not live model performance. Functional checks do not establish algorithmic complexity or general repository-level coding capability. Actual Windows behavior and the full regression suite remain unverified. No model weights have been trained. Twenty training examples remain a small seed corpus, not sufficient fine-tuning data.
