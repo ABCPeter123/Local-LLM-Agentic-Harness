@@ -300,3 +300,20 @@ python developer_lab.py --case project-readiness --route fast --budget-min 3 --a
 The lab retains its existing single-task, bounded execution and explicit authorization. Do not automatically install candidate changes. The current model weights and thermal configuration remain unchanged.
 
 Validation: eight targeted retrieval and edit-scope tests passed. The new multi-file acceptance check was executed against the original and separately repaired source; it correctly failed and passed, respectively. Python compilation passed. The combined regression and multi-file trial test command exceeded the local execution limit, so a complete regression pass is not claimed. Live model performance on the new multi-file case remains unverified.
+
+## V9.2: staged multi-file maintenance and interruption accounting
+
+The live V9.1 project-readiness trial was rejected after 139.33 seconds: the model edited the scheduler but not the dashboard, introduced a regression, and encountered thermal interruptions. The zero-call report was incorrect because an interruption path discarded counters. The exact cumulative calls and tokens can be recovered from the old local checkpoint, which is not part of the shared source.
+
+Source prefetch now recognizes explicitly qualified direct class methods as well as top-level functions, and provides a labeled bounded prefix for functions whose later lines are too large. The actual Project.ready method and the relevant opening portion of project_dashboard.render are retrieved directly. Revision checks and existing source bounds remain.
+
+```powershell
+git pull --ff-only
+python developer_lab.py --case project-readiness --route staged --budget-min 3 --allow-execute-generated-code
+```
+
+The new staged route uses a fixed, human-authored decomposition for this benchmark. First the model edits only the scheduler, and independently verifies scheduler behavior plus existing component regressions. Then a fresh task edits only the dashboard, with its own checkpoint and a full integration check. Each stage must pass independent tests, file-scope checks and unchanged revision checks before progression. The final multi-file proposal still requires the original full independent gate. The three-minute soft inference budget is shared across stages; server startup, cooldown and verification can add wall time. The existing fast route remains available for a single joint task. The lab never applies patches to active source. Candidate execution requires explicit authorization and runs with the user's OS permissions, not in a sandbox.
+
+Interrupted orchestration results now retain recorded calls, tokens, tool counts and verification evidence. The lab also checks saved counters to avoid displaying an artificial zero after interruptions. Calls can include attempted requests, and tokens reflect completed responses recorded so far.
+
+Validation: 20 existing retrieval and orchestration tests and four new stage tests passed, run in separate commands. The new staged workflow was exercised using a controlled reference repair with actual independent subprocess verification; failure of the first stage prevented the second, and interrupted counters were preserved. The full regression suite and live-model staged benchmark remain unverified. No weights or thermal limits changed.

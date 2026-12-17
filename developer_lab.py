@@ -20,7 +20,15 @@ HERE=Path(__file__).resolve().parent
 CASES={
     'memory-iterables':('memory_rank.py','Make memory_rank.rank(query, documents) accept any finite iterable of document strings, including one-shot iterators and empty iterables, for both empty and nonempty queries. Preserve list ranking results, order, and all existing behavior. Edit only memory_rank.py.'),
     'relative-imports':('project_graph.py','Fix project_graph.resolve: Python relative imports may not ascend beyond the top-level package; root-level relative imports must not resolve. Keep valid sibling and parent package imports, absolute imports, JS behavior, and ambiguity handling unchanged. Edit only project_graph.py.'),
-    'project-readiness':(('project_runner.py','project_dashboard.py'),'Make Project.ready in project_runner.py return no runnable tasks while any task is running, even independent pending tasks. In project_dashboard.render, display eligible pending tasks as ready and other pending tasks as blocked, using Project.ready as the source of truth. Preserve audit-blocked status for failed or checking audits, historical verified statuses, and HTML escaping. Edit only project_runner.py and project_dashboard.py.')}
+    'project-readiness':(('project_runner.py','project_dashboard.py'),'Make project_runner.Project.ready in project_runner.py return no runnable tasks while any task is running, even independent pending tasks. In project_dashboard.render, display eligible pending tasks as ready and other pending tasks as blocked, using Project.ready as the source of truth. Preserve audit-blocked status for failed or checking audits, historical verified statuses, and HTML escaping. Edit only project_runner.py and project_dashboard.py.')}
+
+
+# Human-authored decomposition for this specific benchmark. Not model-generated.
+STAGES={
+    'project-readiness':[
+        ('scheduler','project_runner.py','Edit only project_runner.py. In project_runner.Project.ready, return no runnable tasks if any task is running. Preserve all existing dependency and audit gating. Do not change the run method or dashboard. Verify the scheduler.'),
+        ('all','project_dashboard.py','Edit only project_dashboard.py. In project_dashboard.render, label pending tasks ready if present in Project.ready(data), otherwise blocked. Preserve audit-blocked status for failed/checking audits, verified states, and HTML escaping. The scheduler has already passed its own acceptance tests. Verify the integrated result.')]
+}
 
 
 class CandidateWorkspace(Workspace):
@@ -84,17 +92,43 @@ def check(driver,case,mode,workspace):
 
 
 def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner=run_staged):
+    if route=='staged' and case not in STAGES:raise ValueError('No staged contract for this case')
     target,objective=CASES[case];targets=sorted([target] if isinstance(target,str) else target);candidate=base/route;write_snapshot(candidate,files);state=base/(route+'-state')
-    ws=CandidateWorkspace(candidate,state,target,check_argv(driver,case,'all',candidate));start=time.monotonic()
-    try:
-        opts={'fallback':fallback,'advisor':True} if route=='adaptive' else {}
-        result=runner(ws,objective,state/'checkpoint.json',root=root,port=port,budget_seconds=budget,accept_test_pass=True,**opts)
-    except Exception as exc:result={'status':'interrupted','answer':str(exc)}
-    finally:ws.db.close()
-    report={'route':route,'executor_status':result.get('status'),'model_calls':result.get('model_calls',0),'tokens':result.get('tokens',0),'inference_wall_seconds':round(time.monotonic()-start,2),'status':'rejected'}
-    checkpoint=state/'checkpoint.json'
-    if checkpoint.exists() and json.loads(checkpoint.read_text(encoding='utf8')).get('pending'):
-        report['reason']='Unresolved operation; inspect candidate';return report
+    start=time.monotonic()
+    steps=STAGES[case] if route=='staged' else [('all',target,objective)]
+    report={'route':route,'executor_status':'incomplete','model_calls':0,'tokens':0,'status':'rejected','stages':[]}
+    for i,(mode,allowed,goal) in enumerate(steps):
+        remaining=budget-(time.monotonic()-start)
+        if remaining<=0:
+            report['reason']='Trial budget exhausted before next stage';return report
+        stage_state=state/('stage-'+str(i+1)) if route=='staged' else state
+        checkpoint=stage_state/'checkpoint.json'
+        before={p.name:p.read_bytes() for p in candidate.iterdir() if p.is_file()}
+        ws=CandidateWorkspace(candidate,stage_state,allowed,check_argv(driver,case,mode,candidate))
+        try:
+            opts={'fallback':fallback,'advisor':True} if route=='adaptive' else {}
+            print('Maintenance stage:',mode,flush=True)
+            result=runner(ws,goal,checkpoint,root=root,port=port,budget_seconds=remaining/(len(steps)-i),accept_test_pass=True,**opts)
+        except Exception as exc:result={'status':'interrupted','answer':str(exc)}
+        finally:ws.db.close()
+        saved=json.loads(checkpoint.read_text(encoding='utf8')) if checkpoint.exists() else {}
+        calls=max(result.get('model_calls',0),saved.get('api_calls',0));tokens=max(result.get('tokens',0),saved.get('tokens',0))
+        row={'mode':mode,'executor_status':result.get('status'),'model_calls':calls,'tokens':tokens,'answer':str(result.get('answer',''))[:800]}
+        report['stages'].append(row);report['model_calls']+=calls;report['tokens']+=tokens
+        report.update(executor_status=result.get('status'),inference_wall_seconds=round(time.monotonic()-start,2))
+        if saved.get('pending'):
+            report['reason']='Unresolved operation; inspect candidate';return report
+        if route=='staged':
+            expected=sorted([allowed] if isinstance(allowed,str) else allowed)
+            if changes(candidate,before)!=expected:
+                report['reason']='Stage must change exactly its approved files';return report
+            revisions={name:digest((candidate/name).read_bytes()) for name in expected}
+            row['independent_check']=check(driver,case,mode,candidate)
+            if (row['independent_check']['exit']!=0 or changes(candidate,before)!=expected or
+                    any(digest((candidate/name).read_bytes())!=h for name,h in revisions.items())):
+                report['reason']='Stage independent tests or revision checks failed';return report
+            if result.get('status')=='interrupted' and i+1<len(steps):
+                report['reason']='Stage interrupted; do not start another inference job';return report
     try:
         delta=changes(candidate,files);report['changed_files']=delta
         if delta!=targets:report['reason']='Expected exactly the approved target files to change';return report
@@ -114,6 +148,7 @@ def run_trial(base,files,driver,case,route,root,port,budget,fallback=None,runner
 
 
 def run_lab(source,root,case,route,budget=180,port=8081,fallback=None):
+    if route=='staged' and case not in STAGES:raise ValueError('No staged contract for this case')
     source=Path(source).resolve(strict=True);root=Path(root).resolve(strict=True)
     if root.is_relative_to(source):raise ValueError('Lab state must be outside source repo')
     if route in ('adaptive','compare'):
@@ -143,8 +178,9 @@ def run_lab(source,root,case,route,budget=180,port=8081,fallback=None):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--case',choices=CASES,default='memory-iterables');p.add_argument('--route',choices=('fast','adaptive','compare'),default='fast');p.add_argument('--source',type=Path,default=HERE);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--port',type=int,default=8081);p.add_argument('--budget-min',type=float,default=3);p.add_argument('--fallback-model',type=Path);p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--case',choices=CASES,default='memory-iterables');p.add_argument('--route',choices=('fast','adaptive','compare','staged'),default='fast');p.add_argument('--source',type=Path,default=HERE);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--port',type=int,default=8081);p.add_argument('--budget-min',type=float,default=3);p.add_argument('--fallback-model',type=Path);p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
     if not a.allow_execute_generated_code:p.error('Explicit authorization required: candidate Python runs with your OS permissions, not in a sandbox')
+    if a.route=='staged' and a.case not in STAGES:p.error('Staged route is available for project-readiness')
     if not 0<a.budget_min<=10:p.error('Budget must be 0-10 minutes per trial')
     base,report=run_lab(a.source,a.root,a.case,a.route,a.budget_min*60,a.port,a.fallback_model)
     print(json.dumps(report,indent=2));print('Lab report:',base/'report.json');return 0 if report['status'] in ('proposal_ready','already_passes') else 2

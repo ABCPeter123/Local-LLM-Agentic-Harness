@@ -38,7 +38,7 @@ def graph_checks():
     assert absolute.outgoing['main.py']=={'helper.py'}
 
 
-def readiness_checks():
+def readiness_checks(scheduler_only=False):
     from project_runner import Project
     from project_dashboard import render
     with tempfile.TemporaryDirectory() as directory:
@@ -53,31 +53,38 @@ def readiness_checks():
             row=page.split('<strong>'+key+'</strong>',1)[1].split('</tr>',1)[0]
             assert '<td>'+value+'</td>' in row,(key,value,row)
         assert project.ready(data)==['first','independent']
-        page=dashboard();status(page,'first','ready');status(page,'dependent','blocked')
+        if not scheduler_only:
+            page=dashboard();status(page,'first','ready');status(page,'dependent','blocked')
         data['tasks']['first']['status']='running'
         assert project.ready(data)==[]
-        page=dashboard();status(page,'independent','blocked');status(page,'first','running')
+        if not scheduler_only:
+            page=dashboard();status(page,'independent','blocked');status(page,'first','running')
         data['tasks']['first']['status']='verified'
         assert project.ready(data)==['independent','dependent']
-        page=dashboard();status(page,'first','verified');status(page,'dependent','ready')
+        if not scheduler_only:
+            page=dashboard();status(page,'first','verified');status(page,'dependent','ready')
         for audit_status in ('failed','checking'):
             (project.state/'audit.json').write_text(json.dumps({'status':audit_status}),encoding='utf8')
             assert project.ready(data)==[]
-            page=dashboard();status(page,'independent','audit-blocked');status(page,'first','verified')
+            if not scheduler_only:
+                page=dashboard();status(page,'independent','audit-blocked');status(page,'first','verified')
 
 
 CASES={'memory-iterables':memory_checks,'relative-imports':graph_checks,'project-readiness':readiness_checks}
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('case',choices=CASES);p.add_argument('mode',choices=('regression','acceptance','all'));p.add_argument('--workspace',type=Path,required=True);a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('case',choices=CASES);p.add_argument('mode',choices=('regression','acceptance','all','scheduler'));p.add_argument('--workspace',type=Path,required=True);a=p.parse_args()
     # Frozen driver runs outside candidate, but imports candidate modules.
     sys.path.insert(0,str(a.workspace.resolve(strict=True)))
-    if a.mode in ('regression','all'):
+    if a.mode=='scheduler' and a.case!='project-readiness':p.error('Scheduler check requires project-readiness')
+    if a.mode in ('regression','all','scheduler'):
         suite=unittest.defaultTestLoader.loadTestsFromNames(['test_project_graph','test_project_upgrade','test_solution_memory'])
         if not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful():return 2
-    if a.mode in ('acceptance','all'):
-        try:CASES[a.case]()
+    if a.mode in ('acceptance','all','scheduler'):
+        try:
+            if a.mode=='scheduler':readiness_checks(scheduler_only=True)
+            else:CASES[a.case]()
         except (AssertionError,TypeError) as exc:
             print('ACCEPTANCE FAILED:',type(exc).__name__,str(exc),flush=True);return 1
         print('ACCEPTANCE PASSED:',a.case,flush=True)

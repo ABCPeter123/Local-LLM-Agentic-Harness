@@ -143,6 +143,13 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
     def persist():
         atomic(report_path, json.dumps({'stages': history, 'result': result}, indent=2, ensure_ascii=False).encode())
 
+    def interrupted(reason):
+        nonlocal result
+        result={'status':'interrupted','answer':str(reason),'stages':history,'checkpoint':str(checkpoint),
+                'model_calls':agent.api_calls,'tokens':agent.tokens,'tool_calls':agent.tool_calls,
+                'verification':ws.verified,'changes':ws.changed,'wall_seconds':round(time.monotonic()-started,2)}
+        persist();return result
+
     if resume:
         result = verify_boundary(agent, force=True)
         if result and result['status'] == 'verified':
@@ -169,8 +176,7 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
             # If consultation failed, retain the original task and let the fast executor try if safe.
             # Hardware/telemetry errors must stop the sweep rather than start another model.
             if row.get('reason') and row['reason']!='Insufficient remaining time for consultation':
-                final={'status':'interrupted','answer':row['reason'],'stages':history,'checkpoint':str(checkpoint)}
-                result=final;persist();return final
+                return interrupted(row['reason'])
             continue
         stage_start_calls = agent.api_calls
         for attempt in range(thermal_retries + 1):
@@ -223,13 +229,13 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                                     'calls':agent.api_calls-calls0,'tokens':agent.tokens-tokens0})
                     persist()
                     if agent.pending or attempt >= thermal_retries or time.monotonic() >= deadline:
-                        return {'status':'interrupted','answer':str(exc),'stages':history,'checkpoint':str(checkpoint)}
+                        return interrupted(exc)
                     print('Thermal pause; restarting only after the existing cooldown check.',flush=True)
                     continue
             except Exception as exc:
                 history.append({'stage':name,'status':'interrupted','reason':str(exc)})
                 persist()
-                return {'status':'interrupted','answer':str(exc),'stages':history,'checkpoint':str(checkpoint)}
+                return interrupted(exc)
             if result is None:
                 break
             if result['status'] == 'incomplete':
@@ -246,6 +252,7 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                 result = final; persist(); return final
             break
     final = {**(result or {}),'status':'incomplete','stages':history,'checkpoint':str(checkpoint),
+             'model_calls':agent.api_calls,'tokens':agent.tokens,'tool_calls':agent.tool_calls,'verification':ws.verified,'changes':ws.changed,
              'wall_seconds':round(time.monotonic()-started,2)}
     result = final; persist(); return final
 
