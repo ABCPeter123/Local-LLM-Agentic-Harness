@@ -156,6 +156,7 @@ def main():
     p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
     if not 1<=a.max_tasks<=10 or not 0<a.task_budget_min<=15:p.error('Invalid task budget')
     if a.action in ('run','audit') and not a.allow_execute_generated_code:p.error('Explicit execution authorization required; generated code is not sandboxed')
+    if not a.manifest.is_file():p.error('Manifest missing; complete plan/contract approval before running the project')
     project=Project(a.workspace,a.manifest,a.root)
     if a.action=='audit':
         from project_audit import audit
