@@ -326,6 +326,10 @@ class Agent:
                 self.stalls=0 if useful or self.ws.epoch!=before_epoch else self.stalls+1
                 self.groups.append(group); self.pending=None; self.save()
                 if policy is not None: policy.after_batch()
+                if getattr(self,'accept_test_pass',False) and self.ws.verify_argv and self.ws.changed and not self.pending:
+                    v=self.ws.verified
+                    if v and v['exit']==0 and v['hashes']==self.ws.snapshot() and (not self.ws.plan or self.ws.plan_completed==len(self.ws.plan)):
+                        self.status='verified';self.answer='User-authorized acceptance tests passed on the current edited files.';self.save();break
             if self.status=='running': self.status='incomplete'; self.save()
         except (KeyboardInterrupt,Exception) as e:
             self.status='interrupted'; self.answer='Interrupted: '+str(e); self.save()

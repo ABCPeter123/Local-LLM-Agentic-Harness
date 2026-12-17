@@ -141,3 +141,18 @@ The script prints exact status and run commands for the newly created demo works
 Limitations: the planner is currently user-authored, not automatically generated; verified task statuses record historical test results, not proof that later changes preserve earlier behavior. Include cumulative integration tests in downstream tasks. Model-generated code executes with your OS privileges, not in a sandbox. A hard crash may leave a stale lock or a running task requiring manual inspection; the runner deliberately refuses to replay ambiguous operations. Locks coordinate this project runner within the same LocalAI root, not external editors or separate agent processes.
 
 Available local regression suite: 80 tests executed, 79 passed and one Windows-specific skip. New project scheduling and relative-traceback checks passed. Some newer GitHub test modules are absent from the local checkout. Model handoff across project tasks still needs a live Windows test.
+
+## V8.1: local project planner and verified early completion
+
+The V8 live demo verified both dependent tasks in one attempt each, with eight total model calls and 621 generated tokens. V8.1 adds a no-tools, schema-constrained local planning stage. Given an objective and a catalog of one to eight trusted acceptance checks, the model proposes concrete objectives and dependencies, using each check ID exactly once. Validation rejects cycles, unknown or duplicate IDs, missing checks and unexpected fields. The planner cannot invent executable commands or verifier paths. The draft is bound to the workspace and fingerprinted catalog, and must be reviewed and explicitly approved before an executable manifest is created. The user must still supply trusted check scripts and acceptance criteria; unconstrained automatic test authoring is not implemented.
+
+```powershell
+git pull --ff-only
+python project_demo.py --plan
+```
+
+Run the printed draft command to invoke the fast local model, inspect the generated draft, and then run the printed approval and execution commands if appropriate. The demo creates fresh local files outside the Git repository. Approval does not run code, and neither the planner nor manifest compilation invokes the generated project. The separate execution command requires the existing generated-code authorization.
+
+The project runner now also accepts --accept-test-pass. This is opt-in: if the current changed-file snapshot passes its authorized verifier, no operation is pending, and no recorded plan step remains incomplete, the agent can stop without another inference request. Only use this option when the chosen tests adequately represent the entire task contract. Passing tests are not a general guarantee of correctness. Existing execution semantics remain the default.
+
+Local regression validation: 87 tests executed, 86 passed and one platform-specific skip. Seven new planner/early-completion tests passed; the demo preparation and printed commands were also checked. The planner tests use mocked model output; the live 4B schema-constrained planning request and end-to-end approved plan still require Windows validation. No changes to the fast or advanced model configurations.

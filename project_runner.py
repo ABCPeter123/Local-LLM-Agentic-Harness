@@ -85,7 +85,7 @@ class Project:
         rows=data['tasks']
         return [name for name,task in self.tasks.items() if rows[name]['status']=='pending' and all(rows[d]['status']=='verified' for d in task['depends'])]
 
-    def run(self, max_tasks=2, task_seconds=180, retry=None, fallback=None, port=8081, runner=run_staged):
+    def run(self, max_tasks=2, task_seconds=180, retry=None, fallback=None, port=8081, runner=run_staged, accept_test_pass=False):
         with project_lock(self.lock_state):
             data=self.load(); rows=data['tasks']; completed=0
             if any(r['status']=='running' for r in rows.values()): raise RuntimeError('A previous task stopped while running; inspect checkpoint before recovery')
@@ -109,7 +109,7 @@ class Project:
                 try:
                     ws=Workspace(self.workspace,self.state,True,[sys.executable,str(verifier)],approval=lambda _:False)
                     try:
-                        result=runner(ws,task['objective'],cp,root=self.root,port=port,budget_seconds=task_seconds,resume=resume,fallback=None if resume else fallback,advisor=bool(fallback and not resume))
+                        result=runner(ws,task['objective'],cp,root=self.root,port=port,budget_seconds=task_seconds,resume=resume,fallback=None if resume else fallback,advisor=bool(fallback and not resume),accept_test_pass=accept_test_pass)
                     finally: ws.db.close()
                     v=result.get('verification') or {}
                     status='verified' if result.get('status')=='verified' and v.get('exit')==0 else ('interrupted' if result.get('status')=='interrupted' else 'incomplete')
@@ -127,11 +127,12 @@ def main():
     p.add_argument('--manifest',type=Path,required=True);p.add_argument('--root',type=Path,default=ROOT)
     p.add_argument('--max-tasks',type=int,default=2);p.add_argument('--task-budget-min',type=float,default=3)
     p.add_argument('--retry');p.add_argument('--fallback-model',type=Path);p.add_argument('--port',type=int,default=8081)
+    p.add_argument('--accept-test-pass',action='store_true',help='Treat passing authorized tests as sufficient acceptance when no recorded plan steps remain')
     p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
     if not 1<=a.max_tasks<=10 or not 0<a.task_budget_min<=15:p.error('Invalid task budget')
     if a.action=='run' and not a.allow_execute_generated_code:p.error('Explicit execution authorization required; generated code is not sandboxed')
     project=Project(a.workspace,a.manifest,a.root)
-    data=project.run(a.max_tasks,a.task_budget_min*60,a.retry,a.fallback_model,a.port) if a.action=='run' else project.load()
+    data=project.run(a.max_tasks,a.task_budget_min*60,a.retry,a.fallback_model,a.port,accept_test_pass=a.accept_test_pass) if a.action=='run' else project.load()
     print(json.dumps(data,indent=2));print('Ready:',project.ready(data));print('Local state:',project.state)
     return 0 if a.action=='status' or all(r['status']=='verified' for r in data['tasks'].values()) else 2
 

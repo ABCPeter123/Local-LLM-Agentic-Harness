@@ -25,9 +25,20 @@ assert summarize([])=={'count':0,'total':0}
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=ROOT);a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--plan',action='store_true');a=p.parse_args()
     workspace,manifest=prepare(a.root)
     args=f'--workspace "{workspace}" --manifest "{manifest}" --root "{a.root.resolve()}"'
+    if a.plan:
+        base=manifest.parent;catalog=base/'catalog.json';draft=base/'draft.json';approved=base/'approved.json'
+        checks={'checks':[{'id':'core','criteria':'Implement core.clamp(value, low, high) with inclusive interval bounds.','verify_python':'check_core.py'}, {'id':'report','criteria':'Implement report.summarize(values) using core.clamp, return count and total after clamping to [0,10], including empty input. Preserve core behavior.','verify_python':'check_report.py'}]}
+        catalog.write_text(json.dumps(checks,indent=2),encoding='utf8')
+        objective='Build a reusable Python numeric clamping utility and a summary module that imports it and reports clamped totals and counts.'
+        common=f'--workspace "{workspace}" --catalog "{catalog}" --draft "{draft}" --root "{a.root.resolve()}"'
+        print(f'python project_plan.py draft {common} --objective "{objective}"')
+        print('Review draft.json, then run:')
+        print(f'python project_plan.py approve {common} --manifest "{approved}" --approve-plan')
+        print(f'python project_runner.py run --workspace "{workspace}" --manifest "{approved}" --root "{a.root.resolve()}" --max-tasks 2 --task-budget-min 2 --accept-test-pass --allow-execute-generated-code')
+        return
     print('python project_runner.py status '+args)
     print('python project_runner.py run '+args+' --max-tasks 2 --task-budget-min 2 --allow-execute-generated-code')
 
