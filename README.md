@@ -422,3 +422,20 @@ Use the same queue path and run command to resume remaining pending work after a
 For a custom project, use init --source <repository> --manifest <trusted JSON> --queue <new queue directory> --approve. Manifest schema: regression (path to an external, self-contained trusted Python verifier) and tasks (array of objects with id, objective, depends, files, route, verify_python). Allowed routes: fast, reasoner, compact. Paths to verifiers are relative to the manifest, or absolute; they must be outside source. Verifiers run with the candidate as working directory and on sys.path, and must exit nonzero on failure. Files lists up to five top-level Python files per task, excluding test_ files. The queue is fixed at approval, not a model-generated or self-expanding task list. Nested repositories, automatic general-purpose planning, automatic patch installation, and live model validation of the new feature backlog are not implemented in this release.
 
 Validation: five queue integration tests passed in 23.502 seconds with controlled executor responses, actual Git repositories, and real independent verifier subprocesses. The tests cover resume, dependency ordering, scoped file creation, cumulative regression rejection, interruption counters, tamper detection, cycle rejection, and git apply --check. A broader reference run of the JARVIS feature backlog reached both stages but exceeded the environment's execution time limit; no full demo or full-suite pass is claimed. The actual 4B/9B feature-development results are still unknown. Existing models and thermal settings are unchanged.
+
+## V9.9: recover interrupted engineering tasks
+
+The first live engineering queue accepted the new metrics module in four calls, 464 tokens and 35.81 seconds, with 24 component regressions and the metrics acceptance test passing. The dashboard integration timed out after six calls and 301.58 seconds following a failed dashboard assertion. The accepted metrics snapshot remains intact.
+
+The run command now supports explicit --retry TASK and optional --retry-route fast|reasoner|compact. A rejected or interrupted task with a resolved checkpoint can start a fresh attempt from the latest accepted, reverified snapshot, without inheriting failed edits. Prior candidate directories, checkpoint and per-attempt metrics are retained. Each task allows at most four total attempts. Running tasks, unresolved tool operations, missing interruption checkpoints and mismatched checkpoint workspaces still require inspection rather than replay. The approval and verifier hashes remain pinned. The current short approved verifier (up to 2,400 characters) is included as data in the task prompt, along with bounded prior failure evidence on retry. All original regression and cumulative acceptance gates still apply.
+
+For the existing metrics demo queue:
+```powershell
+git pull --ff-only
+$q = "E:\LocalAI\engineering-queues\jarvis-metrics-20261217-172104"
+python engineering_queue.py run --queue "$q" --retry dashboard --retry-route fast --max-tasks 1 --budget-min 3 --allow-execute-generated-code
+```
+
+This is a fresh bounded 4B attempt on the dashboard alone, not a resume of the interrupted model conversation. If the checkpoint is unresolved, stop and inspect rather than clearing it. No live source changes, patch installation, model downloads or thermal changes are performed. A successful run updates the cumulative proposal patch for separate review.
+
+Validation: all seven queue tests passed in two separate runs, including five existing tests and two new recovery integration tests using real independent verifier subprocesses and controlled executor responses. The tests exercise retained accepted state, separate retry directories, route override, prior test evidence, reopening the accepted retry head, and refusal to replay pending operations. The actual Windows retry and the full regression suite remain unverified.

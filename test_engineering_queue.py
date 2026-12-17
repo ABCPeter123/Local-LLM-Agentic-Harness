@@ -52,6 +52,32 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'cycle'):self.init()
         self.spec['tasks'][0]['depends']=[];save(self.manifest,self.spec);self.init();(self.q/'checks'/'first.py').write_text('pass')
         with self.assertRaisesRegex(ValueError,'Snapshot changed'):self.step(self.reference)
+    def test_retry_preserves_accepted_head_and_failed_candidate(self):
+        self.init();self.step(self.reference,1)
+        def timed_out(ws,goal,cp,**kw):
+            ws.call('read_file',{'path':'extra.py'});ws.call('edit_file',{'path':'extra.py','old':'def two(): return 2','new':'def two(): return 0'})
+            save(cp,{'pending':None,'root':str(ws.root),'api_calls':6,'tokens':669,'verified':{'exit':1,'output':'expected two()==2'}})
+            return {'status':'interrupted','answer':'timed out'}
+        a=self.step(timed_out);self.assertEqual(a['head'],'candidate-first')
+        def repair(ws,goal,cp,**kw):
+            self.assertEqual(ws.root.name,'candidate-second.retry-2');self.assertEqual((ws.root/'extra.py').read_text(),'def two(): return 2\n')
+            self.assertNotIn('larger_only',kw);self.assertIn('expected two()==2',goal);self.assertIn('assert two()==2 and three()==3',goal)
+            ws.call('read_file',{'path':'extra.py'});self.assertIn('Written',ws.call('edit_file',{'path':'extra.py','old':'def two(): return 2','new':'def two(): return 2\ndef three(): return 3'}))
+            return {'status':'verified','model_calls':2}
+        b=run_queue(self.q,self.root,budget=30,max_tasks=1,runner=repair,retry='second',retry_route='fast')
+        self.assertEqual(b['accepted'],['first','second']);self.assertEqual(b['head'],'candidate-second.retry-2');self.assertEqual(b['rows']['second']['history'][0]['model_calls'],6)
+        self.assertEqual((self.q/'candidate-second'/'extra.py').read_text(),'def two(): return 0\n')
+        c=self.step(lambda *a,**k:self.fail('already accepted'));self.assertEqual(c['accepted'],b['accepted'])
+    def test_retry_refuses_pending_checkpoint(self):
+        self.init()
+        def broken(ws,goal,cp,**kw):
+            save(cp,{'pending':{'tool':'write_file'}});return {'status':'interrupted'}
+        self.step(broken)
+        with self.assertRaisesRegex(RuntimeError,'Unresolved checkpoint'):
+            run_queue(self.q,self.root,self.model,budget=30,runner=self.reference,retry='first')
+        self.assertEqual(load(self.q/'state.json')['rows']['first']['status'],'interrupted')
+        self.assertFalse((self.q/'candidate-first.retry-2').exists())
+
     def test_demo_contract(self):
         p=prepare_demo(self.base/'demo');spec=load(p);self.assertEqual([t['id'] for t in spec['tasks']],['metrics','dashboard']);self.assertEqual(spec['tasks'][1]['depends'],['metrics'])
         for f in p.parent.glob('*.py'):compile(f.read_bytes(),str(f),'exec')

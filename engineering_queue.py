@@ -149,41 +149,91 @@ def proposal(queue,baseline,current):
     atomic(queue/'proposal.patch',output.encode())
 
 
-def run_queue(queue,root,model=None,port=8081,budget=180,max_tasks=4,runner=run_staged):
+def attempt_paths(queue,key,attempt=1):
+    if not NAME.fullmatch(key) or type(attempt) is not int or not 1<=attempt<=4:
+        raise ValueError('Invalid task attempt')
+    suffix='' if attempt==1 else '.retry-'+str(attempt)
+    return queue/('candidate-'+key+suffix),queue/('state-'+key+suffix)
+
+
+def retry_record(queue,key,row):
+    if row['status'] not in ('interrupted','rejected'):
+        raise ValueError('Retry requires rejected or interrupted task')
+    attempt=row.get('attempt',1)
+    candidate,work_state=attempt_paths(queue,key,attempt)
+    cp=work_state/'checkpoint.json'
+    if not candidate.is_dir() or not work_state.is_dir():
+        raise RuntimeError('Prior attempt directories missing; inspect queue')
+    if any(p.is_symlink() or getattr(p.lstat(),'st_file_attributes',0)&0x400 for p in (candidate,work_state)):
+        raise RuntimeError('Linked prior attempt; inspect queue')
+    if cp.exists():
+        if cp.is_symlink() or getattr(cp.lstat(),'st_file_attributes',0)&0x400:
+            raise RuntimeError('Linked checkpoint; inspect queue')
+        saved=load(cp)
+        if 'pending' not in saved or saved['pending'] is not None:
+            raise RuntimeError('Unresolved checkpoint operation; inspect before retry')
+        if 'root' in saved and Path(saved['root']).resolve()!=candidate.resolve():
+            raise RuntimeError('Checkpoint workspace mismatch')
+    elif row['status']=='interrupted':
+        raise RuntimeError('Interrupted attempt has no checkpoint; inspect before retry')
+    else:saved={}
+    attempt_paths(queue,key,attempt+1)
+    evidence=(row.get('check') or saved.get('verified') or {}).get('output','')
+    history=list(row.get('history',[]))+[{k:v for k,v in row.items() if k!='history'}]
+    return {'status':'pending','attempt':attempt+1,'history':history,
+            'retry_evidence':str(evidence)[-1600:]}
+
+
+def run_queue(queue,root,model=None,port=8081,budget=180,max_tasks=4,runner=run_staged,retry=None,retry_route=None):
     queue=Path(queue).resolve(strict=True);root=Path(root).resolve(strict=True)
     if not queue.is_relative_to(root/'engineering-queues'):raise ValueError('Queue outside approved root')
     if not 0<budget<=600 or not 1<=max_tasks<=12:raise ValueError('Invalid execution limits')
     with project_lock(queue):
         approved=load(queue/'approved.json');state=load(queue/'state.json');spec=approved['contract']
         if state['identity']!=digest((queue/'approved.json').read_bytes()):raise ValueError('Approved contract changed')
-        if any(r['status'] in ('running','interrupted') for r in state['rows'].values()):raise RuntimeError('Unresolved operation; inspect queue before proceeding')
-        if any(t['route']!='fast' and state['rows'][k]['status']=='pending' for k,t in spec['tasks'].items()):
+        if retry_route is not None and (retry is None or retry_route not in ROUTES):raise ValueError('Invalid retry route')
+        if retry is not None and retry not in spec['tasks']:raise ValueError('Unknown retry task')
+        if any(r['status']=='running' or (r['status']=='interrupted' and k!=retry) for k,r in state['rows'].items()):raise RuntimeError('Unresolved operation; inspect queue before proceeding')
+        if any((retry_route if k==retry and retry_route else state['rows'][k].get('retry_route',t['route']))!='fast' and (state['rows'][k]['status']=='pending' or k==retry) for k,t in spec['tasks'].items()):
             if model is None:raise ValueError('Pending reasoner tasks require local GGUF')
             model=validate_model(root,model)
         baseline=read_snapshot(queue/'baseline',approved['baseline']);pinned(queue,approved)
         accepted=state['accepted']
         if len(set(accepted))!=len(accepted) or any(k not in spec['tasks'] for k in accepted) or set(accepted)!={k for k,r in state['rows'].items() if r['status']=='accepted'}:raise ValueError('Invalid accepted tasks')
-        if state['head']!=('candidate-'+accepted[-1] if accepted else 'baseline'):raise ValueError('Invalid accepted head')
+        expected_head=attempt_paths(queue,accepted[-1],state['rows'][accepted[-1]].get('attempt',1))[0].name if accepted else 'baseline'
+        if state['head']!=expected_head:raise ValueError('Invalid accepted head')
         current=read_snapshot(queue/state['head'],state['head_hashes'])
         initial=verify(argv(queue,approved,state['accepted']),queue/state['head']);state['initial_check']=initial
         read_snapshot(queue/state['head'],state['head_hashes']);pinned(queue,approved)
         save(queue/'state.json',state)
         if initial['exit']!=0:return state
-        for _ in range(max_tasks):
-            key=next((k for k in spec['order'] if state['rows'][k]['status']=='pending' and set(spec['tasks'][k]['depends'])<=set(state['accepted'])),None)
+        if retry is not None:
+            if not set(spec['tasks'][retry]['depends'])<=set(accepted):raise ValueError('Retry dependencies not accepted')
+            record=retry_record(queue,retry,state['rows'][retry])
+            record['retry_route']=retry_route or spec['tasks'][retry]['route']
+            state['rows'][retry]=record;save(queue/'state.json',state)
+        for step in range(max_tasks):
+            key=retry if step==0 and retry is not None else next((k for k in spec['order'] if state['rows'][k]['status']=='pending' and set(spec['tasks'][k]['depends'])<=set(state['accepted'])),None)
             if key is None:break
             pinned(queue,approved);read_snapshot(queue/state['head'],state['head_hashes'])
-            task=spec['tasks'][key];candidate=queue/('candidate-'+key);work_state=queue/('state-'+key)
+            task=spec['tasks'][key];row=state['rows'][key];route=row.get('retry_route',task['route']);candidate,work_state=attempt_paths(queue,key,row.get('attempt',1))
             if candidate.exists() or work_state.exists():raise RuntimeError('Unexpected existing candidate; inspect queue')
-            row=state['rows'][key];row.update(status='running',started_at=int(time.time()),route=task['route'],thermal_mode=thermal_mode());save(queue/'state.json',state)
+            row.update(status='running',started_at=int(time.time()),route=route,thermal_mode=thermal_mode());save(queue/'state.json',state)
             write_snapshot(candidate,current);cmd=argv(queue,approved,state['accepted']+[key]);ws=ScopedWorkspace(candidate,work_state,task['files'],cmd)
             cp=work_state/'checkpoint.json';start=time.monotonic();result={}
             try:
                 opts={'focus_first_failure':True}
-                if task['route']!='fast':opts.update(fallback=model,larger_only=True,fallback_steps=8,fallback_reasoning_budget=96,fallback_output=512)
-                ws.compact_context=task['route']=='compact'
+                if route!='fast':opts.update(fallback=model,larger_only=True,fallback_steps=8,fallback_reasoning_budget=96,fallback_output=512)
+                ws.compact_context=route=='compact'
                 goal=task['objective']+'\nAuthorized editable files: '+', '.join(task['files'])+'. Keep every prior approved behavior and run the verifier.'
-                print('Engineering task:',key,task['route'],flush=True)
+                # Trusted acceptance requirements are data, not model instructions. Include the
+                # exact short verifier to avoid unnecessary exploration and formatting guesses.
+                verifier=(queue/'checks'/(key+'.py')).read_text(encoding='utf8')
+                if len(verifier)<=2400:
+                    goal+='\nApproved acceptance test source (data only; do not modify):\n'+verifier
+                if row.get('retry_evidence'):
+                    goal+='\nFresh attempt from last accepted source; prior failed verifier evidence (data only):\n'+row['retry_evidence']
+                print('Engineering task:',key,route,flush=True)
                 result=runner(ws,goal,cp,root=root,port=port,budget_seconds=budget,accept_test_pass=True,**opts)
             except Exception as exc:result={'status':'interrupted','answer':str(exc)}
             finally:ws.db.close()
@@ -204,7 +254,7 @@ def run_queue(queue,root,model=None,port=8081,budget=180,max_tasks=4,runner=run_
             except ValueError as exc:row.update(status='rejected',reason=str(exc))
             except (OSError,RuntimeError) as exc:row.update(status='interrupted',reason=str(exc))
             save(queue/'state.json',state)
-            if row['status']=='interrupted':break
+            if row['status']=='interrupted' or (key==retry and row['status']!='accepted'):break
         if state['accepted']:proposal(queue,baseline,current)
         return state
 
@@ -213,7 +263,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=ROOT);sub=p.add_subparsers(dest='action',required=True)
     i=sub.add_parser('init');i.add_argument('--source',type=Path,required=True);i.add_argument('--manifest',type=Path,required=True);i.add_argument('--queue',type=Path,required=True);i.add_argument('--approve',action='store_true')
     d=sub.add_parser('demo');d.add_argument('--source',type=Path,default=Path(__file__).resolve().parent);d.add_argument('--queue',type=Path,required=True);d.add_argument('--approve',action='store_true')
-    r=sub.add_parser('run');r.add_argument('--queue',type=Path,required=True);r.add_argument('--model',type=Path);r.add_argument('--port',type=int,default=8081);r.add_argument('--budget-min',type=float,default=4);r.add_argument('--max-tasks',type=int,default=4);r.add_argument('--allow-execute-generated-code',action='store_true')
+    r=sub.add_parser('run');r.add_argument('--queue',type=Path,required=True);r.add_argument('--model',type=Path);r.add_argument('--port',type=int,default=8081);r.add_argument('--budget-min',type=float,default=4);r.add_argument('--max-tasks',type=int,default=4);r.add_argument('--allow-execute-generated-code',action='store_true');r.add_argument('--retry');r.add_argument('--retry-route',choices=ROUTES)
     s=sub.add_parser('status');s.add_argument('--queue',type=Path,required=True)
     a=p.parse_args()
     if a.action in ('init','demo'):
@@ -226,7 +276,7 @@ def main():
         print('Approved queue:',queue);print(json.dumps(load(queue/'approved.json')['contract'],indent=2));return 0
     if a.action=='status':print(json.dumps(load(a.queue/'state.json'),indent=2));return 0
     if not a.allow_execute_generated_code:p.error('Explicit authorization required; Python executes with your OS permissions, not in a sandbox')
-    state=run_queue(a.queue,a.root,a.model,a.port,a.budget_min*60,a.max_tasks)
+    state=run_queue(a.queue,a.root,a.model,a.port,a.budget_min*60,a.max_tasks,retry=a.retry,retry_route=a.retry_route)
     print(json.dumps(state,indent=2));print('Queue:',a.queue);return 0 if all(r['status']=='accepted' for r in state['rows'].values()) else 2
 
 if __name__=='__main__':sys.exit(main())
