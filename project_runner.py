@@ -85,10 +85,13 @@ class Project:
         rows=data['tasks']
         return [name for name,task in self.tasks.items() if rows[name]['status']=='pending' and all(rows[d]['status']=='verified' for d in task['depends'])]
 
-    def run(self, max_tasks=2, task_seconds=180, retry=None, fallback=None, port=8081, runner=run_staged, accept_test_pass=False, verified_memory=False):
+    def run(self, max_tasks=2, task_seconds=180, retry=None, fallback=None, port=8081, runner=run_staged, accept_test_pass=False, verified_memory=False, regression_check=False):
         with project_lock(self.lock_state):
             data=self.load(); rows=data['tasks']; completed=0
             if any(r['status']=='running' for r in rows.values()): raise RuntimeError('A previous task stopped while running; inspect checkpoint before recovery')
+            if regression_check or (self.state/'audit.json').exists():
+                from project_audit import audit
+                if audit(self,data)['status']=='failed':return data
             if retry is not None and (retry not in rows or rows[retry]['status'] not in ('incomplete','interrupted')):
                 raise ValueError('Retry requires an incomplete or interrupted task id')
             while completed<max_tasks:
@@ -131,23 +134,38 @@ class Project:
                     row.update(status='interrupted',last_answer=str(exc)[:1200])
                 self.save(data); completed+=1
                 if row['status']!='verified': break
+                if regression_check:
+                    from project_audit import audit
+                    if audit(self,data)['status']=='failed':break
             return data
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=('status','run'));p.add_argument('--workspace',type=Path,required=True)
+    p.add_argument('action',choices=('status','run','audit','dashboard'));p.add_argument('--workspace',type=Path,required=True)
     p.add_argument('--manifest',type=Path,required=True);p.add_argument('--root',type=Path,default=ROOT)
     p.add_argument('--max-tasks',type=int,default=2);p.add_argument('--task-budget-min',type=float,default=3)
     p.add_argument('--retry');p.add_argument('--fallback-model',type=Path);p.add_argument('--port',type=int,default=8081)
+    p.add_argument('--regression-check',action='store_true',help='Run previous acceptance checks before and after each verified task')
+    p.add_argument('--output',type=Path,help='Local HTML dashboard output outside the workspace')
     p.add_argument('--verified-memory',action='store_true',help='Store and retrieve local historical verification receipts for this workspace')
     p.add_argument('--accept-test-pass',action='store_true',help='Treat passing authorized tests as sufficient acceptance when no recorded plan steps remain')
     p.add_argument('--allow-execute-generated-code',action='store_true');a=p.parse_args()
     if not 1<=a.max_tasks<=10 or not 0<a.task_budget_min<=15:p.error('Invalid task budget')
-    if a.action=='run' and not a.allow_execute_generated_code:p.error('Explicit execution authorization required; generated code is not sandboxed')
+    if a.action in ('run','audit') and not a.allow_execute_generated_code:p.error('Explicit execution authorization required; generated code is not sandboxed')
     project=Project(a.workspace,a.manifest,a.root)
-    data=project.run(a.max_tasks,a.task_budget_min*60,a.retry,a.fallback_model,a.port,accept_test_pass=a.accept_test_pass,verified_memory=a.verified_memory) if a.action=='run' else project.load()
+    if a.action=='audit':
+        from project_audit import audit
+        with project_lock(project.lock_state): report=audit(project,project.load())
+        print(json.dumps(report,indent=2));return 0 if report['status']=='passed' else 2
+    if a.action=='dashboard':
+        from project_dashboard import render
+        output=a.output or project.state/'dashboard.html'
+        print('Dashboard:',render(project,output));return 0
+    data=project.run(a.max_tasks,a.task_budget_min*60,a.retry,a.fallback_model,a.port,accept_test_pass=a.accept_test_pass,verified_memory=a.verified_memory,regression_check=a.regression_check) if a.action=='run' else project.load()
     print(json.dumps(data,indent=2));print('Ready:',project.ready(data));print('Local state:',project.state)
+    audit_path=project.state/'audit.json'
+    if a.action=='run' and audit_path.exists() and json.loads(audit_path.read_text(encoding='utf8')).get('status')=='failed':return 2
     return 0 if a.action=='status' or all(r['status']=='verified' for r in data['tasks'].values()) else 2
 
 if __name__=='__main__':sys.exit(main())

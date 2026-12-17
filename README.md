@@ -171,3 +171,23 @@ python -m unittest test_solution_memory -q
 For a live handoff, prepare a fresh two-task demo with project_demo.py --plan and use its printed commands. For any approved project, add --verified-memory to project_runner.py run. Run one task with --max-tasks 1, then run again with the same flag to observe persistence. The backlog includes memory_retrieved and memory_saved counts/flags. An already completed project is not rerun or retroactively indexed. Demo explanatory text is now a PowerShell comment.
 
 Local regression suite: 92 tests executed, 91 passed, one platform-specific skip. Five new tests covered recall, changed source/verifier, unverified results, workspace isolation and cross-session handoff. The tests use mocked inference and actual subprocess verification; live memory-conditioned inference remains unverified. This is lexical historical receipt retrieval, not semantic embedding memory, learned weights or replayable solutions. Matching the recorded edited-file hashes does not prove all transitive dependencies remain unchanged. Current tests are still required. No new model downloads or inference configuration changes.
+
+## V8.3: concept-aware memory, cumulative regression checks, and local dashboard
+
+This batch adds three connected features without new model downloads. Verified memory now uses IDF-weighted cosine ranking with a small curated programming-concept vocabulary, so related terms such as bound and clamp can match. This is a deterministic hybrid retrieval heuristic, not a learned embedding model.
+
+The project runner adds an audit action to rerun historically verified tasks without loading a model. The optional --regression-check flag runs these checks before work and after each accepted task, stopping further scheduling on a regression. Once an audit record exists, subsequent runs recheck historically verified tasks before proceeding. A failed audit leaves historical task statuses intact and records the current failure separately in audit.json; inspect and repair the regression before continuing. Each trusted verifier has a 30-second timeout, so auditing many tasks can take longer than inference. These are explicitly authorized subprocesses, not sandboxed. The audit is not proof of complete correctness.
+
+The dashboard action generates a static, escaped HTML report with backlog, dependency status, execution counters and last audit results. It never starts inference or executes the tests. Open the printed dashboard path in your browser; rerun the command to refresh. The report is local and may contain private project data.
+
+Use an existing approved project, for example:
+
+```powershell
+$base = "E:\LocalAI\project-demos\20261217-135839"
+python project_runner.py audit --workspace "$base\workspace" --manifest "$base\approved.json" --allow-execute-generated-code
+python project_runner.py dashboard --workspace "$base\workspace" --manifest "$base\approved.json"
+```
+
+Use --regression-check and --verified-memory on future project runs. Existing completed tasks are not rerun by the model or retroactively added to memory.
+
+Validation: 18 targeted tests passed, including five new tests covering concept matching, real subprocess regression detection, blocked scheduling, persistent audit gating and HTML escaping. The full available regression run exceeded the execution timeout; no full-suite pass is claimed. Windows live audit and memory-conditioned inference remain unverified. The optimized model settings remain unchanged. Automatic test authoring, true embedding retrieval and a live management interface are future work.

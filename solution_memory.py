@@ -3,7 +3,7 @@ import json
 import time
 from pathlib import Path
 from agent import atomic, digest
-from repo_index import terms
+from memory_rank import rank
 
 
 class SolutionMemory:
@@ -49,14 +49,10 @@ class SolutionMemory:
         return True
 
     def retrieve(self, objective):
-        q=set(terms(objective));ranked=[]
-        if not q:return []
-        for row in self.load():
-            if not self.current(row):continue
-            text=row['objective']+' '+' '.join(row['hashes'])
-            overlap=q.intersection(terms(text))
-            if overlap:ranked.append((len(overlap),row['verified_at'],row))
-        ranked.sort(key=lambda r:(-r[0],-r[1]))
+        rows=[r for r in self.load() if self.current(r)]
+        scores=rank(objective,[r['objective']+' '+' '.join(r['hashes']) for r in rows])
+        ranked=sorted(((score,r['verified_at'],r) for score,r in zip(scores,rows) if score>=.07),key=lambda x:(-x[0],-x[1]))
         return [{'historical_objective':r['objective'][:500], 'files':list(r['hashes'])[:12],
+                 'relevance':round(score,3),
                  'verification':'Previously passed; recorded edited files and verifier still match. Recheck current task.'}
-                for _,_,r in ranked[:3]]
+                for score,_,r in ranked[:3]]
