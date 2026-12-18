@@ -535,3 +535,34 @@ python developer_lab.py --case relative-imports --route patch-first --budget-min
 The first command after pulling checks the shipped fix without inference. The last command is a separate, bounded live trial with the existing 4B model. For an approved engineering queue, choose `patch-first` in the manifest or use `--retry-route patch-first` for an eligible failed task editing existing Python files. No fallback model argument is required for this route.
 
 Validation: 146 tests ran in the available Linux repository copy, 145 passed and one Windows-only test skipped. Six new tests exercise one-response two-file repair, rejection before mutation, test-driven repair, scope/revision guards, timeout handling, and the original readiness contract. The actual relative-imports task retrieves approximately 1,384 characters of source. Controlled responses demonstrate the reduced call structure, not actual 4B accuracy or inference latency. No model weights or thermal settings changed.
+
+## V10.5: verified feature development and one-shot coding assessment
+
+The first live V10.4 patch-first trial on the Windows machine verified the relative-imports repair with one 4B model call, 34 completion tokens and 16.62 seconds of inference-stage wall time. The independent check passed all 16 regressions and the acceptance contract. The earlier 9B reasoner trial for the same case took 228.44 seconds and seven calls. This is one case, not a general model-speed or accuracy claim.
+
+Patch-first now supports creating approved missing Python modules as well as editing existing ones. A creation uses the same JSON schema with start=0 and end=0; the controller checks that the file is absent and approved, validates the complete source before any write, and never overwrites an existing file in creation mode. The maintenance lab still disallows creating new source files. The engineering queue can combine module creation with integration edits, protect cumulative accepted behavior, and produce a separately reviewed Git proposal. The new `task` subcommand avoids writing a manifest for a single approved feature.
+
+```powershell
+git pull --ff-only
+python feature_demo.py --budget-min 2 --approve --allow-execute-generated-code
+```
+
+This creates a fresh committed cart project under LocalAI/feature-demos and asks the local 4B model to add a discount module and integrate it into checkout. The accepted candidate and independent tests remain separate from the starter repository. Once a proposal is ready, review the diff before applying it.
+
+For a real flat Python Git repository, supply the objective, approved filenames (existing or new), and two trusted external Python scripts. The regression script must pass before feature work; both regression and feature checks must pass afterward.
+
+```powershell
+python engineering_queue.py task --source "E:\MyProject" --objective "Implement the feature as specified" --files app.py helper.py --regression "E:\Checks\regression.py" --verify-python "E:\Checks\acceptance.py" --budget-min 3 --approve --allow-execute-generated-code
+```
+
+To measure the actual compact agent on all 12 separate curated evaluation tasks, load the fast model once and allow one response per task, without references, checks or test feedback in the prompts. The report records actual inference-request time, independent test duration, generated tokens, patch validity, test outcomes, prompt hashes and unattempted cases; an incomplete run does not count untouched questions as passes.
+
+```powershell
+python live_assessment.py --budget-min 3 --allow-execute-generated-code
+$corpus = "E:\LocalAI\patch-corpus-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+python coding_curriculum.py --export "$corpus" --patch-format
+```
+
+The optional curriculum export creates the 20 curated supervised examples in the same system/user/assistant JSON-edit chat protocol as the compact executor. The 12 evaluation cases stay out of training. Twenty examples are still only a seed corpus; no model weights have been trained or changed. The automatic assessment executes generated Python with the operator's OS privileges and requires explicit authorization, like the existing queue and lab.
+
+Validation: the 151-test Linux regression run passed 150 tests with one platform-specific skip; an additional patch-format curriculum test also passed afterward. Controlled model responses passed the fresh multi-file feature contract and all twelve independent assessment checks. The new creation and assessment modes still require live Windows/model validation. No model download, thermal override, or automatic proposal installation was introduced.

@@ -7,6 +7,8 @@ from pathlib import Path
 
 from developer_checks import readiness_checks
 from developer_lab import CandidateWorkspace
+from engineering_queue import ScopedWorkspace, single_task
+from feature_demo import prepare, OBJECTIVE
 from orchestrator import run_staged
 from patch_first import collect, parse, preflight
 
@@ -84,6 +86,38 @@ class Tests(unittest.TestCase):
         r,_=self.run_patch([TimeoutError('timed out')])
         self.assertEqual(r['status'],'interrupted');self.assertEqual(r['model_calls'],1)
         self.assertFalse(self.ws.changed);self.assertIsNone(r['pending'])
+
+    def test_new_file_and_existing_integration(self):
+        import shutil
+        if not shutil.which('git'):self.skipTest('git unavailable')
+        source,reg,check=prepare(self.base)
+        api=API([[edit('discounts.py',0,0,'def apply_discount(subtotal, code=None):\n    if code is None: return subtotal\n    if code == "SAVE10": return subtotal - subtotal // 10\n    raise ValueError("invalid")'),
+                  edit('cart.py',5,6,'def checkout(items, code=None):\n    from discounts import apply_discount\n    return apply_discount(subtotal(items), code)')]])
+        @contextlib.contextmanager
+        def server(*args,**kw):yield api
+        def runner(*args,**kwargs):
+            return run_staged(*args,**kwargs,server_factory=server,wrap_api=lambda api,deadline:api)
+        queue,state=single_task(source,self.base,OBJECTIVE,['cart.py','discounts.py'],reg,check,budget=60,runner=runner)
+        self.assertEqual(state['accepted'],['feature'],state)
+        self.assertFalse((source/'discounts.py').exists())
+        self.assertIn('NEW FILE',api.payloads[0]['messages'][1]['content'])
+        self.assertEqual(state['rows']['feature']['model_calls'],1)
+        self.assertIn('--- /dev/null',(queue/'proposal.patch').read_text())
+        self.assertIn('checkout(items)',(source/'cart.py').read_text())
+        self.assertTrue((queue/'candidate-feature'/'discounts.py').is_file())
+
+    def test_new_file_preflight_guards(self):
+        ws=ScopedWorkspace(self.root,self.base/'new-state',('a.py','new.py'),self.ws.verify_argv)
+        self.addCleanup(ws.db.close)
+        _,e=collect(ws,'Create new.py')
+        with self.assertRaises(ValueError):preflight(ws,e,[edit('new.py',1,1,'pass')])
+        with self.assertRaises(ValueError):preflight(ws,e,[edit('new.py',0,0,'pass'),edit('new.py',0,0,'pass')])
+        with self.assertRaises(SyntaxError):preflight(ws,e,[edit('new.py',0,0,'def invalid:')])
+        self.assertFalse((self.root/'new.py').exists())
+        plan=preflight(ws,e,[edit('new.py',0,0,'x=1')])
+        self.assertEqual(plan,[{'path':'new.py','content':'x=1\n'}])
+        (self.root/'new.py').write_text('existing')
+        with self.assertRaises(ValueError):preflight(ws,e,[edit('new.py',0,0,'pass')])
 
     def test_shipped_readiness_contract(self):
         readiness_checks()

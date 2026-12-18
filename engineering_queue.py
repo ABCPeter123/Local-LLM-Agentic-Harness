@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import zipfile
 from pathlib import Path
 from agent import Workspace, atomic, digest, clip
@@ -99,7 +100,7 @@ GATE='''import hashlib,json,subprocess,sys\nfrom pathlib import Path\nroot=Path(
 
 class ScopedWorkspace(Workspace):
     def __init__(self,root,state,scope,verify):
-        super().__init__(root,state,True,verify,approval=lambda _:False);self.allowed=frozenset(scope)
+        super().__init__(root,state,True,verify,approval=lambda _:False);self.allowed=frozenset(scope);self.allow_create=True
     def _call(self,n,a):
         if n in ('edit_file','write_file') and self.path(a['path']).relative_to(self.root).as_posix() not in self.allowed:raise ValueError('Edit restricted to '+', '.join(sorted(self.allowed)))
         return super()._call(n,a)
@@ -260,11 +261,36 @@ def run_queue(queue,root,model=None,port=8081,budget=180,max_tasks=4,runner=run_
         return state
 
 
+def single_task(source,root,objective,files,regression,acceptance,queue=None,port=8081,budget=180,runner=run_staged):
+    """Approve one scoped feature and run the same cumulative independent gate.
+
+    The caller must explicitly authorize this operation. No live-tree edits.
+    """
+    root=Path(root).resolve(strict=True)
+    source=Path(source).resolve(strict=True)
+    regression=Path(regression).resolve(strict=True)
+    acceptance=Path(acceptance).resolve(strict=True)
+    if not 0<budget<=600:raise ValueError('Budget must be 0-600 seconds')
+    queue=Path(queue).resolve() if queue else root/'engineering-queues'/('task-'+uuid.uuid4().hex)
+    with tempfile.TemporaryDirectory() as tmp:
+        manifest=Path(tmp)/'manifest.json'
+        save(manifest,{'regression':str(regression),'tasks':[{'id':'feature','objective':objective,
+             'depends':[],'files':files,'route':'patch-first','verify_python':str(acceptance)}]})
+        init_queue(source,manifest,queue,root)
+    state=run_queue(queue,root,port=port,budget=budget,max_tasks=1,runner=runner)
+    return queue,state
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=ROOT);sub=p.add_subparsers(dest='action',required=True)
     i=sub.add_parser('init');i.add_argument('--source',type=Path,required=True);i.add_argument('--manifest',type=Path,required=True);i.add_argument('--queue',type=Path,required=True);i.add_argument('--approve',action='store_true')
     d=sub.add_parser('demo');d.add_argument('--source',type=Path,default=Path(__file__).resolve().parent);d.add_argument('--queue',type=Path,required=True);d.add_argument('--approve',action='store_true')
     r=sub.add_parser('run');r.add_argument('--queue',type=Path,required=True);r.add_argument('--model',type=Path);r.add_argument('--port',type=int,default=8081);r.add_argument('--budget-min',type=float,default=4);r.add_argument('--max-tasks',type=int,default=4);r.add_argument('--allow-execute-generated-code',action='store_true');r.add_argument('--retry');r.add_argument('--retry-route',choices=ROUTES)
+    t=sub.add_parser('task',help='Create and run one approved patch-first coding task')
+    t.add_argument('--source',type=Path,required=True);t.add_argument('--objective',required=True)
+    t.add_argument('--files',nargs='+',required=True);t.add_argument('--regression',type=Path,required=True)
+    t.add_argument('--verify-python',type=Path,required=True);t.add_argument('--queue',type=Path)
+    t.add_argument('--port',type=int,default=8081);t.add_argument('--budget-min',type=float,default=3)
+    t.add_argument('--approve',action='store_true');t.add_argument('--allow-execute-generated-code',action='store_true')
     s=sub.add_parser('status');s.add_argument('--queue',type=Path,required=True)
     a=p.parse_args()
     if a.action in ('init','demo'):
@@ -276,6 +302,14 @@ def main():
         else:queue=init_queue(a.source,a.manifest,a.queue,a.root)
         print('Approved queue:',queue);print(json.dumps(load(queue/'approved.json')['contract'],indent=2));return 0
     if a.action=='status':print(json.dumps(load(a.queue/'state.json'),indent=2));return 0
+    if a.action=='task':
+        if not a.approve or not a.allow_execute_generated_code:
+            p.error('Review scope and verifiers; explicit --approve and --allow-execute-generated-code required')
+        if not 0<a.budget_min<=10:p.error('Budget must be 0-10 minutes')
+        queue,state=single_task(a.source,a.root,a.objective,a.files,a.regression,a.verify_python,a.queue,a.port,a.budget_min*60)
+        print(json.dumps(state,indent=2));print('Queue:',queue)
+        if state['accepted']:print('Proposal:',queue/'proposal.patch')
+        return 0 if state['rows']['feature']['status']=='accepted' else 2
     if not a.allow_execute_generated_code:p.error('Explicit authorization required; Python executes with your OS permissions, not in a sandbox')
     state=run_queue(a.queue,a.root,a.model,a.port,a.budget_min*60,a.max_tasks,retry=a.retry,retry_route=a.retry_route)
     print(json.dumps(state,indent=2));print('Queue:',a.queue);return 0 if all(r['status']=='accepted' for r in state['rows'].values()) else 2

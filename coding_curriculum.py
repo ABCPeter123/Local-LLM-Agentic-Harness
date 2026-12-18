@@ -72,14 +72,27 @@ def training_records():
                                     {'role': 'assistant', 'content': new}]} for key, task, old, new, _ in TRAIN]
 
 
+def patch_training_records():
+    # Match the actual compact executor's chat protocol. Only TRAIN is used.
+    from patch_first import patch_payload
+    records=[]
+    for key,task,old,new,_ in TRAIN:
+        lines=old.splitlines()
+        source=f'candidate.py lines 1-{len(lines)} of {len(lines)}:\n'+'\n'.join(f'{i}: {line}' for i,line in enumerate(lines,1))
+        messages=patch_payload(task+' Preserve the function signature; standard library only.',source)['messages']
+        messages.append({'role':'assistant','content':json.dumps({'edits':[{'path':'candidate.py','start':1,'end':len(lines),'replacement':new}]},ensure_ascii=False,separators=(',',':'))})
+        records.append({'id':key,'messages':messages})
+    return records
+
+
 def evaluation_records():
     return [{'id': key, 'task': task, 'source': old} for key, task, old, _, _ in EVAL]
 
 
-def export(directory):
+def export(directory, patch_format=False):
     path = Path(directory)
     path.mkdir(parents=True, exist_ok=False)
-    for name, records in [('train.jsonl', training_records()), ('evaluation_prompts.jsonl', evaluation_records()),
+    for name, records in [('train.jsonl', patch_training_records() if patch_format else training_records()), ('evaluation_prompts.jsonl', evaluation_records()),
                           ('evaluation_checks.jsonl', [{'id': key, 'checks': checks} for key, _, _, _, checks in EVAL])]:
         with (path / name).open('x', encoding='utf-8') as out:
             for row in records:
@@ -89,5 +102,7 @@ def export(directory):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--export', required=True, type=Path)
-    args = p.parse_args(); export(args.export)
+    p.add_argument('--patch-format',action='store_true',help='Export supervised targets using the live patch-first JSON protocol')
+    args = p.parse_args(); export(args.export,args.patch_format)
     print(f'Exported {len(TRAIN)} training examples and {len(EVAL)} separate evaluation prompts; no training performed.')
+
