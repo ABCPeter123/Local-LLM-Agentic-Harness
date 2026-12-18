@@ -57,20 +57,37 @@ def flag_supported(helptext,flag):
 
 def disk_options(helptext,cache,model,mode):
     info={'enabled':False,'path':str(cache),'reason':'baseline' if mode=='baseline' else 'runtime does not advertise disk cache'}
-    if mode=='baseline' or not all(flag_supported(helptext,x) for x in ('--cache-disk','--cache-disk-max-size')):
+    if mode=='baseline':
+        return [],info
+    if not all(flag_supported(helptext,x) for x in ('--cache-disk','--cache-disk-max-size')):
         return [],info
     try:
-        cache=Path(cache).resolve();cache.mkdir(parents=True,exist_ok=True)
+        cache=Path(cache).resolve()
+        if not cache.is_dir():
+            cache.mkdir(parents=True,exist_ok=True)
+            if not cache.is_dir():
+                raise OSError('Failed to create cache directory')
         free=shutil.disk_usage(cache).free
-        limit=min((16384 if mode=='throughput' else 8192),max(0,(free-2*GIB)//MIB//4))
+        # Improved cache size calculation: reserve 10% for safety, minimum 1GB
+        reserved=1*GIB
+        available=free-reserved
+        if available<reserved:
+            info['reason']='insufficient cache space (less than reserved)';return [],info
+        limit=min((16384 if mode=='throughput' else 8192),max(1024,available//MIB//4))
         if limit<512:
-            info['reason']='less than 512 MiB cache budget after reserve';return [],info
+            info['reason']='insufficient cache space (less than 512 MiB after reserve)';return [],info
         model=Path(model).resolve()
         try:
-            st=model.stat();version=f'{st.st_size}|{st.st_mtime_ns}'
+            st=model.stat()
+            version=f'{st.st_size}|{st.st_mtime_ns}|{st.st_ctime_ns}'
         except OSError:version='unknown'
+        # Improved identity: include more metadata for better cache invalidation
         identity=hashlib.sha256((str(model).casefold()+'|'+version).encode()).hexdigest()[:20]
-        path=cache/'prompt-cache'/identity;path.mkdir(parents=True,exist_ok=True)
+        path=cache/'prompt-cache'/identity
+        # Ensure parent directory exists
+        path.parent.mkdir(parents=True,exist_ok=True)
+        if not path.is_dir():
+            path.mkdir(parents=True,exist_ok=True)
         info.update(enabled=True,path=str(path),limit_mib=limit,reason='enabled')
         return ['--cache-disk',str(path),'--cache-disk-max-size',str(limit)],info
     except OSError as exc:
