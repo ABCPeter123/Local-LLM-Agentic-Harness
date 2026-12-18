@@ -154,3 +154,38 @@ export function MissionRail({state,task,Icon,Spark}){
       <p className="visual-hint">Actions appear as Jarvis uses tools.</p>}
   </aside>
 }
+
+export function SaveSnapshot({api,close}) {
+  const [info,setInfo]=useState(null),[selected,setSelected]=useState([]),[error,setError]=useState(''),
+    [saved,setSaved]=useState(null),[busy,setBusy]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    api('/api/changes').then(data=>{if(active){setInfo(data);setSelected(data.files.map(f=>f.path));}})
+      .catch(e=>{if(active)setError(e.message);});
+    return()=>{active=false;};
+  },[]);
+  useEffect(()=>{const key=e=>{if(e.key==='Escape'&&!busy)close();};window.addEventListener('keydown',key);
+    return()=>window.removeEventListener('keydown',key);},[close,busy]);
+  async function save(){
+    setBusy(true);setError('');
+    try{setSaved(await api('/api/snapshot',{task:info.task,files:selected}));}
+    catch(e){setError(e.message);}finally{setBusy(false);}
+  }
+  function toggle(path){setSelected(old=>old.includes(path)?old.filter(x=>x!==path):[...old,path]);}
+  return <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget&&!busy)close();}}>
+    <section className="picker" role="dialog" aria-modal="true" aria-labelledby="snapshot-title">
+      <div className="picker-head"><div><div className="eyebrow">LOCAL SNAPSHOT</div><h2 id="snapshot-title">Save Jarvis changes</h2></div>
+        <button className="subtle" onClick={close} disabled={busy}>Close</button></div>
+      {saved?<div className="snapshot-result"><strong>Snapshot saved</strong><p>{saved.count} recorded paths</p><code>{saved.path}</code></div>:
+       <><p className="muted">Select files from the latest recorded task. The snapshot copies their current contents to local storage.</p>
+        <div className="picker-list snapshot-list">{info?.files.map(f=><label key={f.path}>
+          <input type="checkbox" checked={selected.includes(f.path)} onChange={()=>toggle(f.path)}/>
+          <span>{f.path}<small>{f.status}</small></span></label>)}
+          {info&&!info.files.length&&<p className="muted">No recorded changes found.</p>}</div></>}
+      {error&&<p className="picker-error" role="alert">{error}</p>}
+      <div className="picker-foot"><span className="muted">Local ZIP archive</span>
+        {saved?<button className="send" onClick={close}>Done</button>:
+          <button className="send" disabled={busy||!selected.length} onClick={save}>{busy?'Saving':'Save snapshot'}</button>}</div>
+    </section>
+  </div>;
+}

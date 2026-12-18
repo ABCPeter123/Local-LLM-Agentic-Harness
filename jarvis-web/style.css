@@ -261,3 +261,7 @@ body{background:radial-gradient(ellipse at 48% -28%,#26375a 0,transparent 50%),#
 @media(max-width:950px){.command-layout{grid-template-columns:minmax(0,1fr) 190px}.visual-inspector{grid-template-columns:1fr}.file-map{display:grid;grid-template-columns:minmax(160px,260px) 1fr;gap:5px 15px}.file-map .visual-head,.file-map .visual-hint{grid-column:1/-1}.file-map .map-legend{align-content:center}}
 @media(max-width:700px){.command-layout,.git-inspector,.visual-inspector,.file-inspector{grid-template-columns:1fr}.mission-rail{position:static}.workspace-path span{display:none}.welcome{gap:12px}.welcome-art{width:54px;height:54px;border-radius:13px}.section-heading{flex-wrap:wrap}.voice-controls{justify-content:flex-start}.file-map{display:block}.sunburst{max-width:250px}}
 @media(max-width:450px){.workspace-bar{align-items:stretch;flex-direction:column}.workspace-path code{white-space:normal;overflow-wrap:anywhere}.message{gap:7px}.identity{width:27px;height:27px}.identity svg{width:20px}.welcome-art{display:none}.stream{padding:12px}.composer{padding:12px}.stop-row,.recovery-banner{flex-wrap:wrap}}
+.workspace-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.snapshot-list label{display:flex;gap:10px;align-items:flex-start;padding:8px;color:var(--text);overflow-wrap:anywhere}
+.snapshot-list label span{margin:0}.snapshot-list small{display:block;color:var(--muted);font-size:11px}
+.snapshot-result code{overflow-wrap:anywhere;color:var(--cyan);font-size:12px}

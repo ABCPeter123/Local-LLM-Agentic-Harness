@@ -251,3 +251,61 @@ Use your actual server command and arguments. MCP calls may have external
 effects. HTTP MCP transports are not supported by this client.
 
 Windows microphone capture, playback and the GPU runtime require validation on your machine. Automated tests exercise segmentation, wake parsing, the voice protocol, tool activity and the tool loop with controlled inputs.
+
+## V14 CPU, RAM and disk acceleration
+
+Jarvis defaults to `--performance auto`. It selects bounded CPU thread counts
+and a host prompt cache based on available RAM. The `throughput` profile uses
+more CPU workers and permits a larger cache. `baseline` keeps the original
+launch settings. GPU layer and MTP settings remain unchanged.
+
+Choose a folder on your SSD outside the workspace. Replace the example path
+with your actual SSD path. The first run can copy and verify the model there.
+The original GGUF stays in place.
+
+~~~powershell
+python jarvis.py --workspace . --allow-commands --allow-web --performance throughput --ssd-cache-dir "E:\JarvisCache" --stage-model
+~~~
+
+The staged copy is reused on later starts. Omit `--stage-model` if the model
+already lives on the SSD or you do not want another copy. Disk prompt caching
+is enabled when the installed server advertises both required flags. Monitor
+shows whether it is available, the cache location, CPU threads and RAM cache
+size. The repository index also caches source and retrieval metadata on disk.
+It reads changed files in parallel and can parse larger cold indexes with
+multiple CPU workers. Cached source and prompts may contain private project
+data. Keep the cache in a private location.
+
+Measure actual decode and prefill speeds on your machine. Close Jarvis and any
+other model server before running this command. It starts each profile in
+sequence and prints median timings.
+
+~~~powershell
+python jarvis_benchmark.py --ssd-cache-dir "E:\JarvisCache" --runs 3
+~~~
+
+SSD staging can improve model loading. Prompt caching can reduce repeated
+prefill work. More CPU threads or RAM do not guarantee faster GPU decoding.
+Use the benchmark and Monitor to compare results on your hardware.
+
+## Save changes
+
+Jarvis writes edits directly into the selected workspace. In Command, choose
+Save changes to create a local ZIP of the current contents of selected files
+recorded by the latest task. The archive includes a manifest and stays in
+the workspace's Jarvis state directory. The dialog displays its full path.
+It does not commit or upload files.
+
+For Git history, inspect and commit the files you want to keep:
+
+~~~powershell
+git status
+git diff
+git add -- "path\to\file.py"
+git commit -m "Save Jarvis changes"
+~~~
+
+Replace the example path with each intended file. New files appear in
+`git status`. A local commit stays on your computer until you push it.
+To extract a snapshot for inspection, use PowerShell `Expand-Archive` with
+the displayed ZIP path and a separate destination directory.

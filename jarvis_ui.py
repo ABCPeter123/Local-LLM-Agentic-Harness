@@ -21,6 +21,7 @@ from jarvis_monitor import ResourceMonitor, file_view, git_detail
 from jarvis_voice_v2 import enhanced, VOICE_NAMES, DEFAULT_VOICE
 from jarvis_speech_output import SpeechOutput
 from jarvis_workspace_picker import directories
+from jarvis_snapshots import latest_changes,save_snapshot
 from jarvis_persistence import (TaskRetry,permissions,read_active,write_active,clear_active)
 
 ASSETS=Path(__file__).resolve().parent
@@ -336,6 +337,11 @@ def handler_for(hub,voice,speaker=None):
                 result=monitor.snapshot(details=True,force=parse_qs(url.query).get('refresh')==['1'])
                 with hub.lock:result['speed_history']=list(hub.speed_history)
                 return self.send(200,result)
+            if url.path=='/api/changes':
+                with hub.lock:prepared=hub.prepared
+                if not prepared:return self.send(503,{'error':'Workspace unavailable'})
+                try:return self.send(200,latest_changes(prepared[0],prepared[2]))
+                except (OSError,ValueError) as exc:return self.send(400,{'error':str(exc)})
             if url.path=='/api/directories':
                 try:
                     path=parse_qs(url.query).get('path',[''])[0]
@@ -357,6 +363,12 @@ def handler_for(hub,voice,speaker=None):
                 if not 0<length<=50000:raise ValueError('Invalid request size')
                 data=json.loads(self.rfile.read(length))
                 if not isinstance(data,dict):raise ValueError('Invalid request')
+                if self.path=='/api/snapshot':
+                    with hub.lock:
+                        if hub.busy or not hub.prepared:raise ValueError('Wait for the current task to finish')
+                        workspace,_,state,_,_=hub.prepared
+                        result=save_snapshot(workspace,state,data.get('task'),data.get('files'))
+                    return self.send(200,result)
                 if self.path=='/api/task':
                     # The browser cannot claim to be the native voice controller.
                     source='browser' if data.get('source')=='browser' else 'text'

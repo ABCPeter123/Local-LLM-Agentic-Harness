@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import './style.css';
-import {WorkspacePicker,FileMap,GitGraph,MissionRail} from './views.jsx';
+import {WorkspacePicker,FileMap,GitGraph,MissionRail,SaveSnapshot} from './views.jsx';
 
 const token = document.querySelector('meta[name="jarvis-token"]').content;
 async function api(path, data, signal) {
@@ -265,6 +265,13 @@ function Monitor({state,monitor,refresh}){
         <div className="profile-metrics"><span>Decode <b>{fmt(m.decode_tps)} t/s{m.decode_estimated?' est.':''}</b></span><span>Prefill <b>{metric(m.prefill_tps,' t/s',1)}</b></span>
           <span>Request <b>{metric(m.request_tps,' t/s',1)}</b></span><span>Session output <b>{state.session_tokens||0}</b></span>
           <span>GPU layers requested <b>{profile.gpu_layers_requested??'--'}</b></span><span>MTP depth <b>{profile.mtp_depth??'--'}</b></span></div>
+        {profile.acceleration&&<div className="profile-metrics">
+          <span>Profile <b>{profile.acceleration.mode}</b></span>
+          <span>CPU threads <b>{profile.settings?.['--threads']} / {profile.settings?.['--threads-batch']} batch</b></span>
+          <span>RAM cache <b>{profile.settings?.['--cache-ram']} MiB</b></span>
+          <span>Disk cache <b>{profile.disk_cache?.enabled?profile.disk_cache.limit_mib+' MiB':'Unavailable'}</b></span>
+        </div>}
+        {profile.disk_cache&&<div className="resource-detail">{profile.disk_cache.reason} · {profile.cache_dir}</div>}
         <Spark values={(monitor.speed_history||[]).map(x=>x.decode)} color="cyan" height={65}/>
         <div className="resource-detail">Recent decode speed. Estimates are marked in the live readout.</div>
         <details><summary>Launch settings</summary><pre>{JSON.stringify(profile.settings||{},null,2)}</pre></details>
@@ -316,7 +323,7 @@ function reduceEvents(previous,events){
   return {tasks,notices:notices.slice(-5)};
 }
 function App(){
-  const [picker,setPicker]=useState(false);
+  const [picker,setPicker]=useState(false),[snapshot,setSnapshot]=useState(false);
   const [page,setPage]=useState('Command'),[state,setState]=useState({engine:'loading'}),[log,setLog]=useState({tasks:[],notices:[]}),
     [monitor,setMonitor]=useState({}),[error,setError]=useState(''),[connected,setConnected]=useState(false);
   const cursor=useRef(0),audio=useRef(null),audioAbort=useRef(null),voiceReplies=useRef(false),errorTimer=useRef(null);
@@ -364,17 +371,20 @@ function App(){
   },[page,report,state.workspace]);
   const act=useCallback(async(path,data)=>{try{await api(path,data);if(path==='/api/speech'&&!data.enabled)stopAudio();}catch(e){report(e.message);}},[report,stopAudio]);
   const closePicker=useCallback(()=>setPicker(false),[]);
+  const closeSnapshot=useCallback(()=>setSnapshot(false),[]);
   const selectWorkspace=useCallback(async path=>{await api('/api/workspace',{path});},[]);
   const submit=useCallback(async text=>{stopAudio();try{await api('/api/task',{text,source:'text'});}catch(e){report(e.message);}},[report,stopAudio]);
   return <div className="shell">
     <header className="top"><div className="brand"><div className="brand-mark"><span/></div><div><strong>J.A.R.V.I.S.</strong><small>LOCAL COMMAND CENTER</small></div></div>
       <nav aria-label="Main navigation">{['Command','Monitor'].map((p,i)=><button key={p} className={page===p?'selected':''} onClick={()=>setPage(p)}><Icon name={i?'monitor':'command'} size={17}/>{p}</button>)}</nav>
-      <div className="connection"><i className={connected&&state.engine==='ready'?'online':''}/><span>{!connected?'Disconnected':state.busy?'Processing':state.engine==='ready'?'System online':state.engine}</span><b>V 13</b></div>
+      <div className="connection"><i className={connected&&state.engine==='ready'?'online':''}/><span>{!connected?'Disconnected':state.busy?'Processing':state.engine==='ready'?'System online':state.engine}</span><b>V 14</b></div>
     </header>
     <main><div className="workspace-bar"><div className="workspace-path"><Icon name="folder" size={17}/><span>WORKSPACE</span><code title={state.workspace}>{state.workspace||'Loading'}</code></div>
-      <button className="subtle" disabled={state.busy} onClick={()=>setPicker(true)}>Change directory</button></div>
+      <div className="workspace-actions"><button className="subtle" disabled={state.busy} onClick={()=>setSnapshot(true)}>Save changes</button>
+      <button className="subtle" disabled={state.busy} onClick={()=>setPicker(true)}>Change directory</button></div></div>
       {page==='Command'?<Command state={state} tasks={log.tasks} notices={log.notices} act={act} submit={submit}/>:
       <Monitor state={state} monitor={monitor} refresh={refresh}/>}</main>
+    {snapshot&&<SaveSnapshot api={api} close={closeSnapshot}/>}
     {picker&&<WorkspacePicker path={state.workspace} api={api} close={closePicker} select={selectWorkspace}/>}
     {error&&<div className="toast" role="alert">{error}</div>}
     <footer>LOCAL SYSTEM <span>·</span> J.A.R.V.I.S. COMMAND CENTER</footer>
