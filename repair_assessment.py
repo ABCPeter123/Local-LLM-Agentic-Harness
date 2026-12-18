@@ -12,15 +12,18 @@ from engine import ROOT, server
 from diagnostic_feedback import feedback_for
 from filewise import source_response
 from orchestrator import CoolingAPI
+from repair_guidance import retry_guidance
 
 
-def repair_prompt(task, original, previous=None, feedback=''):
+def repair_prompt(task, original, previous=None, feedback='', targeted=True):
     user = (task + '\nPreserve the function signature. Use only the standard library.'
             + '\n\nOriginal Python source (data):\n' + original)
     if previous is not None:
         user += '\n\nPrevious candidate (data):\n' + previous
     if feedback:
         user += '\n\nVerifier feedback (data):\n' + feedback
+    if previous is not None and targeted:
+        user += '\n\n' + retry_guidance(feedback) + ' Return the complete corrected source.'
     return {'model':'local-agent', 'messages':[
         {'role':'system','content':(
             'Repair the Python function. Return the complete Python source only. '
@@ -41,7 +44,7 @@ def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_ch
     rows=[];previous=None;feedback=''
     for number in range(1,attempts+1):
         if deadline-time.monotonic()<5:break
-        payload=repair_prompt(task,original,previous,feedback)
+        payload=repair_prompt(task,original,previous,feedback,targeted=feedback_mode=='cases')
         row={'attempt':number,'tokens':0,'status':'inference_error',
              'prompt_sha256':digest(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode())}
         rows.append(row);started=time.monotonic()
@@ -105,7 +108,7 @@ def assess(root,directory,budget_seconds=300,port=8081,*,attempts=2,authorized=F
         passed=sum(r['status']=='passed' for r in all_rows)
         calls=[a for r in rows for a in r['attempts']]
         report={'schema':1,'suite_sha256':suite_id(),'label':'raw-python-feedback-repair',
-                'protocol':{'cases':'raw-python-feedback-cases-v3','values':'raw-python-feedback-values-v2','plain':'raw-python-feedback-v1'}[feedback_mode],
+                'protocol':{'cases':'raw-python-feedback-cases-v4','values':'raw-python-feedback-values-v2','plain':'raw-python-feedback-v1'}[feedback_mode],
                 'feedback_mode':feedback_mode,'max_attempts':attempts,'task_ids':[r[0] for r in selected],'total':len(selected),
                 'attempted':len(rows),'first_passed':first,'passed':passed,'pass_rate':passed/len(selected),
                 'model_calls':len(calls),'tokens':sum(a['tokens'] for a in calls),
@@ -140,7 +143,7 @@ def main():
     p.add_argument('--port',type=int,default=8081);p.add_argument('--budget-min',type=float,default=5)
     p.add_argument('--attempts',type=int,choices=(1,2,3),default=2)
     p.add_argument('--tasks',nargs='+',choices=[r[0] for r in EVAL],help='Run only selected tasks')
-    p.add_argument('--feedback',choices=('cases','values','plain'),default='values',help='Values reruns failed checks to capture comparison values')
+    p.add_argument('--feedback',choices=('cases','values','plain'),default='cases',help='Cases captures failed comparisons and recent candidate calls')
     p.add_argument('--allow-execute-generated-code',action='store_true')
     a=p.parse_args()
     if not a.allow_execute_generated_code:p.error('Explicit authorization required. Generated code executes with your OS privileges.')

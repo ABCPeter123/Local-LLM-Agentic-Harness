@@ -61,6 +61,39 @@ class Tests(unittest.TestCase):
         result=diagnose(b'def f(): raise ValueError("bad")\n','assert f()==1',5,collect=True)
         self.assertEqual(result['failures'][0]['exception'],'ValueError')
 
+    def test_and_reports_failing_operand_and_short_circuits(self):
+        candidate=b'def label(x): return str(x)\ndef crash(): raise RuntimeError()\n'
+        checks='assert label(-1)=="-1" and label(1)=="1.00" and crash()'
+        result=diagnose(candidate,checks,5,collect=True)['failures'][0]
+        self.assertEqual(result['assertion'],'label(1)=="1.00"')
+        self.assertEqual(result['left'],"'1'")
+        self.assertEqual(result['right'],"'1.00'")
+
+    def test_records_call_when_expected_exception_is_missing(self):
+        candidate=b'def visit(graph): return list(graph)\n'
+        checks='try:\n    visit({"x":["x"]})\nexcept ValueError:\n    pass\nelse:\n    raise AssertionError("expected ValueError")'
+        failure=diagnose(candidate,checks,5,collect=True)['failures'][0]
+        self.assertEqual(failure['exception'],'AssertionError')
+        self.assertIn('visit(',failure['last_call']['expression'])
+        self.assertEqual(failure['last_call']['returned'],"['x']")
+
+    def test_records_assigned_candidate_call_for_comparison(self):
+        candidate=b'def f(x): return x[::-1]\n'
+        checks='actual=f([1,2,3])\nassert actual==[1,2,3]'
+        failure=diagnose(candidate,checks,5,collect=True)['failures'][0]
+        self.assertEqual(failure['last_call']['expression'],'f([1,2,3])')
+        self.assertEqual(failure['last_call']['returned'],'[3, 2, 1]')
+
+    def test_large_feedback_keeps_valid_json(self):
+        detail={'failures':[{'assertion':'x'*300,'left':'a'*400,'right':'b'*400,
+                             'context':{'x':'z'*400},'last_call':{'expression':'f(x)','returned':'y'*400}}]*4}
+        with patch('diagnostic_feedback.diagnose',return_value=detail):
+            text=feedback_for(b'pass','',{'status':'failed'},collect=True)
+        self.assertLessEqual(len(text),1400)
+        decoded=json.loads(text.removeprefix('Diagnostic rerun: '))
+        self.assertTrue(decoded['failures'])
+        self.assertIn('last_call',decoded['failures'][0])
+
     def test_fallback_and_no_extra_pass(self):
         original={'status':'failed','diagnostic':'original failure'}
         with patch('diagnostic_feedback.diagnose',return_value={'exception':'ValueError','message':'bad'}):

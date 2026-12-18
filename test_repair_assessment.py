@@ -42,6 +42,15 @@ class Tests(unittest.TestCase):
         self.assertIn('invalid syntax',str(api.payloads[1]))
         self.assertEqual(rows[1]['tokens'],15)
 
+    def test_cases_retry_guidance_does_not_change_first_prompt(self):
+        first=repair_prompt('task','def f(): return 1')
+        legacy=repair_prompt('task','def f(): return 1',targeted=False)
+        self.assertEqual(first,legacy)
+        retry=repair_prompt('task','def f(): return 1','def f(): return 1','bad')
+        old_retry=repair_prompt('task','def f(): return 1','def f(): return 1','bad',targeted=False)
+        self.assertIn('change the algorithm',retry['messages'][1]['content'])
+        self.assertNotIn('change the algorithm',old_retry['messages'][1]['content'])
+
     def test_timeout_stops_and_no_budget_no_call(self):
         api=API([TimeoutError('timeout')])
         rows=solve(api,'task','def f(): pass','assert False',time.monotonic()+30,3)

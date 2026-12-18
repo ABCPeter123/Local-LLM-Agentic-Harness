@@ -643,3 +643,29 @@ python inspect_repair.py "$report" --tasks rounding topology matrix_product --di
 ```
 
 Validation covers multiple failures, bounded collection, exceptions and saved-report inspection in the available Linux environment. Live 4B accuracy with the new feedback remains unmeasured.
+
+## V10.10: targeted retry evidence
+
+The inspected Windows responses showed three repeated errors. The rounding
+candidate lost fixed decimal formatting and precision. The topology candidate
+accepted a cycle without raising. The matrix candidate paired rows from both
+matrices. These examples explain the failures in that run.
+
+The cases diagnostic now identifies the failing operand in an AND assertion
+and records recent direct candidate calls and their return values. This also
+helps when a test expected an exception. Bounded feedback keeps complete JSON
+when possible. Retry prompts in the assessment, filewise and patch-first routes
+include guidance selected from the verifier evidence. The first attempt and
+authoritative checks remain unchanged.
+
+To test only the three unresolved cases after pulling
+
+```powershell
+git pull --ff-only
+python repair_assessment.py --tasks rounding topology matrix_product --budget-min 2 --attempts 2 --allow-execute-generated-code
+```
+
+The diagnostic pass executes generated code again with the operator's OS
+privileges. The prior cases have already received feedback. Use fresh tasks to
+measure generalization. This update changes prompts and diagnostics and leaves
+model weights unchanged. Live Windows model accuracy remains unmeasured.

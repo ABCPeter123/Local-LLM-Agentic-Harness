@@ -80,8 +80,37 @@ def describe(source,exc):
 
 class Collect(Instrument):
     """Record failed assertions while preserving their original evaluation order."""
+    def __init__(self,source,candidate_names=()):
+        super().__init__(source)
+        self.candidate_names=set(candidate_names)
+
+    def tracked(self,value):
+        # Only wrap direct calls to candidate functions in statement position.
+        if not (isinstance(value,ast.Call) and isinstance(value.func,ast.Name)
+                and value.func.id in self.candidate_names):return value
+        expression=ast.get_source_segment(self.source,value) or value.func.id
+        thunk=ast.Lambda(args=ast.arguments(posonlyargs=[],args=[],kwonlyargs=[],
+            kw_defaults=[],defaults=[]),body=value)
+        return ast.copy_location(ast.Call(func=ast.Name(id='__localai_track__',ctx=ast.Load()),
+            args=[thunk,ast.Constant(expression),ast.Constant(value.lineno)],keywords=[]),value)
+
+    def visit_Assign(self,node):
+        node.value=self.tracked(node.value)
+        return node
+
+    def visit_Expr(self,node):
+        node.value=self.tracked(node.value)
+        return node
+
     def visit_Assert(self,node):
-        test=node.test
+        def observe(test):
+            # An AND must stop at its first false operand, just like the original.
+            if isinstance(test,ast.BoolOp) and isinstance(test.op,ast.And):
+                return ast.copy_location(ast.BoolOp(op=ast.And(),values=[observe(v) for v in test.values]),test)
+            return self.observe_leaf(test,node)
+        return ast.copy_location(ast.Expr(value=observe(node.test)),node)
+
+    def observe_leaf(self,test,node):
         names=sorted({n.id for part in (test,node.msg) if part is not None
                       for n in ast.walk(part) if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Load)})
         expression=ast.get_source_segment(self.source,test) or 'assertion'
@@ -98,29 +127,44 @@ class Collect(Instrument):
             args.append(ast.Lambda(args=ast.arguments(posonlyargs=[],args=[],kwonlyargs=[],
                 kw_defaults=[],defaults=[]),body=node.msg))
         call=ast.Call(func=ast.Name(id=helper,ctx=ast.Load()),args=args,keywords=[])
-        return ast.copy_location(ast.Expr(value=call),node)
+        return ast.copy_location(call,test)
 
 
 def collect_failures(source,namespace):
-    failures=[]
+    failures=[];last_call={}
+    candidate_names={name for name,value in namespace.items() if callable(value) and not name.startswith('_')}
+    def track(thunk,expression,line):
+        last_call.clear()
+        value=thunk()
+        last_call.update(expression=expression[:300],returned=display(value),line=line)
+        return value
+    def recent_call(line):
+        return dict(last_call) if last_call and 0<=line-last_call['line']<=6 else None
     def record(line,expression,local,names,message,**values):
         if len(failures)>=4:return
         row={'line':line,'assertion':expression[:300],**values}
         context={name:display(local[name]) for name in names if name in local and
                  type(local[name]) in (str,int,float,bool,list,tuple,dict,set,type(None))}
         if context:row['context']=context
+        call=recent_call(line)
+        if call:row['last_call']=call
         if message is not None:
             try:row['message']=display(message())
             except Exception:row['message']='<unavailable>'
         failures.append(row)
     def observe_compare(left,right,op,expression,line,local,names,message=None):
-        if not OPS[op](left,right):
+        ok=bool(OPS[op](left,right))
+        if not ok:
             record(line,expression,local,names,message,left=display(left),right=display(right))
+        return ok
     def observe_truth(value,expression,line,local,names,message=None):
-        if not value:record(line,expression,local,names,message,actual=display(value))
+        ok=bool(value)
+        if not ok:record(line,expression,local,names,message,actual=display(value))
+        return ok
     namespace['__localai_observe_compare__']=observe_compare
     namespace['__localai_observe_truth__']=observe_truth
-    tree=ast.fix_missing_locations(Collect(source).visit(ast.parse(source)))
+    namespace['__localai_track__']=track
+    tree=ast.fix_missing_locations(Collect(source,candidate_names).visit(ast.parse(source)))
     # Top-level statements share their namespace. A failed setup may cause
     # subsequent errors, so retain only the first exception and stop.
     for statement in tree.body:
@@ -128,7 +172,11 @@ def collect_failures(source,namespace):
             unit=ast.fix_missing_locations(ast.Module(body=[statement],type_ignores=[]))
             exec(compile(unit,'checks.py','exec'),namespace)
         except Exception as exc:
-            if len(failures)<4:failures.append(describe(source,exc))
+            if len(failures)<4:
+                detail=describe(source,exc)
+                call=recent_call(detail.get('line',-100))
+                if call:detail['last_call']=call
+                failures.append(detail)
             break
         if len(failures)>=4:break
     return {'failures':failures} if failures else {'message':'Instrumented checks completed without failure'}

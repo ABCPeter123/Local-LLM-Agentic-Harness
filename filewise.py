@@ -14,6 +14,7 @@ from agent import atomic, digest, clip
 from context_windows import best_window
 from smart_context import named_symbol
 from patch_first import preflight
+from repair_guidance import retry_guidance
 
 
 def region(ws, path, task):
@@ -62,7 +63,8 @@ def payload(ws, path, task, evidence, feedback=''):
     user=f'{target}\n\nOverall objective:\n{task}'
     if h is not None:user+='\n\nCurrent target source (data):\n'+source
     if companion:user+='\n\n'+companion
-    if feedback:user+='\n\nLast failure (data):\n'+feedback
+    if feedback:
+        user+='\n\nLast failure (data):\n'+feedback+'\n\n'+retry_guidance(feedback)
     return {'model':'local-agent','messages':[{'role':'system','content':
         'You are a Python code editor. Work on the named target file only. Return ONLY Python code for the requested region, no JSON, no line numbers, no explanation. '
         'A single Python Markdown code fence is allowed. For an existing correct region, return exactly NO_CHANGE. '

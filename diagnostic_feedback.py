@@ -41,4 +41,19 @@ def feedback_for(candidate,checks,result,timeout=5,collect=False):
     if result.get('status')!='failed':return clip(fallback,1400)
     detail=diagnose(candidate,checks,timeout,collect)
     if not detail or not ('exception' in detail or detail.get('failures')):return clip(fallback,1400)
+    if collect:
+        # Keep the counterexample valid JSON when the full collection is large.
+        def encode(value):return json.dumps(value,ensure_ascii=False,separators=(',',':'))
+        if len(encode(detail))>1378 and detail.get('failures'):
+            kept=[]
+            for failure in detail['failures']:
+                row={k:v for k,v in failure.items() if k!='context'}
+                row={k:(v[:180] if isinstance(v,str) else v) for k,v in row.items()}
+                if isinstance(row.get('last_call'),dict):
+                    row['last_call']={k:(v[:180] if isinstance(v,str) else v) for k,v in row['last_call'].items()}
+                if len(encode({'failures':kept+[row]}))>1378:break
+                kept.append(row)
+            if kept:detail={'failures':kept}
+        payload=encode(detail)
+        if len(payload)<=1378:return 'Diagnostic rerun: '+payload
     return clip('Diagnostic rerun: '+json.dumps(detail,ensure_ascii=False),1400)
