@@ -342,7 +342,7 @@ Use the measured results to select a profile. SSD prompt caching requires
 runtime support. Repository caching and optional model staging still work
 when disk prompt caching is unavailable.
 
-## Voice, live workspace and connections
+## V16 voice, live workspace and connections
 
 The enhanced voice path keeps the microphone open through the wake phrase and
 command. It displays provisional text while you speak, then checks the final

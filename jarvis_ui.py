@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, unquote, quote
 from agent import SKIP, SECRET, reserved_path
+from jarvis_version import VERSION
 
 from jarvis_voice import VoiceError, WindowsVoice
 from jarvis_neural_voice import make_voice,NeuralSpeaker
@@ -64,7 +65,7 @@ class Hub:
             self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
     def snapshot(self,after):
         with self.lock:
-            return {'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
+            return {'version':VERSION,'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
                     'workspace':str(self.workspace or ''),'native_audio':bool(self.speech),
                     'recovery':self.recovery,
                     'ack_enabled':self.ack_enabled,'voice_style':self.speech.voice if self.speech else DEFAULT_VOICE,
@@ -643,6 +644,7 @@ def serve(args,prepare,execute,server_factory,spoken):
     http=LocalServer(('127.0.0.1',args.ui_port),handler_for(hub,voice,speaker))
     thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
     url='http://127.0.0.1:'+str(http.server_address[1])+'/'
+    print('JARVIS V'+VERSION, 'from', ASSETS, flush=True)
     print('Jarvis browser UI:',url,flush=True)
     print('Workspace:',prepared[0],flush=True)
     print('Press Ctrl+C to stop.',flush=True)

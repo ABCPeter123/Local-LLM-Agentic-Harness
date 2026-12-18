@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from functools import partial
 
+from jarvis_version import VERSION
 from agent import Agent, digest
 from engine import ROOT, server
 from jarvis_acceleration import MODES
@@ -235,6 +236,7 @@ def prepare_workspace(a):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--version',action='version',version='JARVIS V'+VERSION)
     p.add_argument('--workspace',type=Path,default=Path.cwd(),help='Project directory, defaults to current directory')
     p.add_argument('--root',type=Path,default=ROOT,help='LocalAI runtime and model root')
     p.add_argument('--state',type=Path,help='State directory outside the workspace')
