@@ -4,12 +4,15 @@ import base64
 import io
 import json
 import os
+import queue
+import threading
+from contextlib import nullcontext
 from pathlib import Path
 import sys
 import time
 import wave
 
-from jarvis_audio_core import Segmenter,split_wake,usable_segments
+from jarvis_audio_core import Segmenter,split_wake,usable_segments,unfinished_command
 from jarvis_voice_assets import voice_path
 
 
@@ -17,33 +20,83 @@ def emit(event,**data):
     print(json.dumps({'event':event,**data},ensure_ascii=True),flush=True)
 
 
-def capture(device=None,wait=15,on_level=lambda level:None):
+class Microphone:
+    """Keep capturing while recognition runs so the start of a command is retained."""
+    def __init__(self,device=None):
+        self.device=device;self.frames=queue.Queue(maxsize=500);self.stream=None
+    def __enter__(self):
+        import sounddevice as sd
+        def callback(indata,frames,when,status):
+            item=(indata[:,0].copy(),time.monotonic())
+            try:self.frames.put_nowait(item)
+            except queue.Full:
+                try:self.frames.get_nowait()
+                except queue.Empty:pass
+                try:self.frames.put_nowait(item)
+                except queue.Full:pass
+        self.stream=sd.InputStream(samplerate=16000,channels=1,dtype='float32',
+                                   blocksize=480,device=self.device,callback=callback)
+        self.stream.start();return self
+    def __exit__(self,*exc):
+        if self.stream:self.stream.stop();self.stream.close()
+    def read(self):
+        try:return self.frames.get(timeout=.25)[0]
+        except queue.Empty:return None
+    def pending_speech(self):
+        import numpy as np
+        with self.frames.mutex:
+            return any(float(np.sqrt(np.mean(frame*frame)))>.006 for frame,_ in self.frames.queue)
+    def discard_before(self,when):
+        with self.frames.mutex:
+            while self.frames.queue and self.frames.queue[0][1]<=when:self.frames.queue.popleft()
+
+
+def capture(device=None,wait=15,on_level=lambda level:None,*,mic=None,on_partial=None,cancel=None,silence=.36):
     import numpy as np
-    import sounddevice as sd
-    rate=16000;block=480;segment=Segmenter()
-    start=time.monotonic();last=0
-    with sd.InputStream(samplerate=rate,channels=1,dtype='float32',blocksize=block,device=device) as stream:
+    segment=Segmenter(silence=silence,maximum=15,minimum=.12)
+    start=time.monotonic();last=0;partial_sent=False
+    with (nullcontext(mic) if mic is not None else Microphone(device)) as source:
         while True:
-            frame,overflow=stream.read(block)
-            if overflow:continue
-            frame=frame[:,0].copy()
+            if cancel and cancel.is_set():on_level(0);return None
+            frame=source.read();now=time.monotonic()
+            if frame is None:
+                if now-start>=wait and not segment.frames:on_level(0);return None
+                continue
             level=float(np.sqrt(np.mean(frame*frame)))
-            now=time.monotonic()
-            if now-last>.2:
-                on_level(min(1.0,level/.06));last=now
+            if now-last>.15:on_level(min(1.0,level/.06));last=now
             result=segment.push(frame,level)
             if result:
-                on_level(0)
-                return np.concatenate(result)
+                on_level(0);return np.concatenate(result)
+            if (on_partial and not partial_sent and segment.frames and
+                    len(segment.frames)*segment.dt>=1.25 and segment.quiet<.12):
+                partial_sent=True
+                on_partial(np.concatenate(segment.frames))
             if now-start>=wait and not segment.frames:
                 on_level(0);return None
 
 
 def transcribe(model,audio,wake=False):
     if audio is None:return ''
-    segments,_=model.transcribe(audio,language='en',beam_size=3,condition_on_previous_text=False,
-                                vad_filter=False)
+    options={'language':'en','beam_size':1 if wake else 3,
+             'condition_on_previous_text':False,'vad_filter':False,'without_timestamps':True}
+    if wake:options['temperature']=0.0
+    segments,_=model.transcribe(audio,**options)
     return usable_segments(segments)
+
+
+def wake_chime():
+    """Play a short cached tone without waiting for speech synthesis."""
+    if os.name!='nt':return
+    try:
+        import math,struct,winsound
+        rate=22050;n=int(rate*.075)
+        samples=b''.join(struct.pack('<h',int(4500*math.sin(2*math.pi*880*i/rate)*
+                         min(1,i/100,(n-i)/100))) for i in range(n))
+        buf=io.BytesIO()
+        with wave.open(buf,'wb') as wav:
+            wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(rate);wav.writeframes(samples)
+        winsound.PlaySound(buf.getvalue(),winsound.SND_MEMORY)
+    except (OSError,RuntimeError):pass
 
 
 def render_wave(voice,text):
@@ -74,25 +127,73 @@ def tts_loop(assets):
         except Exception as exc:emit('error',message=str(exc))
 
 
-def listen(model,voice,wake,device):
-    while True:
-        audio=capture(device,on_level=lambda level:emit('level',level=level))
-        text=transcribe(model,audio,True)
-        matched,command=split_wake(text,wake)
-        if not matched:continue
-        emit('wake',text=wake)
-        if command:
-            emit('utterance',text=command);return
-        speak(voice,'Yes?')
-        for attempt in range(2):
-            emit('command_listening',attempt=attempt+1)
-            command=transcribe(model,capture(device,wait=12,on_level=lambda level:emit('level',level=level)),False)
+def complete_command(model,command,device,mic,cancel,level):
+    if not unfinished_command(command):return command
+    emit('command_listening',attempt=1)
+    extra=transcribe(model,capture(device,wait=2.5,on_level=level,mic=mic,
+                                   cancel=cancel,silence=.6))
+    if cancel and cancel.is_set():return ''
+    return (command+' '+extra).strip() if extra and not unfinished_command(extra) else ''
+
+
+def listen(model,voice,wake,device,cancel=None):
+    level=lambda value:emit('level',level=value)
+    with Microphone(device) as mic:
+        while not (cancel and cancel.is_set()):
+            heard=False;checked=False
+            def partial(audio):
+                nonlocal heard,checked
+                checked=True
+                matched,_=split_wake(transcribe(model,audio,True),wake)
+                if matched:
+                    heard=True;emit('wake',text=wake)
+            audio=capture(device,on_level=level,mic=mic,on_partial=partial,cancel=cancel)
+            if cancel and cancel.is_set():emit('cancelled');return
+            # Long ordinary speech needs only the initial wake check.
+            if checked and not heard and audio is not None and len(audio)>48000:continue
+            text=transcribe(model,audio,True)
+            matched,command=split_wake(text,wake)
+            if not matched:
+                # A partial match alone cannot authorize a command.
+                if heard:emit('wake_rejected',message='Wake phrase was not confirmed.')
+                continue
+            if not heard:emit('wake',text=wake)
             if command:
-                matched,remainder=split_wake(command,wake)
-                if matched:command=remainder
+                command=complete_command(model,command,device,mic,cancel,level)
                 if command:emit('utterance',text=command);return
-            if attempt==0:emit('retry',message='No command detected. Listening again.')
-        emit('timeout');return
+            if not mic.pending_speech():
+                wake_chime();mic.discard_before(time.monotonic())
+            for attempt in range(2):
+                emit('command_listening',attempt=attempt+1)
+                command=transcribe(model,capture(device,wait=8,on_level=level,mic=mic,
+                                                  cancel=cancel,silence=.6),False)
+                if cancel and cancel.is_set():emit('cancelled');return
+                if command:
+                    matched,remainder=split_wake(command,wake)
+                    if matched:command=remainder
+                    if command:command=complete_command(model,command,device,mic,cancel,level)
+                    if command:emit('utterance',text=command);return
+                if attempt==0:emit('retry',message='No command detected. Listening again.')
+            emit('timeout');return
+        emit('cancelled')
+
+
+def read_requests(requests):
+    """Read cancellation while the audio thread is capturing or transcribing."""
+    current=None
+    for line in sys.stdin:
+        try:
+            request=json.loads(line);op=request.get('op')
+            if op=='cancel':
+                if current:current.set()
+                continue
+            event=threading.Event() if op in ('listen','listen_once') else None
+            if event:current=event
+            requests.put((request,event))
+            if op=='close':return
+        except (ValueError,AttributeError):requests.put(({},None))
+    if current:current.set()
+    requests.put(({'op':'close'},None))
 
 
 def main():
@@ -107,24 +208,34 @@ def main():
         if a.list_devices:
             print(sd.query_devices());return 0
         from faster_whisper import WhisperModel
-        from piper_tts import PiperVoice
         device=os.environ.get('JARVIS_MIC_DEVICE')
         if device and device.isdigit():device=int(device)
         model=WhisperModel(str(a.assets/'whisper'),device='cpu',compute_type='int8',
                            cpu_threads=min(4,os.cpu_count() or 2),local_files_only=True)
-        voice=PiperVoice.load(str(voice_path(a.assets)))
+        voice=None
         # Verify that the selected input device can actually open.
         sd.check_input_settings(device=device,samplerate=16000,channels=1,dtype='float32')
         emit('ready',culture='en-GB',voice='Piper Cori',backend='neural')
-        for line in sys.stdin:
+        requests=queue.Queue()
+        threading.Thread(target=read_requests,args=(requests,),daemon=True).start()
+        while True:
+            request,cancel=requests.get()
             try:
-                request=json.loads(line);op=request.get('op')
-                if op=='listen':listen(model,voice,a.wake,device)
+                op=request.get('op')
+                if op=='listen':listen(model,voice,a.wake,device,cancel)
                 elif op=='listen_once':
-                    command=transcribe(model,capture(device,wait=12,on_level=lambda level:emit('level',level=level)))
-                    if command:emit('utterance',text=command)
+                    level=lambda value:emit('level',level=value)
+                    with Microphone(device) as mic:
+                        command=transcribe(model,capture(device,wait=8,mic=mic,cancel=cancel,
+                                                         on_level=level))
+                        if command:command=complete_command(model,command,device,mic,cancel,level)
+                    if cancel and cancel.is_set():emit('cancelled')
+                    elif command:emit('utterance',text=command)
                     else:emit('timeout')
                 elif op=='say':
+                    if voice is None:
+                        from piper_tts import PiperVoice
+                        voice=PiperVoice.load(str(voice_path(a.assets)))
                     speak(voice,str(request.get('text','')));emit('spoken')
                 elif op=='close':break
                 else:emit('error',message='Unknown voice operation')

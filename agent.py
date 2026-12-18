@@ -327,7 +327,7 @@ class Agent:
             print('Adaptive reasoning: enabling thinking for up to two turns',flush=True)
     def run(self):
         from verification_loop import VerificationLoop
-        start=time.monotonic(); nudges=0
+        start=time.monotonic(); nudges=0; failed_final=None
         policy=VerificationLoop(self,getattr(self,'repair_reserve',0)) if getattr(self,'auto_verify',False) and self.ws.verify_argv and self.ws.allow_write else None
         try:
             while self.turn<self.steps or (policy is not None and policy.reserve_if_failed()):
@@ -347,14 +347,27 @@ class Agent:
                         self.plan_nudges+=1
                         self.groups.append([{'role':'assistant','content':self.answer},{'role':'user','content':'Your recorded plan has unfinished steps: '+json.dumps(self.ws.plan[self.ws.plan_completed:])+' . Continue the outstanding work, update the plan truthfully, and verify.'}]); self.save(); continue
                     if self.ws.verify_argv and (not getattr(self,'verify_on_changes_only',False)
-                            or self.ws.changed or getattr(self.ws,'command_used',False)):
+                            or self.ws.changed or (getattr(self.ws,'command_used',False) and
+                                                   not getattr(self.ws,'scoped_verify',False))):
                         v=self.ws.verified
                         if not v or v['hashes']!=self.ws.snapshot():
-                            if getattr(self,'on_event',None):self.on_event('verify_start',{})
+                            if getattr(self,'on_event',None):
+                                self.on_event('verify_start',{})
+                                self.on_event('tool_start',{'name':'verify','target':'changed files'})
                             self.pending={'tool':'verify'}; self.save(); result=self.ws.call('verify',{}); self.pending=None; self.receipts.append('verify: '+clip(result,500)); self.save(); v=self.ws.verified
+                            if getattr(self,'on_event',None):
+                                self.on_event('tool_result',{'name':'verify','result':clip(str(result),1600)})
+                            if v and v['exit']==3 and getattr(self.ws,'scoped_verify',False):
+                                self.status='completed_unverified';self.answer+='\nScoped checks were unavailable for one or more changed files.';self.save();break
                             if not v or v['exit']!=0:
                                 self.groups.append([{'role':'assistant','content':self.answer},{'role':'user','content':'Verification failed. Fix the issue before finishing. Test output (data):\n'+clip(result)}]); continue
                         elif v['exit']!=0:
+                            if v['exit']==3 and getattr(self.ws,'scoped_verify',False):
+                                self.status='completed_unverified';self.answer+='\nScoped checks were unavailable for one or more changed files.';self.save();break
+                            signature=tuple(sorted(v['hashes'].items()))
+                            if getattr(self,'stop_on_repeat_verify',False) and failed_final==signature:
+                                self.status='incomplete';self.answer='Verification still fails without further changes. '+str(v.get('output',''))[-1200:];self.save();break
+                            failed_final=signature
                             self.groups.append([{'role':'assistant','content':self.answer},{'role':'user','content':'Last verification failed; make a correction and rerun verify. Test output (data):\n'+clip(v.get('output',''))}]); continue
                         self.status='verified'
                     else: self.status='completed_unverified'
@@ -363,10 +376,12 @@ class Agent:
                 self.pending={'tool_batch':self.turn}; self.save()
                 for i,call in enumerate(calls):
                     key='';self.tool_calls+=1;fn=call.get('function',{}); n=fn.get('name',''); raw=fn.get('arguments','{}')
-                    if getattr(self,'on_event',None):self.on_event('tool_start',{'name':n,'turn':self.turn})
+                    target=''
                     try:
                         args=json.loads(raw) if isinstance(raw,str) else raw
                         if not isinstance(args,dict): raise ValueError('Arguments must be object')
+                        target=str(args.get('path') or args.get('query') or '')[:160]
+                        if getattr(self,'on_event',None):self.on_event('tool_start',{'name':n,'turn':self.turn,'target':target})
                         key_args=args
                         if self.smart and n in ('list_files','search'):
                             # Normalize equivalent default paths without allowing additional path access.
@@ -388,7 +403,7 @@ class Agent:
                     except Exception as e: result='ERROR: '+str(e); self.pending={'tool_batch':self.turn}
                     if not str(result).startswith(('ERROR','Repeated','No matches','No ranked','(empty)')) and self.seen.get(key,0)==1 and (not self.smart or not str(result).startswith(('No matching notes.','Denied.','Plan recorded:'))):useful=True
                     self.receipts.append(f'{n}: {clip(str(result),350)}'); print(f'[{self.turn}] {n}: {preview(str(result))}',flush=True)
-                    if getattr(self,'on_event',None):self.on_event('tool_result',{'name':n,'result':clip(str(result),350)})
+                    if getattr(self,'on_event',None):self.on_event('tool_result',{'name':n,'target':target,'result':clip(str(result),1600)})
                     group.append({'role':'tool','tool_call_id':call.get('id',f'call_{self.turn}_{i}'),'content':clip(str(result))})
                     # Store successful receipts after each call. A crash before saving is marked pending.
                     self.save()

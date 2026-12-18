@@ -36,7 +36,7 @@ def split_wake(text,wake='Jarvis'):
     """Return whether the wake word was heard and any command in the same utterance."""
     words=wake.strip().split()
     if not words:return False,''
-    pattern=r'^\s*'+r'\s+'.join(re.escape(w) for w in words)+r'\b'
+    pattern=r'^\s*'+r'[\s,]+'.join(re.escape(w) for w in words)+r'\b'
     match=re.search(pattern,text,re.I)
     if not match:return False,''
     return True,text[match.end():].lstrip(' ,.!?:;-').strip()
@@ -45,3 +45,9 @@ def split_wake(text,wake='Jarvis'):
 def usable_segments(segments):
     return ' '.join(s.text.strip() for s in segments
         if s.text.strip() and not (s.no_speech_prob>.7 and s.avg_logprob<-1.2)).strip()
+
+
+def unfinished_command(text):
+    """Wait briefly when speech ends on an unfinished phrase."""
+    return bool(re.search(r'\b(?:and|or|with|the|a|an|to|for|because|then|into|about|of)$',
+                          text.strip().rstrip(' ,.!?;:'),re.I))

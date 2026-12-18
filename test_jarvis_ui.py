@@ -63,7 +63,7 @@ class Tests(unittest.TestCase):
         hub.finish(job,{'status':'verified','answer':'Done'})
         self.assertTrue(job.done.is_set());self.assertFalse(hub.busy)
 
-    def test_native_acknowledges_before_answer(self):
+    def test_native_submits_without_delayed_speech(self):
         hub=Hub();spoken=[];stop=threading.Event()
         class Voice:
             def __init__(self,*args):self.count=0
@@ -80,14 +80,15 @@ class Tests(unittest.TestCase):
         args=SimpleNamespace(wake_word='Jarvis',culture='',voice_name='',confidence=.55,voice_required=False)
         voice=NativeVoice(hub,args,Voice);voice.mode(True)
         self.addCleanup(voice.mode,False)
-        wait_for(lambda:bool(spoken))
-        self.assertIn('I heard you',spoken[0])
+        wait_for(lambda:hub.busy)
+        self.assertEqual(spoken,[])
         job=hub.jobs.get_nowait()
         self.assertEqual(job.text,'hello')
         self.assertTrue(any(e['kind']=='wake' for e in hub.snapshot(0)['events']))
         hub.finish(job,{'status':'verified','answer':'Done'})
-        wait_for(lambda:len(spoken)==2)
-        self.assertEqual(spoken[1],'Done')
+        wait_for(lambda:hub.voice=='listening')
+        self.assertEqual(spoken,[])
+        self.assertFalse(hub.speak_replies)
 
     def test_engine_runs_queued_task_and_publishes_tools(self):
         hub=Hub()
@@ -108,7 +109,7 @@ class Tests(unittest.TestCase):
     def test_progress_and_audio_meter(self):
         hub=Hub();job=hub.submit('work')
         hub.progress('model_start',{'turn':1})
-        self.assertEqual(hub.snapshot(0)['stage'],'Model reasoning')
+        self.assertEqual(hub.snapshot(0)['stage'],'Generating response')
         hub.progress('tool_start',{'name':'read_file'})
         self.assertEqual(hub.snapshot(0)['stage'],'Running read_file')
         hub.audio_level(.4);self.assertEqual(hub.snapshot(0)['level'],.4)

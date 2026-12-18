@@ -4,6 +4,7 @@ import json
 import sys
 import time
 import uuid
+import urllib.error
 from pathlib import Path
 from agent import Agent, Workspace, atomic, digest
 from engine import ROOT, ThermalStop, server, validate_model, check_guard
@@ -34,7 +35,26 @@ class CoolingAPI:
             if left <= 0:
                 raise TimeoutError('Task wall-time budget reached during cooling')
             timeout = min(timeout, max(1, left))
-        return self.api.request(path, data, timeout=timeout)
+        callback=getattr(self,'on_delta',None)
+        if path == '/v1/chat/completions' and callback and hasattr(self.api,'stream_chat'):
+            # A server without streaming support can still complete the request.
+            # Never retry after receiving any generated output.
+            received=False
+            def delta(count,elapsed,text):
+                nonlocal received
+                received=received or count>0
+                callback(count,elapsed,text)
+            try:
+                return self.api.stream_chat(path,data,timeout=timeout,on_delta=delta)
+            except urllib.error.HTTPError as exc:
+                if received or exc.code not in (400,404,501):raise
+        started=time.monotonic()
+        result=self.api.request(path, data, timeout=timeout)
+        if path=='/v1/chat/completions' and callback:
+            callback(int(result.get('usage',{}).get('completion_tokens',0)),
+                     max(.001,time.monotonic()-started),
+                     result.get('choices',[{}])[0].get('message',{}).get('content') or '')
+        return result
 
 
 def verify_boundary(agent, result=None, *, force=False):

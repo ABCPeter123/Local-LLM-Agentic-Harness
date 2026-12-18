@@ -65,9 +65,9 @@ class Tests(unittest.TestCase):
         self.assertTrue((self.state/'task.json').exists())
 
     def test_detection_and_read_only(self):
-        self.assertIsNone(detect_verifier(self.root))
+        self.assertIn('jarvis_verify.py',detect_verifier(self.root)[1])
         (self.root/'test_example.py').write_text('import unittest\n')
-        self.assertIn('unittest',detect_verifier(self.root))
+        self.assertNotIn('discover',detect_verifier(self.root))
         ws=JarvisWorkspace(self.root,self.state,False)
         self.addCleanup(ws.db.close)
         self.assertTrue(ws.call('write_file',{'path':'x.py','content':'x=1'}).startswith('ERROR'))

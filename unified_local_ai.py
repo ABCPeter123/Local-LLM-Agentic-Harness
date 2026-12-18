@@ -80,6 +80,9 @@ class API:
     def request(self,path,data=None,timeout=300):
         req=urllib.request.Request(f'http://127.0.0.1:{self.port}{path}',data=None if data is None else json.dumps(data).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+self.key})
         with urllib.request.urlopen(req,timeout=timeout) as r: return json.load(r)
+    def stream_chat(self,path,data,timeout=300,on_delta=None):
+        from jarvis_stream import stream_chat
+        return stream_chat(self.port,self.key,path,data,timeout,on_delta)
     def ready(self,proc):
         deadline=time.monotonic()+120
         while time.monotonic()<deadline:
@@ -558,3 +561,4 @@ def self_test():
     return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
 
 if __name__=='__main__': sys.exit(main() or 0)
+

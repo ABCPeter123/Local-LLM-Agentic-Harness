@@ -27,7 +27,7 @@ try {
     $recognizer = [System.Speech.Recognition.SpeechRecognitionEngine]::new($selected)
     $recognizer.SetInputToDefaultAudioDevice()
     $recognizer.InitialSilenceTimeout = [TimeSpan]::FromSeconds(8)
-    $recognizer.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(900)
+    $recognizer.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(400)
     $wakeGrammars = @()
     $phrases = @($WakeWord)
     if ($WakeWord -notmatch '^hey\s') { $phrases += "hey $WakeWord" }
@@ -63,7 +63,6 @@ try {
                     }
                     Send-Event @{ event = "wake"; text = $heard.Text; confidence = $heard.Confidence }
                     foreach ($g in $wakeGrammars) { $g.Enabled = $false }
-                    $synth.Speak("Yes?")
                     $dictation.Enabled = $true
                     $command = $recognizer.Recognize([TimeSpan]::FromSeconds(15))
                     $dictation.Enabled = $false

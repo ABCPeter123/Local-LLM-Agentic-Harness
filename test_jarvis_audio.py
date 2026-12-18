@@ -1,11 +1,12 @@
 import json
+from contextlib import nullcontext
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from jarvis_audio_core import Segmenter,split_wake,usable_segments
+from jarvis_audio_core import Segmenter,split_wake,usable_segments,unfinished_command
 from jarvis_audio_host import listen,transcribe
 from jarvis_neural_voice import make_voice,NeuralSpeaker
 from jarvis_voice import WindowsVoice,VoiceError
@@ -17,11 +18,17 @@ class AudioTests(unittest.TestCase):
     def test_wake_requires_phrase_at_start(self):
         self.assertEqual(split_wake('Hey Jarvis, open the project','Hey Jarvis'),(True,'open the project'))
         self.assertEqual(split_wake('hey jarvis.','Hey Jarvis'),(True,''))
+        self.assertEqual(split_wake('Hey, Jarvis, build a site.','Hey Jarvis'),(True,'build a site.'))
         self.assertEqual(split_wake('I told Jarvis about it','Hey Jarvis'),(False,''))
         self.assertEqual(split_wake('We were talking about Hey Jarvis','Hey Jarvis'),(False,''))
         self.assertEqual(split_wake('Jarvis is a name','Hey Jarvis'),(False,''))
         self.assertEqual(split_wake('Hey Jarvison','Hey Jarvis'),(False,''))
         self.assertEqual(split_wake('Okay computer, run','Okay computer'),(True,'run'))
+
+    def test_unfinished_commands_wait_for_continuation(self):
+        self.assertTrue(unfinished_command('Make a website and...'))
+        self.assertTrue(unfinished_command('Build a'))
+        self.assertFalse(unfinished_command('Build a website.'))
 
     def test_segmenter_preroll_and_silence(self):
         segment=Segmenter()
@@ -60,7 +67,8 @@ class AudioTests(unittest.TestCase):
 
     def test_wake_and_command_same_utterance(self):
         events=[]
-        with patch('jarvis_audio_host.capture',return_value=b'audio'), \
+        with patch('jarvis_audio_host.Microphone',return_value=nullcontext(SimpleNamespace())), \
+             patch('jarvis_audio_host.capture',return_value=b'audio'), \
              patch('jarvis_audio_host.transcribe',return_value='Hey Jarvis, check tests'), \
              patch('jarvis_audio_host.speak') as speak, \
              patch('jarvis_audio_host.emit',side_effect=lambda e,**d:events.append((e,d))):
@@ -71,14 +79,18 @@ class AudioTests(unittest.TestCase):
 
     def test_wake_retries_missing_command(self):
         events=[]
-        with patch('jarvis_audio_host.capture',return_value=b'audio'), \
+        with patch('jarvis_audio_host.Microphone',return_value=nullcontext(SimpleNamespace(
+             pending_speech=lambda:False,discard_before=lambda t:None))), \
+             patch('jarvis_audio_host.wake_chime') as chime, \
+             patch('jarvis_audio_host.capture',return_value=b'audio'), \
              patch('jarvis_audio_host.transcribe',side_effect=['Hey Jarvis','','open the file']), \
              patch('jarvis_audio_host.speak') as speak, \
              patch('jarvis_audio_host.emit',side_effect=lambda e,**d:events.append((e,d))):
             listen(None,None,'Hey Jarvis',None)
         self.assertEqual([e for e,_ in events],['wake','command_listening','retry','command_listening','utterance'])
         self.assertEqual(events[-1][1]['text'],'open the file')
-        speak.assert_called_once_with(None,'Yes?')
+        chime.assert_called_once()
+        speak.assert_not_called()
 
     def test_install_marker_requires_real_files(self):
         with tempfile.TemporaryDirectory() as tmp:

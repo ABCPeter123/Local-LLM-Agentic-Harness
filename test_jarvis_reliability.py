@@ -1,0 +1,151 @@
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import urllib.error
+import urllib.request
+
+from jarvis import detect_verifier
+from jarvis_site import eligible, run
+from jarvis_tools import JarvisWorkspace, broad_test_command
+from jarvis_ui import Hub, LocalServer, NativeVoice, handler_for
+from jarvis_verify import check
+from jarvis_stream import stream_chat
+
+
+class Response(io.BytesIO):
+    headers={'Content-Type':'text/event-stream'}
+
+
+def event(delta=None,finish=None,**extra):
+    return ('data: '+json.dumps({'choices':[{'index':0,'delta':delta or {},
+                                           'finish_reason':finish}],**extra})+'\n\n').encode()
+
+
+class Reliability(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        self.base=Path(tmp.name);self.root=self.base/'project';self.root.mkdir()
+        self.state=self.base/'state';self.state.mkdir()
+
+    def test_stream_assembles_tool_calls_and_never_exposes_reasoning(self):
+        data=(event({'reasoning_content':'private'})+
+              event({'tool_calls':[{'index':0,'id':'call_a','function':{'name':'read_file','arguments':'{"pa'}}]})+
+              event({'tool_calls':[{'index':0,'function':{'arguments':'th":"a.py"}'}}]})+
+              event({},'tool_calls',usage={'completion_tokens':12})+b'data: [DONE]\n')
+        metrics=[]
+        with patch('jarvis_stream.urllib.request.urlopen',return_value=Response(data)):
+            result=stream_chat(1,'key','/v1/chat/completions',{},on_delta=lambda *a:metrics.append(a))
+        msg=result['choices'][0]['message']
+        self.assertEqual(msg['content'],'')
+        self.assertEqual(msg['tool_calls'][0]['function'],{'name':'read_file','arguments':'{"path":"a.py"}'})
+        self.assertEqual(metrics[-1][0],12);self.assertNotIn('private',str(metrics))
+
+    def test_incomplete_stream_is_not_success(self):
+        with patch('jarvis_stream.urllib.request.urlopen',return_value=Response(event({'content':'partial'}))):
+            with self.assertRaisesRegex(RuntimeError,'finish reason'):
+                stream_chat(1,'key','/v1/chat/completions',{})
+
+    def test_scoped_checks_do_not_discover_unrelated_tests(self):
+        (self.root/'a.py').write_text('value=1\n')
+        (self.root/'test_a.py').write_text('import a\n')
+        (self.root/'test_unrelated.py').write_text('raise Exception("never run")\n')
+        with patch('jarvis_verify.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout='',stderr='')) as run_test:
+            errors,notes=check(self.root,['a.py'])
+        self.assertEqual(errors,[]);run_test.assert_called_once()
+        self.assertIn('test_a',run_test.call_args.args[0])
+        self.assertNotIn('discover',run_test.call_args.args[0])
+
+    def test_broad_commands_require_a_test_request(self):
+        self.assertTrue(broad_test_command([sys.executable,'-m','unittest','discover','-s','.']))
+        self.assertTrue(broad_test_command([sys.executable,'-m','pytest','-q']))
+        self.assertFalse(broad_test_command([sys.executable,'-m','unittest','test_a']))
+        self.assertFalse(broad_test_command([sys.executable,'-m','pytest','tests/test_a.py']))
+        ws=JarvisWorkspace(self.root,self.state,True,commands=True);self.addCleanup(ws.db.close)
+        ws.task='Create a landing page'
+        self.assertIn('whole test suite',ws.call('run_command',{'argv':[sys.executable,'-m','unittest','discover']}))
+
+    def test_html_asset_check_and_path_escape(self):
+        (self.root/'index.html').write_text('<html><script src="missing.js"></script></html>')
+        errors,_=check(self.root,['index.html'])
+        self.assertTrue(any('missing local asset' in x for x in errors))
+        self.assertTrue(check(self.root,['../outside.py'])[0])
+
+    def test_standalone_site_is_scoped_and_checked(self):
+        verifier=detect_verifier(self.root)
+        self.assertTrue(eligible('make like a slop website',self.root,False,verifier))
+        self.assertFalse(eligible('update the existing website',self.root,False,verifier))
+        self.assertFalse(eligible('make a React website',self.root,False,verifier))
+        self.assertFalse(eligible('make a website',self.root,True,verifier))
+        ws=JarvisWorkspace(self.root,self.state,True,verifier);self.addCleanup(ws.db.close)
+        responses=iter([{'choices':[{'finish_reason':'length','message':{'content':'<html>'}}]},
+                        {'choices':[{'finish_reason':'stop','message':{'content':
+                         '<!doctype html><html><body><h1>Test</h1></body></html>'}}]}])
+        api=SimpleNamespace(request=lambda *a,**kw:next(responses));events=[]
+        result=run(api,ws,'make a website',lambda k,d:events.append((k,d)))
+        self.assertEqual(result['status'],'verified')
+        path=next(iter(ws.changed))
+        self.assertTrue((self.root/path).is_file())
+        self.assertTrue(any(k=='tool_result' and d.get('target')==path for k,d in events))
+        (self.root/'index.html').touch()
+        self.assertFalse(eligible('make a website',self.root,False,verifier))
+
+    def test_preview_is_separate_from_api_and_blocks_traversal(self):
+        (self.root/'index.html').write_text('<html><body>Hello</body></html>')
+        (self.root/'style.css').write_text('body{color:red}')
+        (self.root/'.env').write_text('secret')
+        hub=Hub();hub.workspace=self.root
+        server=LocalServer(('127.0.0.1',0),handler_for(hub,SimpleNamespace()))
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        base='http://127.0.0.1:'+str(server.server_address[1])
+        prefix=base+'/preview/'+hub.preview_token+'/'
+        with urllib.request.urlopen(prefix+'index.html') as r:
+            self.assertIn(b'Hello',r.read())
+            self.assertIn('sandbox allow-scripts',r.headers['Content-Security-Policy'])
+        for url in (prefix+'%2e%2e/secret.html',prefix+'.env',base+'/preview/wrong/index.html',base+'/api/events'):
+            with self.assertRaises(urllib.error.HTTPError):urllib.request.urlopen(url)
+        hub.progress('tool_result',{'name':'write_file','target':'index.html','result':'Written index.html'})
+        self.assertIn(hub.preview_token,hub.snapshot(0)['preview']['url'])
+        hub.progress('model_start',{'turn':1})
+        hub.progress('model_metrics',{'tokens':20,'tps':12.5,'seconds':1.6})
+        hub.progress('model_start',{'turn':2})
+        hub.progress('model_metrics',{'tokens':5,'tps':10,'seconds':.5})
+        self.assertEqual(hub.snapshot(0)['metrics']['tokens'],25)
+
+    def test_switching_voice_modes_reuses_loaded_worker(self):
+        started=threading.Event();interrupted=threading.Event();closed=[]
+        class Voice:
+            def start(self):return {'voice':'fake'}
+            def listen(self,on_event=None):
+                started.set();interrupted.wait(3);return ''
+            def listen_once(self,on_event=None):return ''
+            def interrupt(self):interrupted.set()
+            def close(self):closed.append(True)
+        v=Voice();factory=[]
+        args=SimpleNamespace(wake_word='Hey Jarvis',culture='',voice_name='',confidence=.55,voice_required=False)
+        hub=Hub();controller=NativeVoice(hub,args,lambda *a:factory.append(1) or v)
+        self.addCleanup(controller.mode,False)
+        controller.mode(True);self.assertTrue(started.wait(3))
+        controller.mode(True,once=True)
+        end=time.monotonic()+3
+        while hub.voice!='off' and time.monotonic()<end:time.sleep(.01)
+        self.assertEqual(hub.voice,'off');self.assertEqual(len(factory),1)
+
+    def test_typed_requests_are_silent_by_default(self):
+        hub=Hub()
+        self.assertFalse(hub.speak_replies)
+        job=hub.submit('hello','text');hub.finish(job,{'status':'completed_unverified','answer':'Hello'})
+        answer=next(e for e in hub.snapshot(0)['events'] if e['kind']=='answer')
+        self.assertEqual(answer['data']['source'],'text')
+        script=Path(__file__).with_name('jarvis_ui.js').read_text()
+        self.assertIn('d.source==="native" || d.source==="browser"',script)
+
+
+if __name__=='__main__':unittest.main()

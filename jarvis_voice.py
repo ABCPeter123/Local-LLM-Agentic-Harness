@@ -103,7 +103,7 @@ class WindowsVoice:
             if event.get('event')=='wake':
                 print('Wake word heard. Speak your command.',flush=True)
             elif event.get('event')=='utterance':return event.get('text','').strip()
-            elif event.get('event')=='timeout':return ''
+            elif event.get('event') in ('timeout','cancelled'):return ''
 
     def close(self):
         if self.proc:

@@ -31,7 +31,10 @@ prints the URL if it does not open. Press Ctrl+C to stop.
 
 ## Voice and controls
 
-Say "Hey Jarvis", wait for "Yes?", then speak. You can also say
+Say "Hey Jarvis", then speak when the voice panel shows Hearing command. The
+local neural listener plays a short tone when it confirms a standalone wake
+phrase. It keeps the microphone open during recognition to retain the start
+of your command. You can also say
 "Hey Jarvis, inspect the project" in one sentence. The neural recognizer requires
 the wake phrase at the beginning of the captured utterance. It retries a
 missing command once. Ordinary mentions of Jarvis do not qualify.
@@ -40,8 +43,16 @@ Click Talk for local push-to-talk when the neural pack is installed. This
 turns off wake listening. Click Enable wake word to resume it. The interface
 shows the microphone signal, recognized requests, current model stage,
 elapsed time, tool calls and expandable tool results. Speak replies controls
-answer audio. Browser speech is available as a fallback when the pack is
+optional voice-request replies and starts off. Typed requests stay silent.
+Starting a new request cancels pending browser playback. Browser speech is available as a fallback when the pack is
 missing, and may send audio or text to the browser provider.
+
+The task view shows the actual file or query for each operation, expandable
+results, elapsed time, estimated streaming token speed and output tokens.
+Standalone website requests can produce a live draft and a sandboxed preview.
+New standalone sites are saved under `jarvis-sites/site-<id>/index.html`.
+Existing application requests use the normal workspace tools. Preview support
+is for local HTML and its local assets.
 
 Check the selected voice
 
@@ -94,8 +105,11 @@ notes and system information are available too. --allow-commands enables
 argv-based commands. --allow-web enables public web search and page reads.
 These flags are off when starting jarvis.py directly without them.
 
-Jarvis detects common Python unittest or configured pytest projects and runs
-their checks after changes. To choose a verifier, use --verify-python with a
+Jarvis checks changed files after edits. It parses Python and HTML, checks
+JavaScript syntax when Node.js is available, and runs up to three Python
+test files that import changed modules. The scoped check has a 50-second
+budget. It reports skipped checks when a file type has no checker. It never
+automatically discovers the entire test suite. To choose a verifier, use --verify-python with a
 trusted test script, or --verify-json with a command array. --no-auto-verify
 disables detection. Test execution uses your account privileges. Checkpoints
 and notes are stored outside the workspace under the LocalAI root or the

@@ -25,6 +25,7 @@ class VerificationLoop:
     def after_batch(self):
         a = self.agent
         ws = a.ws
+        if getattr(a,'defer_auto_verify',False):return
         if a.pending or not ws.allow_write or not ws.verify_argv or not ws.changed:
             return
         current = self.revisions()

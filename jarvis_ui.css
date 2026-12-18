@@ -68,3 +68,33 @@ textarea{width:100%;resize:vertical;min-height:65px;max-height:200px;padding:11p
 @media(max-width:850px){main{padding:14px}.top{padding:0 16px}.hud{grid-template-columns:1fr 1fr;padding:14px;gap:8px}.core-module{grid-column:1/-1;grid-row:1}.core-module svg{height:160px}.voice-module{border:0}.workspace{grid-template-columns:1fr}.activity-panel{min-height:160px}#activity{max-height:230px}}
 @media(max-width:470px){.serial,.divider{display:none}.hud{grid-template-columns:1fr}.core-module{grid-column:auto}.task-module{border:0;border-top:1px solid var(--line);padding:10px 0}.voice-module{padding-right:0}.panel-head{padding:12px}.messages{padding:12px}.brand strong{font-size:17px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+/* Task traces and rendered output */
+.workspace{grid-template-columns:minmax(0,1fr) minmax(220px,.29fr)}
+.messages{max-height:72vh;min-height:260px;scroll-behavior:smooth}
+.message{white-space:normal;border-radius:8px 8px 8px 2px;max-width:96%;padding:14px 17px}
+.message.user{border-radius:8px 8px 2px 8px;white-space:pre-wrap}
+.message-body p+p,.message-body ul,.message-body pre,.message-body h3{margin-top:8px}
+.message-body h3{font-size:17px;color:var(--bright)}
+.message-body ul{padding-left:20px;margin-bottom:0}
+.message-body code{font-family:ui-monospace,Consolas,monospace;color:var(--bright);font-size:.9em}
+.message-body pre,.trace-step pre,.draft pre{white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;background:#06111b;border:1px solid var(--line);padding:10px 12px;border-radius:4px;font:12px/1.5 ui-monospace,Consolas,monospace}
+.task-card{border:1px solid #2c536a;background:linear-gradient(120deg,#102433,#0b1723);border-radius:6px;margin:0 0 15px;padding:13px 15px;position:relative}
+.task-card:before{content:"";position:absolute;top:0;left:13px;width:42px;height:2px;background:var(--cyan);box-shadow:0 0 12px #56d8ff77}
+.task-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 15px;margin-bottom:9px}
+.task-card-head strong{font-size:14px;color:var(--bright);overflow-wrap:anywhere}
+.task-card[data-done=true] .task-card-head strong{color:var(--cyan)}
+.trace-actions{border-left:1px solid #32627a;margin-left:4px;padding-left:13px}
+.trace-step,.draft{margin:5px 0;color:var(--muted);font-size:13px}
+.trace-step summary,.draft summary{cursor:pointer;overflow-wrap:anywhere}
+.trace-step summary::marker,.draft summary::marker{color:var(--cyan)}
+.trace-step[data-done=true] summary{color:#bad5e4}
+.trace-step pre,.draft pre{max-height:240px;margin:6px 0}
+.site-preview{margin-top:14px;border:1px solid #31566a;border-radius:5px;overflow:hidden;background:#08131e}
+.preview-head{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 12px;font-size:12px;color:var(--bright)}
+.preview-head span{color:var(--muted);font-family:ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.site-preview iframe{display:block;width:100%;height:clamp(300px,45vh,600px);border:0;background:white}
+[hidden]{display:none!important}
+.telemetry{gap:5px}.telemetry div{padding:6px 8px}.telemetry strong{font-size:17px}
+#activity{font-size:12px}.activity-panel{min-width:0}
+@media(max-width:850px){.workspace{grid-template-columns:1fr}.messages{max-height:75vh}}
+@media(prefers-reduced-motion:reduce){.messages{scroll-behavior:auto}}

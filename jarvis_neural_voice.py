@@ -17,6 +17,8 @@ class NeuralVoice(WindowsVoice):
         python=self.assets/'venv'/'Scripts'/'python.exe'
         host=Path(__file__).with_name('jarvis_audio_host.py').resolve()
         return self._launch([str(python),'-u',str(host),'--assets',str(self.assets),'--wake',wake],120)
+    def interrupt(self):
+        self._send('cancel')
 
 
 class NeuralSpeaker:

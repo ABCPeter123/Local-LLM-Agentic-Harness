@@ -2,6 +2,8 @@
 import ipaddress
 import json
 import platform
+from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -12,6 +14,21 @@ from html.parser import HTMLParser
 
 from agent import Workspace, clip, spec
 from jarvis_mcp import request as mcp_request
+
+
+def broad_test_command(argv):
+    """Identify common whole-suite commands proposed by the model."""
+    args=[str(x).lower() for x in argv]
+    if 'unittest' in args:
+        tail=args[args.index('unittest')+1:]
+        if 'discover' in tail:
+            return not ('-p' in tail and tail.index('-p')+1<len(tail) and
+                        '*' not in tail[tail.index('-p')+1] and '?' not in tail[tail.index('-p')+1])
+        return not any(x.startswith('test_') or '.test_' in x or x.endswith('.py') for x in tail)
+    if 'pytest' in args or (args and Path(args[0]).stem in ('pytest','py.test')):
+        tail=args[args.index('pytest')+1:] if 'pytest' in args else args[1:]
+        return not any(x.endswith('.py') or '::' in x or x.startswith('test_') for x in tail)
+    return False
 
 
 def tools_for(commands=False, web=False, servers=None):
@@ -97,8 +114,20 @@ class JarvisWorkspace(Workspace):
         kwargs.setdefault('approval',lambda _:True)
         super().__init__(*args,**kwargs)
         self.commands=commands;self.web=web;self.servers=servers or {};self.command_used=False
+        self.scoped_verify=bool(self.verify_argv and len(self.verify_argv)>1 and
+                                Path(self.verify_argv[1]).name=='jarvis_verify.py')
 
     def _call(self,n,a):
+        if n=='verify':
+            # Automatic checks receive only changed paths. Explicit verifier commands stay intact.
+            argv=self.verify_argv
+            if argv and len(argv)>1 and Path(argv[1]).name=='jarvis_verify.py':
+                if not self.changed:return 'No changed files to verify.'
+                if self.verified and self.verified['hashes']==self.snapshot():
+                    return f"exit={self.verified['exit']}\n"+self.verified['output']
+                self.verify_argv=[*argv,'--changed',*self.changed]
+                try:return super()._call(n,a)
+                finally:self.verify_argv=argv
         if n=='system_info':
             return json.dumps({'platform':platform.platform(),'python':sys.version.split()[0],
                                'workspace':str(self.root),'commands':self.commands,'web':self.web,
@@ -110,6 +139,11 @@ class JarvisWorkspace(Workspace):
                     or not all(isinstance(x,str) and x and '\x00' not in x for x in argv)
                     or type(seconds) is not int or not 1<=seconds<=120):
                 raise ValueError('Use a nonempty argv array and timeout 1-120')
+            full_requested=bool(re.search(
+                r'\b(?:all|full|entire|whole|complete|run|execute|check|verify)\b.{0,30}\b(?:tests?|suite|pytest|unittest)\b',
+                getattr(self,'task',''),re.I))
+            if broad_test_command(argv) and not full_requested:
+                raise ValueError('This runs the whole test suite. Use verify for scoped checks or name a specific test file.')
             cwd=self.path(a.get('cwd','.'))
             if not cwd.is_dir():raise ValueError('Working directory not found')
             self.command_used=True

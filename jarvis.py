@@ -31,29 +31,15 @@ SYSTEM = (
 
 
 def detect_verifier(workspace):
-    """Recognize common Python test layouts without running project code."""
-    root=Path(workspace)
-    config=root/'pyproject.toml'
-    pytest_config=(root/'pytest.ini').is_file()
-    if config.is_file() and config.stat().st_size<1_000_000:
-        pytest_config=pytest_config or '[tool.pytest.ini_options]' in config.read_text(encoding='utf8',errors='replace')
-    if pytest_config and importlib.util.find_spec('pytest'):
-        return [sys.executable,'-m','pytest','-q']
-    for folder in (root/'tests',root):
-        if not folder.is_dir():continue
-        for file in list(folder.glob('test*.py'))[:30]:
-            try:
-                if file.stat().st_size<1_000_000 and re.search(r'\b(?:import unittest|from unittest import)\b',
-                        file.read_text(encoding='utf8',errors='replace')):
-                    return [sys.executable,'-m','unittest','discover','-s',str(folder)]
-            except OSError:continue
-    return None
+    """Use bounded checks on changed files, without discovering the entire suite."""
+    return [sys.executable,str(Path(__file__).with_name('jarvis_verify.py').resolve()),
+            '--workspace',str(Path(workspace).resolve())]
 
 
 class JarvisAgent(Agent):
     def __init__(self,api,ws,task,checkpoint,steps,history=()):
         coding=bool(re.search(r'\b(code|coding|bug|fix|implement|refactor|test|tests|function|'
-                              r'python|file|files|repository|repo|project|build)\b',task,re.I))
+                              r'python|file|files|repository|repo|project|build|website|html|css|javascript)\b',task,re.I))
         super().__init__(api,ws,task,checkpoint,steps=steps,adaptive=True,smart=coding)
         self.tools.extend(tools_for(ws.commands,ws.web,ws.servers))
         self.prefix[0]={'role':'system','content':SYSTEM+(
@@ -65,7 +51,9 @@ class JarvisAgent(Agent):
         self.base_prefix=list(self.prefix)
         self.auto_verify=bool(ws.verify_argv and ws.allow_write)
         self.verify_on_changes_only=True
-        self.repair_reserve=3
+        self.repair_reserve=0
+        self.defer_auto_verify=True
+        self.stop_on_repeat_verify=True
         self.focus_first_failure=True
 
 
@@ -73,6 +61,13 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                  verify,budget,steps,rounds,agent_class=JarvisAgent,on_event=None):
     if on_event:on_event('phase',{'name':'Preparing context'})
     api=CoolingAPI(raw_api,time.monotonic()+budget)
+    if on_event:
+        def delta(count,elapsed,text):
+            on_event('model_metrics',{'tokens':count,'seconds':round(elapsed,2),
+                     'tps':round(count/max(.001,elapsed),1)})
+            if getattr(api,'show_draft',False) and text:
+                on_event('draft',{'text':text})
+        api.on_delta=delta
     if re.fullmatch(r'(?:hi|hello|hey|thanks|thank you|good morning|good evening)'
                     r'(?:\s+(?:jarvis|there))?[.!\s]*',task.strip(),re.I):
         if on_event:on_event('model_start',{'turn':1})
@@ -88,7 +83,15 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
     checkpoint=state/'tasks'/(uuid.uuid4().hex+'.json')
     checkpoint.parent.mkdir(parents=True,exist_ok=True)
     ws=JarvisWorkspace(workspace,state,not read_only,verify,commands=commands,web=web,servers=servers)
+    ws.task=task
     try:
+        from jarvis_site import eligible,run as run_site
+        if eligible(task,workspace,read_only,verify):
+            result=run_site(api,ws,task,on_event)
+            if result is not None:
+                result['checkpoint']=''
+                return result
+            if on_event:on_event('notice',{'text':'The standalone draft was incomplete. Continuing with workspace tools.'})
         agent=agent_class(api,ws,task,checkpoint,steps,history)
         if on_event:agent.on_event=on_event
         result={}

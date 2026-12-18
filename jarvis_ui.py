@@ -1,5 +1,6 @@
 """Loopback browser interface and voice controller for Jarvis."""
 import hmac
+import mimetypes
 import json
 import queue
 import secrets
@@ -9,7 +10,8 @@ import webbrowser
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, unquote, quote
+from agent import SKIP, SECRET, reserved_path
 
 from jarvis_voice import VoiceError, WindowsVoice
 from jarvis_neural_voice import make_voice,NeuralSpeaker
@@ -30,11 +32,14 @@ class Hub:
     def __init__(self):
         self.lock=threading.RLock();self.events=deque(maxlen=500);self.seq=0
         self.jobs=queue.Queue();self.stop=threading.Event()
-        self.engine='loading';self.voice='off';self.busy=False;self.speak_replies=True
+        self.engine='loading';self.voice='off';self.busy=False;self.speak_replies=False
         self.stage='Idle';self.level=0;self.started=None;self.wake='Hey Jarvis';self.backend=''
         self.neural=False
         self.voice_mode='wake'
         self.token=secrets.token_urlsafe(32)
+        self.preview_token=secrets.token_urlsafe(32);self.workspace=None
+        self.metrics={'tokens':0,'tps':0,'seconds':0};self.total_tokens=0;self.draft=''
+        self.preview=None;self.turn_tokens=0
     def event(self,kind,data=None):
         with self.lock:
             self.seq+=1
@@ -48,7 +53,9 @@ class Hub:
             return {'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
                     'stage':self.stage,'level':self.level,'started':self.started,'wake':self.wake,'backend':self.backend,
                     'neural':self.neural,
-                    'voice_mode':self.voice_mode,
+                    'voice_mode':self.voice_mode,'metrics':self.metrics,'draft':self.draft,'preview':self.preview,
+                    'draft_url':('/preview/'+self.preview_token+'/_draft' if self.busy and
+                        '<body' in self.draft.lower() and '</style>' in self.draft.lower() else ''),
                     'events':[e for e in self.events if e['id']>after]}
     def submit(self,text,source='text'):
         if not isinstance(text,str) or not text.strip() or len(text)>12000:
@@ -58,6 +65,8 @@ class Hub:
             if self.engine=='error':raise ValueError('Model unavailable. Check the terminal and restart Jarvis.')
             if self.busy:raise ValueError('Jarvis is working on another request.')
             job=Job(text,source);self.busy=True;self.started=time.time();self.stage='Request received'
+            self.metrics={'tokens':0,'tps':0,'seconds':0};self.total_tokens=0;self.turn_tokens=0
+            self.draft='';self.preview=None
             self.event('user',{'text':text,'source':source})
             self.state();self.jobs.put(job)
             return job
@@ -70,10 +79,33 @@ class Hub:
 
     def progress(self,kind,data):
         with self.lock:
+            if kind=='model_metrics':
+                self.turn_tokens=int(data.get('tokens',0))
+                self.metrics={'tokens':self.total_tokens+self.turn_tokens,'tps':data.get('tps',0),
+                              'seconds':data.get('seconds',0)}
+                return
+            if kind=='draft':
+                self.draft=str(data.get('text',''))[-16000:];return
             if kind=='phase':self.stage=data.get('name','Working')
+            elif kind=='model_start':
+                self.stage='Generating response'
+                self.total_tokens+=self.turn_tokens;self.turn_tokens=0
+                self.draft=''
             elif kind=='tool_start':self.stage='Running '+str(data.get('name','tool'))
-            elif kind=='model_start':self.stage='Model reasoning'
-            elif kind=='verify_start':self.stage='Verifying changes'
+            elif kind=='verify_start':self.stage='Checking changes'
+            if kind=='tool_result' and data.get('name') in ('write_file','edit_file'):
+                path=str(data.get('target',''))
+                if path.lower().endswith(('.html','.htm')) and not str(data.get('result','')).startswith('ERROR'):
+                    self.preview={'path':path,'url':'/preview/'+self.preview_token+'/'+quote(path,safe='/')+
+                                  '?v='+str(self.seq+1)}
+                    self.event('preview',self.preview)
+                elif (self.preview and path.lower().endswith(('.css','.js')) and
+                      not str(data.get('result','')).startswith('ERROR') and
+                      Path(path).parent==Path(self.preview['path']).parent):
+                    entry=self.preview['path']
+                    self.preview={'path':entry,'url':'/preview/'+self.preview_token+'/'+quote(entry,safe='/')+
+                                  '?v='+str(self.seq+1)}
+                    self.event('preview',self.preview)
             self.event(kind,data)
 
     def audio_level(self,level):
@@ -84,37 +116,52 @@ class NativeVoice:
     def __init__(self,hub,args,factory=None):
         self.hub=hub;self.args=args
         self.factory=factory or (lambda *values:make_voice(args.root,*values))
-        self.lock=threading.Lock();self.cancel=None;self.voice=None
+        self.lock=threading.Lock();self.cancel=None;self.voice=None;self.info=None;self.worker=None
     def mode(self,enabled,once=False):
         with self.lock:
             if self.cancel:self.cancel.set()
-            previous=self.voice;self.voice=None
+            previous=self.voice;old_worker=self.worker
+            reuse=bool(enabled and previous and self.info and old_worker and
+                       old_worker.is_alive() and callable(getattr(previous,'interrupt',None)))
+            self.voice=previous if reuse else None
+            if not reuse:self.info=None
             cancel=threading.Event() if enabled else None
             self.cancel=cancel
             self.hub.voice_mode='push' if enabled and once else 'wake'
             self.hub.audio_level(0)
             self.hub.state(voice='starting' if enabled else 'off')
-        if previous:
+        if reuse:
+            try:previous.interrupt()
+            except (VoiceError,OSError,ValueError):
+                reuse=False
+                with self.lock:self.voice=None;self.info=None
+        if previous and not reuse:
             try:previous.close()
             except (OSError,ValueError):pass
         if cancel:
-            threading.Thread(target=self._run,args=(cancel,once),daemon=True).start()
+            worker=threading.Thread(target=self._run,args=(cancel,once,previous if reuse else None,
+                                    old_worker if reuse else None),daemon=True)
+            with self.lock:self.worker=worker
+            worker.start()
     def _state(self,cancel,state):
         with self.lock:
             if self.cancel is cancel and not cancel.is_set():self.hub.state(voice=state)
-    def _run(self,cancel,once=False):
-        voice=None
+    def _run(self,cancel,once=False,reuse=None,previous_worker=None):
+        voice=reuse
         try:
+            if previous_worker:previous_worker.join()
+            if cancel.is_set():return
             a=self.args
-            voice=self.factory(a.wake_word,a.culture,a.voice_name,a.confidence)
+            if not voice:voice=self.factory(a.wake_word,a.culture,a.voice_name,a.confidence)
             with self.lock:
                 if cancel.is_set():return
                 self.voice=voice
-            info=voice.start()
+            info=self.info if reuse else voice.start()
             if cancel.is_set():return
+            with self.lock:self.info=info
             self.hub.state(backend=info.get('voice','Windows speech'))
             if once:
-                self._state(cancel,'hearing');voice.say('Speak now.')
+                self._state(cancel,'hearing')
             else:
                 self.hub.event('notice',{'text':'Voice ready. Say '+a.wake_word+'.'})
                 self._state(cancel,'listening')
@@ -125,6 +172,8 @@ class NativeVoice:
                     self._state(cancel,'hearing')
                 if event.get('event')=='retry':
                     self.hub.event('notice',{'text':event.get('message','Listening again.')})
+                if event.get('event')=='wake_rejected':
+                    self._state(cancel,'listening')
             while not cancel.is_set() and not self.hub.stop.is_set():
                 command=(voice.listen_once(on_event=on_event) if once else voice.listen(on_event=on_event))
                 if cancel.is_set():break
@@ -132,19 +181,16 @@ class NativeVoice:
                     if once:self._state(cancel,'off');break
                     self._state(cancel,'listening');continue
                 if command.lower().strip(' .!?') in ('stop listening','quit','exit','goodbye'):
-                    voice.say('Voice listening stopped.')
+                    self.hub.event('notice',{'text':'Voice listening stopped.'})
                     self._state(cancel,'off');break
                 try:job=self.hub.submit(command,'native')
                 except ValueError as exc:
-                    voice.say(str(exc));self._state(cancel,'listening');continue
-                voice.say('I heard you. Working on it.')
+                    self.hub.event('notice',{'text':str(exc)});self._state(cancel,'listening');continue
                 self._state(cancel,'working')
                 while not job.done.wait(.2):
                     if cancel.is_set() or self.hub.stop.is_set():return
                 if cancel.is_set():return
-                from jarvis import spoken
-                if self.hub.speak_replies:
-                    voice.say(spoken(job.result.get('answer',''),job.result.get('status','incomplete')))
+                # Browser playback is optional and tied to the originating voice request.
                 if once:self._state(cancel,'off');break
                 self._state(cancel,'listening')
         except (VoiceError,OSError,ValueError) as exc:
@@ -156,11 +202,12 @@ class NativeVoice:
                     print('Required voice failed:',exc,flush=True)
                     self.hub.stop.set()
         finally:
-            if voice:
+            with self.lock:
+                handoff=bool(voice and self.voice is voice and self.cancel is not cancel)
+                if self.voice is voice and not handoff:self.voice=None;self.info=None
+            if voice and not handoff:
                 try:voice.close()
                 except (OSError,ValueError):pass
-            with self.lock:
-                if self.voice is voice:self.voice=None
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -175,15 +222,19 @@ def handler_for(hub,voice,speaker=None):
         def valid_host(self):
             port=self.server.server_address[1]
             return self.headers.get('Host','') in (f'127.0.0.1:{port}',f'localhost:{port}')
-        def send(self,status,body,content_type='application/json; charset=utf-8'):
+        def send(self,status,body,content_type='application/json; charset=utf-8',preview=False):
             if not isinstance(body,bytes):body=json.dumps(body,ensure_ascii=False).encode('utf8')
             self.send_response(status)
             self.send_header('Content-Type',content_type)
             self.send_header('Content-Length',str(len(body)))
             self.send_header('Cache-Control','no-store')
             self.send_header('X-Content-Type-Options','nosniff')
-            self.send_header('X-Frame-Options','DENY')
-            self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
+            if not preview:self.send_header('X-Frame-Options','DENY')
+            if preview:
+                self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts")
+                self.send_header('Access-Control-Allow-Origin','null')
+            else:
+                self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.send_header('Permissions-Policy','microphone=(self)')
             self.end_headers()
             try:self.wfile.write(body)
@@ -196,6 +247,35 @@ def handler_for(hub,voice,speaker=None):
         def do_GET(self):
             if not self.valid_host():return self.send(403,{'error':'Invalid host'})
             url=urlsplit(self.path)
+            if url.path.startswith('/preview/'):
+                parts=url.path.split('/',3)
+                if len(parts)!=4 or not hmac.compare_digest(parts[2],hub.preview_token) or not hub.workspace:
+                    return self.send(403,{'error':'Forbidden'})
+                if parts[3]=='_draft':
+                    with hub.lock:draft=hub.draft if hub.busy else ''
+                    start=draft.lower().find('<html')
+                    if start<0:return self.send(404,{'error':'Draft unavailable'})
+                    return self.send(200,draft[start:].encode('utf8'),'text/html; charset=utf-8',preview=True)
+                try:
+                    name=unquote(parts[3])
+                    if '\\' in name or ':' in name:raise ValueError('Invalid path')
+                    rel=Path(name)
+                    if rel.is_absolute() or any(x=='..' or x.lower() in SKIP or SECRET.search(x) or
+                            reserved_path(x) for x in rel.parts):raise ValueError('Invalid path')
+                    root=Path(hub.workspace).resolve();raw=root/rel
+                    if any(p.is_symlink() for p in (raw,*raw.parents) if p!=root and p.is_relative_to(root)):
+                        raise ValueError('Links are not supported')
+                    path=raw.resolve(strict=True)
+                    if not path.is_relative_to(root) or path.suffix.lower() not in (
+                        '.html','.htm','.css','.js','.svg','.png','.jpg','.jpeg','.webp','.gif','.ico','.woff2'):
+                        raise ValueError('Invalid asset')
+                    if path.stat().st_size>3_000_000:raise ValueError('Asset too large')
+                    body=path.read_bytes()
+                    content_type=mimetypes.guess_type(str(path))[0] or 'application/octet-stream'
+                    if content_type.startswith('text/') or content_type in ('application/javascript','image/svg+xml'):
+                        content_type+='; charset=utf-8'
+                    return self.send(200,body,content_type,preview=True)
+                except (ValueError,OSError):return self.send(404,{'error':'Preview asset unavailable'})
             if url.path in FILES:
                 filename,ctype=FILES[url.path]
                 content=(ASSETS/filename).read_bytes()
@@ -271,7 +351,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
 
 def serve(args,prepare,execute,server_factory,spoken):
     prepared=prepare(args)
-    hub=Hub();hub.wake=args.wake_word;voice=NativeVoice(hub,args)
+    hub=Hub();hub.wake=args.wake_word;hub.workspace=prepared[0];voice=NativeVoice(hub,args)
     assets=Path(args.root).resolve()/'jarvis-voice'
     hub.neural=installed(assets);speaker=NeuralSpeaker(assets) if hub.neural else None
     http=LocalServer(('127.0.0.1',args.ui_port),handler_for(hub,voice,speaker))
