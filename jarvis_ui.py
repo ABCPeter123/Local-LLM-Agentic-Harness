@@ -16,11 +16,12 @@ from agent import SKIP, SECRET, reserved_path
 from jarvis_voice import VoiceError, WindowsVoice
 from jarvis_neural_voice import make_voice,NeuralSpeaker
 from jarvis_voice_assets import installed
+from jarvis_monitor import ResourceMonitor, file_view, git_detail
 
 ASSETS=Path(__file__).resolve().parent
 FILES={'/':('jarvis_ui.html','text/html; charset=utf-8'),
-       '/app.js':('jarvis_ui.js','text/javascript; charset=utf-8'),
-       '/app.css':('jarvis_ui.css','text/css; charset=utf-8')}
+       '/app.js':('jarvis_react.js','text/javascript; charset=utf-8'),
+       '/app.css':('jarvis_react.css','text/css; charset=utf-8')}
 
 
 class Job:
@@ -39,7 +40,7 @@ class Hub:
         self.token=secrets.token_urlsafe(32)
         self.preview_token=secrets.token_urlsafe(32);self.workspace=None
         self.metrics={'tokens':0,'seconds':0};self.total_tokens=0;self.draft=''
-        self.preview=None;self.turn_tokens=0
+        self.preview=None;self.turn_tokens=0;self.session_tokens=0;self.session_total=0;self.speed_history=deque(maxlen=240);self.profile={};self.monitor=None
     def event(self,kind,data=None):
         with self.lock:
             self.seq+=1
@@ -52,7 +53,7 @@ class Hub:
         with self.lock:
             return {'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
                     'stage':self.stage,'level':self.level,'started':self.started,'wake':self.wake,'backend':self.backend,
-                    'neural':self.neural,
+                    'neural':self.neural,'session_tokens':self.session_tokens,'profile':self.profile,
                     'voice_mode':self.voice_mode,'metrics':self.metrics,'draft':self.draft,'preview':self.preview,
                     'draft_url':('/preview/'+self.preview_token+'/_draft' if self.busy and
                         '<body' in self.draft.lower() and '</style>' in self.draft.lower() else ''),
@@ -65,7 +66,8 @@ class Hub:
             if self.engine=='error':raise ValueError('Model unavailable. Check the terminal and restart Jarvis.')
             if self.busy:raise ValueError('Jarvis is working on another request.')
             job=Job(text,source);self.busy=True;self.started=time.time();self.stage='Request received'
-            self.metrics={'tokens':0,'seconds':0};self.total_tokens=0;self.turn_tokens=0
+            self.session_total+=self.turn_tokens;self.turn_tokens=0
+            self.metrics={'tokens':0,'seconds':0};self.total_tokens=0
             self.draft='';self.preview=None
             self.event('user',{'text':text,'source':source})
             self.state();self.jobs.put(job)
@@ -80,7 +82,12 @@ class Hub:
     def progress(self,kind,data):
         with self.lock:
             if kind=='model_metrics':
-                self.turn_tokens=int(data.get('tokens',0))
+                tokens=max(0,int(data.get('tokens',0)))
+                self.turn_tokens=tokens
+                self.session_tokens=self.session_total+tokens
+                if isinstance(data.get('decode_tps'),(int,float)):
+                    self.speed_history.append({'time':time.time(),'decode':data['decode_tps'],
+                                               'estimated':data.get('decode_estimated',True)})
                 self.metrics={'tokens':self.total_tokens+self.turn_tokens,
                     **{k:data.get(k) for k in ('decode_tps','decode_estimated','prefill_tps','request_tps','seconds')}}
                 return
@@ -89,7 +96,7 @@ class Hub:
             if kind=='phase':self.stage=data.get('name','Working')
             elif kind=='model_start':
                 self.stage='Generating response'
-                self.total_tokens+=self.turn_tokens;self.turn_tokens=0
+                self.total_tokens+=self.turn_tokens;self.session_total+=self.turn_tokens;self.turn_tokens=0
                 self.metrics={'tokens':self.total_tokens,'seconds':0}
                 self.draft=''
             elif kind=='tool_start':self.stage='Running '+str(data.get('name','tool'))
@@ -168,6 +175,7 @@ class NativeVoice:
                 self._state(cancel,'listening')
             def on_event(event):
                 if event.get('event')=='level':self.hub.audio_level(event.get('level',0))
+                if event.get('event')=='wake_detected':self._state(cancel,'hearing')
                 if event.get('event')=='wake':
                     self.hub.event('wake',{'text':event.get('text','')})
                     self._state(cancel,'hearing')
@@ -235,7 +243,7 @@ def handler_for(hub,voice,speaker=None):
                 self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts")
                 self.send_header('Access-Control-Allow-Origin','null')
             else:
-                self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; media-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.send_header('Permissions-Policy','microphone=(self)')
             self.end_headers()
             try:self.wfile.write(body)
@@ -287,6 +295,19 @@ def handler_for(hub,voice,speaker=None):
                 try:after=max(0,int(parse_qs(url.query).get('after',['0'])[0]))
                 except ValueError:return self.send(400,{'error':'Invalid cursor'})
                 return self.send(200,hub.snapshot(after))
+            if url.path=='/api/monitor':
+                if not hub.monitor:return self.send(503,{'error':'Monitor unavailable'})
+                result=hub.monitor.snapshot(details=True,force=parse_qs(url.query).get('refresh')==['1'])
+                with hub.lock:result['speed_history']=list(hub.speed_history)
+                return self.send(200,result)
+            if url.path in ('/api/file','/api/git-detail'):
+                if not hub.workspace:return self.send(503,{'error':'Workspace unavailable'})
+                query=parse_qs(url.query)
+                try:
+                    result=(file_view(hub.workspace,query.get('path',[''])[0]) if url.path=='/api/file'
+                            else {'text':git_detail(hub.workspace,query.get('hash',[''])[0])})
+                    return self.send(200,result)
+                except (ValueError,OSError):return self.send(404,{'error':'Resource unavailable'})
             return self.send(404,{'error':'Not found'})
         def do_POST(self):
             if not self.authorized():return self.send(403,{'error':'Forbidden'})
@@ -328,7 +349,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
     history=[]
     try:
         with server_factory(root,args.port) as api:
-            hub.state(engine='ready')
+            hub.state(engine='ready',profile=getattr(api,'profile',{}))
             while not hub.stop.is_set():
                 try:job=hub.jobs.get(timeout=.25)
                 except queue.Empty:continue
@@ -353,6 +374,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
 def serve(args,prepare,execute,server_factory,spoken):
     prepared=prepare(args)
     hub=Hub();hub.wake=args.wake_word;hub.workspace=prepared[0];voice=NativeVoice(hub,args)
+    hub.monitor=ResourceMonitor(hub.workspace);hub.monitor.start()
     assets=Path(args.root).resolve()/'jarvis-voice'
     hub.neural=installed(assets);speaker=NeuralSpeaker(assets) if hub.neural else None
     http=LocalServer(('127.0.0.1',args.ui_port),handler_for(hub,voice,speaker))
@@ -370,7 +392,7 @@ def serve(args,prepare,execute,server_factory,spoken):
         # Keep the error visible until the user stops the process.
         while not hub.stop.wait(1):pass
     finally:
-        hub.stop.set();voice.mode(False)
+        hub.stop.set();voice.mode(False);hub.monitor.close()
         if speaker:speaker.close()
         http.shutdown();http.server_close();thread.join(timeout=2)
     return 2 if args.voice_required and hub.voice=='error' else 0

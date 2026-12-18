@@ -380,7 +380,8 @@ class Agent:
                     try:
                         args=json.loads(raw) if isinstance(raw,str) else raw
                         if not isinstance(args,dict): raise ValueError('Arguments must be object')
-                        target=str(args.get('path') or args.get('query') or '')[:160]
+                        target=str(args.get('path') or args.get('query') or args.get('script') or
+                                   ' '.join(args.get('argv',[])) or '')[:160]
                         if getattr(self,'on_event',None):self.on_event('tool_start',{'name':n,'turn':self.turn,'target':target})
                         key_args=args
                         if self.smart and n in ('list_files','search'):
@@ -391,7 +392,9 @@ class Agent:
                         if n not in [t['function']['name'] for t in p['tools']]: raise ValueError('Tool unavailable')
                         if self.seen[key]>1 and self.adaptive and n in ('list_files','search','locate'):
                             result='Repeated unchanged query. Use earlier results or read a specific file.';self.ws.reused_reads+=1
-                        elif self.seen[key]>2 and n not in ('verify','read_file'): result='Repeated call. Use a different approach.'
+                        elif self.seen[key]>2 and n=='read_file':
+                            result='Repeated unchanged file window. Use the earlier result or read a different range.'
+                        elif self.seen[key]>2 and n!='verify': result='Repeated call. Use a different approach.'
                         else:
                             self.pending={'tool':n,'args':args}; self.save()
                             if self.smart and n=='locate' and not getattr(self.ws,'review_tools',False):

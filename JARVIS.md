@@ -4,6 +4,59 @@ Jarvis runs the installed LocalAI model and opens a local command interface.
 The optional neural voice pack adds local English speech recognition and a
 British female Piper voice called Cori.
 
+## V12 command center
+
+The local React command center includes a live task trace, live project previews,
+a microphone signal meter, and a Monitor tab. Monitor shows CPU, memory, disk,
+NVIDIA GPU utilization, temperature, VRAM, power and clocks where available.
+Files opens a bounded workspace index and text viewer. Git history opens recent
+commits and changed-file summaries. Telemetry stays on the local machine.
+
+Decode speed, prefill speed and request throughput are separate readings.
+A tilde marks estimated streaming speed. Server-reported timing replaces the
+estimate when available. The profile panel lists the actual requested model,
+GPU layer count, MTP depth and launch settings. These settings describe the requested launch.
+Actual offload and optimal speed depend on the runtime and hardware. GPU
+telemetry requires the NVIDIA driver and nvidia-smi.
+
+With --allow-commands, Jarvis can run normal argv commands or PowerShell
+scripts with your Windows account privileges. PowerShell can use an absolute
+working directory such as E:\LocalAI. The runtime inventory finds existing
+Python installations and pip. Bare python and pip commands select a
+pip-capable project environment or compatible CPython. PowerShell receives
+that interpreter's directory on PATH when one is available. Local Python
+edits check syntax and newly introduced imports against known local exports.
+Use inspect_api to see a module's public signatures without importing it.
+
+Start with the existing installation
+
+~~~powershell
+python jarvis.py --workspace . --allow-commands --allow-web
+~~~
+
+Open Monitor in the browser. The prebuilt interface needs no Node installation.
+To rebuild the interface after editing its source
+
+~~~powershell
+Set-Location .\jarvis-web
+npm ci
+npm run build
+Set-Location ..
+~~~
+
+The microphone worker now selects a supported device sample rate and converts
+it to 16 kHz. Wake detection can show an early listening state while the
+complete phrase is confirmed. Typed requests stay silent. Voice replies remain
+optional. Check the installed local microphone without loading the model
+
+~~~powershell
+python jarvis.py --list-microphones
+python jarvis.py --check-microphone
+~~~
+
+Set JARVIS_MIC_DEVICE to a device index before starting if the wrong input is
+selected. Install the voice pack once with --install-voice if needed.
+
 ## Install and start
 
 Stop the previous Jarvis session with Ctrl+C. From the harness checkout in PowerShell
@@ -39,13 +92,12 @@ of your command. You can also say
 the wake phrase at the beginning of the captured utterance. It retries a
 missing command once. Ordinary mentions of Jarvis do not qualify.
 
-Click Talk for local push-to-talk when the neural pack is installed. This
+Click Talk once for local push-to-talk when the neural pack is installed. This
 turns off wake listening. Click Enable wake word to resume it. The interface
 shows the microphone signal, recognized requests, current model stage,
 elapsed time, tool calls and expandable tool results. Speak replies controls
 optional voice-request replies and starts off. Typed requests stay silent.
-Starting a new request cancels pending browser playback. Browser speech is available as a fallback when the pack is
-missing, and may send audio or text to the browser provider.
+Starting a new request cancels pending browser playback. When the pack is missing, Windows System.Speech handles wake listening. Voice reply fallback uses an installed local browser speech voice when available.
 
 The task view shows the actual file or query for each operation, expandable
 results, elapsed time and output tokens. Decode speed uses the server's

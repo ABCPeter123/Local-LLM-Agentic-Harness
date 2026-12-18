@@ -20,22 +20,44 @@ def emit(event,**data):
     print(json.dumps({'event':event,**data},ensure_ascii=True),flush=True)
 
 
+def input_rate(sd,device=None):
+    """Select a supported device rate and convert to Whisper's 16 kHz."""
+    rates=[16000]
+    try:rates.append(int(sd.query_devices(device,'input')['default_samplerate']))
+    except (ValueError,KeyError,TypeError):pass
+    rates.extend((48000,44100,32000))
+    for rate in dict.fromkeys(rates):
+        try:
+            sd.check_input_settings(device=device,samplerate=rate,channels=1,dtype='float32')
+            return rate
+        except Exception:continue
+    raise ValueError('No supported mono microphone sample rate. Run with --list-devices.')
+
+
+def resample_frame(frame,rate):
+    if rate==16000:return frame
+    import numpy as np
+    count=round(len(frame)*16000/rate)
+    return np.interp(np.arange(count)*rate/16000,np.arange(len(frame)),frame).astype('float32')
+
+
 class Microphone:
     """Keep capturing while recognition runs so the start of a command is retained."""
     def __init__(self,device=None):
         self.device=device;self.frames=queue.Queue(maxsize=500);self.stream=None
     def __enter__(self):
         import sounddevice as sd
+        self.rate=input_rate(sd,self.device)
         def callback(indata,frames,when,status):
-            item=(indata[:,0].copy(),time.monotonic())
+            item=(resample_frame(indata[:,0].copy(),self.rate),time.monotonic())
             try:self.frames.put_nowait(item)
             except queue.Full:
                 try:self.frames.get_nowait()
                 except queue.Empty:pass
                 try:self.frames.put_nowait(item)
                 except queue.Full:pass
-        self.stream=sd.InputStream(samplerate=16000,channels=1,dtype='float32',
-                                   blocksize=480,device=self.device,callback=callback)
+        self.stream=sd.InputStream(samplerate=self.rate,channels=1,dtype='float32',
+                                   blocksize=round(self.rate*.03),device=self.device,callback=callback)
         self.stream.start();return self
     def __exit__(self,*exc):
         if self.stream:self.stream.stop();self.stream.close()
@@ -68,7 +90,7 @@ def capture(device=None,wait=15,on_level=lambda level:None,*,mic=None,on_partial
             if result:
                 on_level(0);return np.concatenate(result)
             if (on_partial and not partial_sent and segment.frames and
-                    len(segment.frames)*segment.dt>=1.25 and segment.quiet<.12):
+                    len(segment.frames)*segment.dt>=.85 and segment.quiet<.12):
                 partial_sent=True
                 on_partial(np.concatenate(segment.frames))
             if now-start>=wait and not segment.frames:
@@ -77,7 +99,7 @@ def capture(device=None,wait=15,on_level=lambda level:None,*,mic=None,on_partial
 
 def transcribe(model,audio,wake=False):
     if audio is None:return ''
-    options={'language':'en','beam_size':1 if wake else 3,
+    options={'language':'en','beam_size':1 if wake else 2,
              'condition_on_previous_text':False,'vad_filter':False,'without_timestamps':True}
     if wake:options['temperature']=0.0
     segments,_=model.transcribe(audio,**options)
@@ -146,7 +168,7 @@ def listen(model,voice,wake,device,cancel=None):
                 checked=True
                 matched,_=split_wake(transcribe(model,audio,True),wake)
                 if matched:
-                    heard=True;emit('wake',text=wake)
+                    heard=True;emit('wake_detected',text=wake)
             audio=capture(device,on_level=level,mic=mic,on_partial=partial,cancel=cancel)
             if cancel and cancel.is_set():emit('cancelled');return
             # Long ordinary speech needs only the initial wake check.
@@ -157,7 +179,7 @@ def listen(model,voice,wake,device,cancel=None):
                 # A partial match alone cannot authorize a command.
                 if heard:emit('wake_rejected',message='Wake phrase was not confirmed.')
                 continue
-            if not heard:emit('wake',text=wake)
+            emit('wake',text=wake)
             if command:
                 command=complete_command(model,command,device,mic,cancel,level)
                 if command:emit('utterance',text=command);return
@@ -200,6 +222,7 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('--assets',type=Path,required=True)
     p.add_argument('--wake',default='Hey Jarvis');p.add_argument('--list-devices',action='store_true')
     p.add_argument('--tts-only',action='store_true')
+    p.add_argument('--probe-seconds',type=int,default=0)
     a=p.parse_args()
     try:
         if a.tts_only:
@@ -207,15 +230,25 @@ def main():
         import sounddevice as sd
         if a.list_devices:
             print(sd.query_devices());return 0
-        from faster_whisper import WhisperModel
         device=os.environ.get('JARVIS_MIC_DEVICE')
         if device and device.isdigit():device=int(device)
+        rate=input_rate(sd,device)
+        if a.probe_seconds:
+            import numpy as np
+            end=time.monotonic()+min(30,max(1,a.probe_seconds));levels=[]
+            with Microphone(device) as mic:
+                while time.monotonic()<end:
+                    frame=mic.read()
+                    if frame is not None:levels.append(float(np.sqrt(np.mean(frame*frame))))
+            emit('probe',sample_rate=rate,frames=len(levels),rms_peak=max(levels,default=0),
+                 rms_mean=sum(levels)/max(1,len(levels)))
+            return 0
+        from faster_whisper import WhisperModel
         model=WhisperModel(str(a.assets/'whisper'),device='cpu',compute_type='int8',
                            cpu_threads=min(4,os.cpu_count() or 2),local_files_only=True)
         voice=None
         # Verify that the selected input device can actually open.
-        sd.check_input_settings(device=device,samplerate=16000,channels=1,dtype='float32')
-        emit('ready',culture='en-GB',voice='Piper Cori',backend='neural')
+        emit('ready',culture='en-GB',voice='Piper Cori',backend='neural',sample_rate=rate)
         requests=queue.Queue()
         threading.Thread(target=read_requests,args=(requests,),daemon=True).start()
         while True:

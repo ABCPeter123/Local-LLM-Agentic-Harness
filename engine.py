@@ -67,6 +67,8 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
         try:
             with u.ThermalGuard(proc,None if manual else limit) as guard:
                 api=u.API(port,key); api.thermal_guard=guard; api.manual_thermal=manual
+                api.profile={'model':str(model or MODEL),'runtime':str(EXE),'gpu_layers_requested':layers,
+                             'mtp_depth':depth,'settings':{**BASE,**(config or {})}}
                 try:
                     api.ready(proc)
                     print('Fallback inference server ready.' if model else 'Winning inference server ready.',flush=True)
@@ -80,3 +82,4 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
                 proc.terminate()
                 try: proc.wait(timeout=15)
                 except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+

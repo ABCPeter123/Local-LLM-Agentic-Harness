@@ -53,13 +53,13 @@ def wait_cool(target, limit, guard=None):
 class ThermalGuard:
     def __init__(self,proc,limit):
         self.proc,self.limit=proc,limit
-        self.samples=[]; self.reason=''; self.done=threading.Event()
+        self.samples=[]; self.last_sample_at=0; self.reason=''; self.done=threading.Event()
         self.thread=threading.Thread(target=self.loop,daemon=True)
     def loop(self):
         failures=0
         while not self.done.is_set() and self.proc.poll() is None:
             try:
-                g=gpu(); self.samples.append(g)
+                g=gpu(); self.samples.append(g); self.last_sample_at=time.monotonic()
                 if g['temp'] is None: raise ValueError('Temperature missing')
                 failures=0
                 if self.limit is not None and g['temp']>=self.limit:

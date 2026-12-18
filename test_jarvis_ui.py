@@ -36,8 +36,8 @@ class Tests(unittest.TestCase):
             page=r.read().decode()
             self.assertIn(hub.token,page);self.assertIn('/app.js',page)
             self.assertIn("frame-ancestors 'none'",r.headers['Content-Security-Policy'])
-        with req('/app.js') as r:self.assertIn(b'SpeechRecognition',r.read())
-        with req('/app.css') as r:self.assertIn(b'.hud',r.read())
+        with req('/app.js') as r:self.assertIn(b'Command stream',r.read())
+        with req('/app.css') as r:self.assertIn(b'.hero',r.read())
         with self.assertRaises(urllib.error.HTTPError) as exc:req('/api/events')
         self.assertEqual(exc.exception.code,403)
         headers={'X-Jarvis-Token':hub.token,'Origin':base}

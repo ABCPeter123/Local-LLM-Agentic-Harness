@@ -11,8 +11,10 @@ import tempfile
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
+from jarvis_runtime import inventory,resolve_argv,run as run_local,failure_hint
+from jarvis_code_checks import check_source,api_outline
 
-from agent import Workspace, clip, spec
+from agent import Workspace, clip, spec, digest
 from jarvis_mcp import request as mcp_request
 
 
@@ -32,12 +34,16 @@ def broad_test_command(argv):
 
 
 def tools_for(commands=False, web=False, servers=None):
-    tools=[spec('system_info','Read basic local system and workspace information.',{},[])]
+    tools=[spec('system_info','Read basic local system and workspace information.',{},[]),
+           spec('runtime_inventory','Find installed Python interpreters, pip, PowerShell, Git and Node. Use before installing dependencies.',{},[]),
+           spec('inspect_api','Read public Python function signatures and class methods without executing the module.',{'path':'string'},['path'])]
     if commands:
         command=spec('run_command','Run an argv command in the workspace without a shell. Runs with your OS privileges.',
                      {'argv':'array','cwd':'string','timeout':'integer'},['argv'])
         command['function']['parameters']['properties']['argv']['items']={'type':'string'}
         tools.append(command)
+        tools.append(spec('run_powershell','Run a PowerShell script with the user account privileges. The working directory may be an absolute path such as E:\\LocalAI.',
+                          {'script':'string','cwd':'string','timeout':'integer'},['script']))
     if web:
         tools.extend([spec('web_search','Search the public web for a query.',{'query':'string'},['query']),
                       spec('web_fetch','Read text from a public HTTP or HTTPS page.',{'url':'string'},['url'])])
@@ -114,6 +120,7 @@ class JarvisWorkspace(Workspace):
         kwargs.setdefault('approval',lambda _:True)
         super().__init__(*args,**kwargs)
         self.commands=commands;self.web=web;self.servers=servers or {};self.command_used=False
+        self.failed_commands={}
         self.scoped_verify=bool(self.verify_argv and len(self.verify_argv)>1 and
                                 Path(self.verify_argv[1]).name=='jarvis_verify.py')
 
@@ -132,9 +139,46 @@ class JarvisWorkspace(Workspace):
             return json.dumps({'platform':platform.platform(),'python':sys.version.split()[0],
                                'workspace':str(self.root),'commands':self.commands,'web':self.web,
                                'mcp_servers':sorted(self.servers)})
-        if n=='run_command':
+        if n=='inspect_api':
+            path=self.path(a['path'])
+            if path.suffix.lower()!='.py':raise ValueError('Select a Python file')
+            _,source=self.read(path)
+            return api_outline(source)+'\nUse read_file before editing.'
+        if n=='runtime_inventory':
+            return json.dumps(inventory(str(self.root)),ensure_ascii=False)
+        if n in ('edit_file','write_file') and str(a.get('path','')).lower().endswith('.py'):
+            path=a['path'];p=self.path(path);previous=''
+            if n=='edit_file' and p.is_file():
+                _,previous=self.read(p)
+                if self.read_hash.get(str(p))!=digest(previous.encode('utf8')):
+                    return super()._call(n,a)
+                from context_windows import exact_replace
+                old,new=a['old'],a['new']
+                if '\r\n' in previous and '\r\n' not in old:
+                    old=old.replace('\n','\r\n');new=new.replace('\r\n','\n').replace('\n','\r\n')
+                source=exact_replace(previous,old,new,a.get('line'))
+            elif n=='write_file':source=a['content']
+            else:return super()._call(n,a)
+            error=check_source(self.root,path,source,previous)
+            if error:raise ValueError(error)
+            result=super()._call(n,a)
+            self.failed_commands.clear()
+            return result
+        if n in ('run_command','run_powershell'):
             if not self.commands:raise ValueError('Command execution is disabled')
-            argv=a.get('argv');seconds=a.get('timeout',60)
+            seconds=a.get('timeout',60)
+            if n=='run_powershell':
+                script=a.get('script')
+                if not isinstance(script,str) or not script.strip() or len(script)>30000:
+                    raise ValueError('Provide a PowerShell script of up to 30000 characters')
+                import shutil
+                exe=shutil.which('pwsh') or shutil.which('powershell.exe')
+                if not exe:raise ValueError('PowerShell is unavailable on this system')
+                import base64
+                preamble='[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; '
+                encoded=base64.b64encode((preamble+script).encode('utf-16le')).decode('ascii')
+                argv=[exe,'-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',encoded]
+            else:argv=a.get('argv')
             if (not isinstance(argv,list) or not 1<=len(argv)<=64
                     or not all(isinstance(x,str) and x and '\x00' not in x for x in argv)
                     or type(seconds) is not int or not 1<=seconds<=120):
@@ -144,21 +188,36 @@ class JarvisWorkspace(Workspace):
                 getattr(self,'task',''),re.I))
             if broad_test_command(argv) and not full_requested:
                 raise ValueError('This runs the whole test suite. Use verify for scoped checks or name a specific test file.')
-            cwd=self.path(a.get('cwd','.'))
+            location=a.get('cwd','.')
+            cwd=Path(location).resolve() if n=='run_powershell' and Path(location).is_absolute() else self.path(location)
             if not cwd.is_dir():raise ValueError('Working directory not found')
+            if n=='run_command':argv=resolve_argv(argv,cwd)
+            if Path(argv[0]).stem.lower().startswith('python') and '-c' in argv and argv.index('-c')+1<len(argv):
+                source=argv[argv.index('-c')+1]
+                error=check_source(cwd,'_jarvis_probe.py',source)
+                if error:raise ValueError(error)
+            key=json.dumps([str(cwd),argv],ensure_ascii=False)
+            if key in self.failed_commands:
+                return 'ERROR: Same command already failed. '+self.failed_commands[key]+' Change the command or environment before retrying.'
             self.command_used=True
             try:
-                with tempfile.TemporaryFile() as output:
-                    try:
-                        p=subprocess.run(argv,cwd=cwd,stdout=output,stderr=subprocess.STDOUT,
-                                         timeout=seconds,shell=False)
-                        code=p.returncode
-                    except subprocess.TimeoutExpired:code='timeout'
-                    output.seek(0,2);output.seek(max(0,output.tell()-5500))
-                    text=output.read().decode('utf8','replace')
+                python_dir=None
+                if n=='run_powershell':
+                    from jarvis_runtime import discover_python
+                    _,selected=discover_python(str(self.root.resolve()))
+                    if selected:python_dir=Path(selected['exe']).parent
+                code,text=run_local(argv,cwd,seconds,python_dir)
             finally:
-                self.read_hash.clear();self.verified=None;self.epoch+=1;self.index_dirty=True
-            return f'exit={code}\n'+text
+                # Retain current read receipts when the command left those files unchanged.
+                from agent import digest
+                for path,revision in list(self.read_hash.items()):
+                    try:unchanged=digest(Path(path).read_bytes())==revision
+                    except OSError:unchanged=False
+                    if not unchanged:self.read_hash.pop(path,None)
+                self.verified=None;self.epoch+=1;self.index_dirty=True
+            hint=failure_hint(text)
+            if code!=0:self.failed_commands[key]=hint or str(code)
+            return f'exit={code}\n'+text+('\nRecovery: '+hint if hint else '')
         if n in ('web_search','web_fetch'):
             if not self.web:raise ValueError('Web access is disabled')
             if n=='web_search':return json.dumps(search_links(a['query']),ensure_ascii=False)

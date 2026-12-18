@@ -4,96 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="jarvis-token" content="__JARVIS_TOKEN__">
-  <title>JARVIS | Local Command Interface</title>
+  <meta name="theme-color" content="#080d19">
+  <title>J.A.R.V.I.S. | Command Center</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
 </head>
-<body>
-  <div class="shell">
-    <header class="top">
-      <div class="brand"><div class="mark" aria-hidden="true"><span></span></div><div><strong>J.A.R.V.I.S.</strong><small>LOCAL COMMAND INTERFACE</small></div></div>
-      <div class="connection"><i id="engine-dot"></i><span id="engine-label">Connecting</span><span class="divider"></span><span class="serial">SYS / 11.3</span></div>
-    </header>
-    <main>
-      <section class="hud" id="hud" aria-label="System control panel">
-        <div class="hud-grid" aria-hidden="true"></div>
-        <div class="voice-module">
-          <span class="eyebrow">01 / AUDIO INPUT</span>
-          <h2>Voice array</h2>
-          <div class="voice-state"><i id="voice-dot"></i><strong id="voice-label">Starting</strong></div>
-          <p id="voice-help">Starting local speech.</p>
-          <div class="meter" aria-label="Microphone level"><span id="meter-fill"></span></div>
-          <div class="meter-label"><span>MIC SIGNAL</span><span id="level-label">0%</span></div>
-          <button id="native" class="secondary">Turn off wake word</button>
-        </div>
-        <div class="core-module">
-          <svg id="core-art" viewBox="0 0 380 260" role="img" aria-label="Animated system core">
-            <defs>
-              <radialGradient id="core-glow"><stop offset="0" stop-color="#b8faff" stop-opacity=".95"/><stop offset=".18" stop-color="#42d5ff" stop-opacity=".7"/><stop offset=".55" stop-color="#087db8" stop-opacity=".18"/><stop offset="1" stop-color="#087db8" stop-opacity="0"/></radialGradient>
-              <linearGradient id="orbit-color"><stop stop-color="#54d9ff"/><stop offset="1" stop-color="#246190"/></linearGradient>
-              <clipPath id="sphere-clip"><circle cx="190" cy="126" r="57"/></clipPath>
-            </defs>
-            <g class="reticle">
-              <path d="M16 53V29h31 M333 29h31v24 M16 204v25h31 M333 229h31v-25"/>
-              <path d="M35 126h27 M318 126h27 M190 7v20 M190 235v18"/>
-              <path d="M56 79l13-12 M311 67l13 12 M56 173l13 12 M311 185l13-12"/>
-            </g>
-            <circle cx="190" cy="126" r="110" class="orbit faint"/>
-            <g class="ring-spin"><circle cx="190" cy="126" r="101" class="orbit ticks"/><path d="M104 78a99 99 0 0 1 58-48 M276 174a99 99 0 0 1-58 48" class="arc"/></g>
-            <g class="ring-reverse"><circle cx="190" cy="126" r="86" class="orbit broken"/><path d="M108 126a82 82 0 0 1 32-65 M272 126a82 82 0 0 1-32 65" class="arc amber"/></g>
-            <circle cx="190" cy="126" r="75" class="orbit"/>
-            <circle cx="190" cy="126" r="65" class="orbit faint"/>
-            <circle cx="190" cy="126" r="78" fill="url(#core-glow)"/>
-            <g id="sphere-lines" clip-path="url(#sphere-clip)" class="sphere-lines"></g>
-            <circle cx="190" cy="126" r="57" class="sphere-outline"/>
-            <circle cx="190" cy="126" r="9" fill="#b9f7ff" class="core-light"/>
-            <g class="hud-ticks"><path d="M69 94h15 M69 99h8 M296 151h15 M303 156h8 M80 195h24 M276 57h24"/></g>
-          </svg>
-          <div class="core-caption"><span class="cross">✦</span> <span id="core-label">SYSTEM CORE</span> <span class="cross">✦</span></div>
-        </div>
-        <div class="task-module">
-          <span class="eyebrow">02 / EXECUTION</span>
-          <h2>Mission status</h2>
-          <div class="stage" id="stage">Idle</div>
-          <div class="telemetry"><div><span>ELAPSED</span><strong id="elapsed">00:00</strong></div><div><span>TOOL CALLS</span><strong id="tool-count">0</strong></div>
-          <div><span>OUTPUT TOKENS</span><strong id="token-count">0</strong></div><div><span>DECODE TOK/S</span><strong id="token-speed">-</strong></div>
-          <div><span>PREFILL TOK/S</span><strong id="prefill-speed">-</strong></div><div><span>REQUEST TOK/S</span><strong id="request-speed">-</strong></div></div>
-          <p id="backend" class="backend">Voice backend initializing</p>
-        </div>
-      </section>
-      <div class="workspace">
-        <section class="chat panel" aria-label="Conversation">
-          <div class="panel-head"><div><span class="eyebrow">03 / COMMS</span><h1>Conversation</h1></div>
-            <label class="speak"><input type="checkbox" id="speak"> Speak voice replies</label></div>
-          <div id="messages" class="messages" aria-live="polite">
-            <div id="welcome" class="welcome">
-              <div class="welcome-line"></div>
-              <h2>Channel ready</h2>
-              <p>Use the wake phrase, click Talk, or send a request.</p>
-              <div class="suggestions">
-                <button data-prompt="Summarize this workspace and explain how to run it.">Explore workspace</button>
-                <button data-prompt="Inspect the project and identify failing tests.">Check project</button>
-              </div>
-            </div>
-          </div>
-          <form id="composer" class="composer">
-            <label for="prompt" class="sr">Your request</label>
-            <textarea id="prompt" rows="2" maxlength="12000" placeholder="Send a command to Jarvis..."></textarea>
-            <div class="compose-actions">
-              <button type="button" id="talk" class="talk">◉ &nbsp; Talk</button>
-              <span id="mic-hint">Browser microphone</span>
-              <button type="submit" id="send" class="send">Transmit ↑</button>
-            </div>
-          </form>
-        </section>
-        <aside class="panel activity-panel">
-          <div class="panel-head"><div><span class="eyebrow">04 / OPERATIONS</span><h2>Operation log</h2></div><span class="live-tag">LIVE</span></div>
-          <div id="activity" aria-live="polite"><p class="empty">Waiting for events.</p></div>
-          <div class="privacy">Browser speech may send audio or text to its provider. Installed neural speech runs locally.</div>
-        </aside>
-      </div>
-    </main>
-    <div id="error" class="error" role="alert" hidden></div>
-  </div>
-</body>
+<body><div id="root"></div><noscript>Enable JavaScript to use the local command center.</noscript></body>
 </html>
