@@ -519,3 +519,19 @@ python developer_lab.py --case project-readiness --route reasoner --fallback-mod
 The last command is the next live multi-file acceptance trial, using the existing model and a separate candidate workspace. It requires explicit authorization to execute generated code with the operator's OS privileges. A successful trial is a proposal, not an automatically applied patch.
 
 Validation: 140 tests ran in the available Linux repository copy, with 139 passing and one Windows-only test skipped. Ten new targeted tests cover implicit source retrieval, multi-file scope, on-demand locate, stale revisions, long-line reconstruction, anchored repeated edits, ambiguity, mismatch diagnostics, and refreshed compaction. On the actual project-readiness contract, scoped startup returned both target files in approximately 1,900 characters. These are harness-level checks and controlled tool-call tests, not measured local-model coding accuracy or speed. The 4B/9B weights, inference backend, thermal settings, and execution authorization remain unchanged. Windows and live-model performance still require verification.
+
+## V10.4: shipped readiness fix and compact patch-first execution
+
+The readiness issue is fixed in production source: the project scheduler returns no runnable tasks while any task is running, and the dashboard uses the scheduler's readiness result for pending rows while preserving audit-blocked and historical statuses. The original independent readiness acceptance check and its 16 regressions pass. This is a human-authored source repair, not a successful local-model trial.
+
+The new explicit `patch-first` maintenance and engineering-queue route uses the already installed fast 4B model without thinking or tool schemas. It sends only current scoped Python source windows and the objective/failure evidence. The model proposes compact numbered line replacements instead of making discovery calls. The controller validates approved paths, visible line ranges, exact revisions, disjoint edits and Python syntax before any mutation. It uses existing anchored edits and backups, runs the authorized verifier automatically, and can retry once using refreshed source and failure output. Independent lab/queue gates remain in place. It does not support creating files, arbitrary new project planning, or resuming interrupted patch operations; use the normal agent route for those tasks. It is not an OS sandbox.
+
+```powershell
+git pull --ff-only
+python developer_checks.py project-readiness all --workspace .
+python developer_lab.py --case relative-imports --route patch-first --budget-min 2 --allow-execute-generated-code
+```
+
+The first command after pulling checks the shipped fix without inference. The last command is a separate, bounded live trial with the existing 4B model. For an approved engineering queue, choose `patch-first` in the manifest or use `--retry-route patch-first` for an eligible failed task editing existing Python files. No fallback model argument is required for this route.
+
+Validation: 146 tests ran in the available Linux repository copy, 145 passed and one Windows-only test skipped. Six new tests exercise one-response two-file repair, rejection before mutation, test-driven repair, scope/revision guards, timeout handling, and the original readiness contract. The actual relative-imports task retrieves approximately 1,384 characters of source. Controlled responses demonstrate the reduced call structure, not actual 4B accuracy or inference latency. No model weights or thermal settings changed.

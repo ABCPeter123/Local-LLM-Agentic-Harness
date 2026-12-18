@@ -19,7 +19,7 @@ from project_runner import project_lock
 
 NAME = re.compile(r'[a-z][a-z0-9_-]{0,47}\Z')
 FILE = re.compile(r'[A-Za-z_][A-Za-z0-9_.-]{0,100}\.py\Z')
-ROUTES = ('fast', 'reasoner', 'compact')
+ROUTES = ('fast', 'reasoner', 'compact', 'patch-first')
 
 
 def snapshot(source):
@@ -194,7 +194,7 @@ def run_queue(queue,root,model=None,port=8081,budget=180,max_tasks=4,runner=run_
         if retry_route is not None and (retry is None or retry_route not in ROUTES):raise ValueError('Invalid retry route')
         if retry is not None and retry not in spec['tasks']:raise ValueError('Unknown retry task')
         if any(r['status']=='running' or (r['status']=='interrupted' and k!=retry) for k,r in state['rows'].items()):raise RuntimeError('Unresolved operation; inspect queue before proceeding')
-        if any((retry_route if k==retry and retry_route else state['rows'][k].get('retry_route',t['route']))!='fast' and (state['rows'][k]['status']=='pending' or k==retry) for k,t in spec['tasks'].items()):
+        if any((retry_route if k==retry and retry_route else state['rows'][k].get('retry_route',t['route'])) not in ('fast','patch-first') and (state['rows'][k]['status']=='pending' or k==retry) for k,t in spec['tasks'].items()):
             if model is None:raise ValueError('Pending reasoner tasks require local GGUF')
             model=validate_model(root,model)
         baseline=read_snapshot(queue/'baseline',approved['baseline']);pinned(queue,approved)
@@ -223,7 +223,8 @@ def run_queue(queue,root,model=None,port=8081,budget=180,max_tasks=4,runner=run_
             cp=work_state/'checkpoint.json';start=time.monotonic();result={}
             try:
                 opts={'focus_first_failure':True}
-                if route!='fast':opts.update(fallback=model,larger_only=True,fallback_steps=8,fallback_reasoning_budget=96,fallback_output=512)
+                if route in ('reasoner','compact'):opts.update(fallback=model,larger_only=True,fallback_steps=8,fallback_reasoning_budget=96,fallback_output=512)
+                if route=='patch-first':opts.update(patch_first=True)
                 ws.compact_context=route=='compact'
                 goal=task['objective']+'\nAuthorized editable files: '+', '.join(task['files'])+'. Keep every prior approved behavior and run the verifier.'
                 # Trusted acceptance requirements are data, not model instructions. Include the
@@ -280,3 +281,4 @@ def main():
     print(json.dumps(state,indent=2));print('Queue:',a.queue);return 0 if all(r['status']=='accepted' for r in state['rows'].values()) else 2
 
 if __name__=='__main__':sys.exit(main())
+

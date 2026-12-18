@@ -83,6 +83,7 @@ class Project:
 
     def ready(self,data):
         rows=data['tasks']
+        if any(row['status']=='running' for row in rows.values()):return []
         audit_path=self.state/'audit.json'
         if audit_path.exists() and json.loads(audit_path.read_text(encoding='utf8')).get('status') in ('failed','checking'): return []
         return [name for name,task in self.tasks.items() if rows[name]['status']=='pending' and all(rows[d]['status']=='verified' for d in task['depends'])]
@@ -210,3 +211,4 @@ def main():
     return 0 if a.action=='status' or all(r['status']=='verified' for r in data['tasks'].values()) else 2
 
 if __name__=='__main__':sys.exit(main())
+

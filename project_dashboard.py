@@ -16,11 +16,12 @@ def render(project, output):
     audit=json.loads(a.read_text(encoding='utf8')) if a.exists() else {}
     esc=lambda x:html.escape(str(x),quote=True)
     metrics=summarize_tasks(rows)
+    ready=set(project.ready(data))
     tr=[]
     for name,t in project.tasks.items():
         r=rows[name];status=r['status']
         if status=='pending' and audit.get('status') in ('failed','checking'):status='audit-blocked'
-        elif status=='pending' and any(rows[d]['status']!='verified' for d in t['depends']):status='blocked'
+        elif status=='pending':status='ready' if name in ready else 'blocked'
         tr.append('<tr><td><strong>'+esc(name)+'</strong><p>'+esc(t['objective'])+'</p></td><td>'+esc(', '.join(t['depends']) or 'None')+'</td><td>'+esc(status)+'</td><td>'+esc(r['attempts'])+'</td><td>'+esc(r.get('model_calls',0))+'</td><td>'+esc(r.get('tokens',0))+'</td></tr>')
     audits=''.join('<tr><td>'+esc(r['task'])+'</td><td>'+esc(r['status'])+'</td><td><pre>'+esc(r.get('output',''))+'</pre></td></tr>' for r in audit.get('checks',[]))
     stamp=datetime.fromtimestamp(audit['checked_at'],timezone.utc).isoformat() if audit.get('checked_at') else 'Not yet run'
@@ -35,3 +36,4 @@ def render(project, output):
         section='<h2>Latest regression repair</h2><p>'+esc(repair.get('task',''))+' · '+esc(repair.get('status','unknown'))+' · '+esc(repair.get('model_calls',0))+' calls</p>'
         page=page.replace('</main></html>',section+'</main></html>')
     p.parent.mkdir(parents=True,exist_ok=True);atomic(p,page.encode());return p
+

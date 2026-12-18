@@ -103,8 +103,13 @@ def run_staged(ws, task, checkpoint, root=ROOT, port=8081, fast_steps=6, deep_st
                fallback=None, fallback_layers=18, fallback_steps=10, budget_seconds=180,
                thermal_retries=1, resume=False, larger_only=False, server_factory=server, wrap_api=CoolingAPI,
                fallback_depth=2, fallback_reasoning_budget=96, fallback_output=512,
-               advisor=False, advisor_first=False, accept_test_pass=False, memory_hints=None, focus_first_failure=False):
+               advisor=False, advisor_first=False, accept_test_pass=False, memory_hints=None, focus_first_failure=False, patch_first=False):
     """Use one loaded model at a time. Resume only between completed tool batches."""
+    if patch_first:
+        if fallback is not None or resume or larger_only or advisor or advisor_first or not accept_test_pass:
+            raise ValueError('Patch-first needs fresh scoped test-accepted work on the fast model')
+        from patch_first import run_patch_first
+        return run_patch_first(ws,task,checkpoint,root,port,budget_seconds,server_factory,wrap_api)
     if fallback_depth not in (0,1,2) or not 0<=fallback_reasoning_budget<=512 or not fallback_reasoning_budget+128<=fallback_output<=1024:
         raise ValueError('Invalid fallback depth or token limits')
     if (advisor or advisor_first) and (fallback is None or larger_only):
@@ -292,3 +297,4 @@ def main():
     finally:ws.db.close()
 
 if __name__=='__main__':sys.exit(main())
+
