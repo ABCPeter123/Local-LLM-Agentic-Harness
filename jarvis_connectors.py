@@ -300,7 +300,7 @@ def main():
 if __name__=='__main__':
     from jarvis_tool_runtime import tool_python
     runtime=tool_python()
-    if runtime.is_file() and Path(sys.executable).resolve()!=runtime.resolve():
+    if runtime.is_file() and Path(sys.prefix).resolve()!=runtime.parent.parent.resolve():
         raise SystemExit(__import__('subprocess').call([str(runtime),str(Path(__file__).resolve()),*sys.argv[1:]]))
     try:main()
     except (OSError,ValueError,RuntimeError,ImportError) as exc:

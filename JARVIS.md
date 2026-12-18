@@ -445,5 +445,5 @@ selected cache disk. It checks file metadata before reusing cached entries.
 The basic index stores derived metadata and checks file hashes.
 
 The desktop and account installers share an isolated CPython environment at
-`E:\\LocalAI\\jarvis-tools\\venv`. Set `JARVIS_TOOLS_ROOT` before installation
+`E:\LocalAI\jarvis-tools\venv`. Set `JARVIS_TOOLS_ROOT` before installation
 and startup to choose another parent directory for `venv`.
