@@ -19,10 +19,12 @@ class Tests(unittest.TestCase):
         s,names=prepare(ws,'Fix module.target');self.assertEqual(names,['module.py']);self.assertIn('partial source; complete symbol target',s);self.assertNotIn('x=1',s)
         self.assertIn('Written',ws.call('edit_file',{'path':'module.py','old':'return value+1','new':'return value+2'}))
         p.write_text('changed');self.assertIn('ERROR',ws.call('edit_file',{'path':'module.py','old':'changed','new':'no'}))
-    def test_no_unqualified_large_prefetch(self):
+    def test_relevant_unqualified_large_prefetch(self):
         work=self.root/'work';work.mkdir();(work/'module.py').write_text('x=1\n'*80+'\ndef target(): return 1\n')
         ws=Workspace(work,self.root/'state',True);self.addCleanup(ws.db.close)
-        self.assertEqual(prepare(ws,'Fix target')[1],[]);self.assertFalse(ws.read_hash)
+        source,paths=prepare(ws,'Fix target');self.assertEqual(paths,['module.py'])
+        self.assertIn('complete definition target',source);self.assertNotIn('x=1',source)
+        self.assertIn(str(work/'module.py'),ws.read_hash)
     def test_edit_scope(self):
         work=self.root/'work';write_snapshot(work,{'a.py':b'x=1','test.py':b'pass'})
         ws=CandidateWorkspace(work,self.root/'state','a.py',None);self.addCleanup(ws.db.close)
@@ -50,3 +52,4 @@ class Tests(unittest.TestCase):
         other=self.root/'other';other.mkdir();result=run_trial(other,files,driver,'memory-iterables','fast',self.root,8081,10,runner=false_pass);self.assertEqual(result['status'],'rejected');self.assertEqual(result['reason'],'Independent tests failed')
 
 if __name__=='__main__':unittest.main()
+
