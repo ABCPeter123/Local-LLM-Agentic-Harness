@@ -3,6 +3,8 @@ const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name="jarvis-token"]').content;
 let cursor = 0, initialized = false, state = {engine:"loading",voice:"off",busy:false};
 let recognition = null, browserListening = false, errorTimer, polling = false;
+let toolCount = 0;
+let speechQueue = Promise.resolve();
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 async function api(path, data) {
@@ -23,8 +25,8 @@ function error(message) {
   clearTimeout(errorTimer);
   errorTimer = setTimeout(() => {$("error").hidden = true;}, 6000);
 }
-function speak(text) {
-  if (!$("speak").checked || !("speechSynthesis" in window) || !text) return;
+function browserSpeak(text) {
+  if (!("speechSynthesis" in window)) return;
   const voices = window.speechSynthesis.getVoices().filter(v => v.localService);
   const voice = voices.find(v => v.lang.toLowerCase().startsWith("en")) || voices[0];
   const clean = text.replace(/```[\s\S]*?```/g," Code is in the conversation. ")
@@ -34,6 +36,22 @@ function speak(text) {
     if (voice) {utterance.voice = voice; utterance.lang = voice.lang;}
     window.speechSynthesis.speak(utterance);
   } catch (_) {}
+}
+function speak(text) {
+  if (!$("speak").checked || !text) return;
+  const clean = text.replace(/[#*_]/g,"").slice(0,700);
+  if (!state.neural) {browserSpeak(clean); return;}
+  speechQueue = speechQueue.then(async () => {
+    if (!$("speak").checked) return;
+    try {
+      const result = await api("/api/speech-audio",{text:clean});
+      const audio = new Audio("data:audio/wav;base64," + result.audio);
+      await new Promise((resolve,reject) => {
+        audio.onended = resolve; audio.onerror = reject;
+        audio.play().catch(reject);
+      });
+    } catch (_) {activity("Local voice playback failed. Using browser speech."); browserSpeak(clean);}
+  });
 }
 function message(who, text, isUser, status) {
   $("welcome")?.remove();
@@ -51,6 +69,31 @@ function activity(text) {
   $("activity").prepend(p);
   while ($("activity").children.length > 60) $("activity").lastElementChild.remove();
 }
+function toolDetail(name, result) {
+  const box = document.createElement("details");
+  const title = document.createElement("summary"); title.textContent = name + " finished";
+  const body = document.createElement("pre"); body.textContent = result || "No output";
+  box.append(title, body); $("activity").prepend(box);
+}
+function clock() {
+  const seconds = state.busy && state.started ? Math.max(0,Math.floor(Date.now()/1000-state.started)) : 0;
+  $("elapsed").textContent = String(Math.floor(seconds/60)).padStart(2,"0") + ":" + String(seconds%60).padStart(2,"0");
+}
+function drawSphere() {
+  const group = $("sphere-lines"), ns = "http://www.w3.org/2000/svg";
+  function project(lat,lon) {
+    const x=Math.cos(lat)*Math.cos(lon), y=Math.sin(lat), z=Math.cos(lat)*Math.sin(lon);
+    const a=.32, b=.45, y1=y*Math.cos(a)-z*Math.sin(a), z1=y*Math.sin(a)+z*Math.cos(a);
+    return [190+56*(x*Math.cos(b)+z1*Math.sin(b)),126+56*y1];
+  }
+  function line(points) {
+    const path=document.createElementNS(ns,"path");
+    path.setAttribute("d",points.map((p,i)=>(i?"L":"M")+p[0].toFixed(1)+" "+p[1].toFixed(1)).join(" "));
+    group.append(path);
+  }
+  for(let j=-5;j<=5;j++) {const pts=[];for(let k=0;k<=72;k++)pts.push(project(j*Math.PI/12,k*Math.PI/36));line(pts);}
+  for(let j=0;j<18;j++) {const pts=[];for(let k=0;k<=48;k++)pts.push(project(-Math.PI/2+k*Math.PI/48,j*Math.PI/9));line(pts);}
+}
 function dot(el, cls) { el.className = cls; }
 function render(s) {
   state = s;
@@ -64,17 +107,30 @@ function render(s) {
   dot($("voice-dot"), browserListening || s.voice === "listening" || s.voice === "hearing" ? "live" :
     s.voice === "starting" || s.voice === "working" ? "wait" : s.voice === "error" ? "bad" : "");
   $("native").textContent = ["starting","listening","hearing","working"].includes(s.voice) ? "Turn off wake word" : "Enable wake word";
+  const push = s.voice_mode === "push" && ["starting","hearing","working"].includes(s.voice);
+  if (push) $("native").textContent = "Enable wake word";
   const help = {off:"Wake word is off. Use Talk or enable Windows listening.",starting:"Starting Windows speech.",
     listening:"Say Jarvis, wait for Yes, then speak your request.",hearing:"Wake word heard. Speak your request now.",
     working:"Voice request is running.",error:"Windows speech could not start. Use Talk or check the activity log."};
   $("voice-help").textContent = browserListening ? "Speak now. Your words will appear in the conversation." : help[s.voice] || "";
+  if (s.voice === "listening") $("voice-help").textContent = "Say " + (s.wake || "Hey Jarvis") + ", then speak your request.";
+  if (push && s.voice === "hearing") $("voice-help").textContent = "Speak now. Local microphone capture is active.";
+  const level = Math.round((s.level || 0)*100);
+  $("meter-fill").style.width = level + "%"; $("level-label").textContent = level + "%";
+  $("stage").textContent = s.busy ? s.stage || "Working" : s.engine === "loading" ? "Loading model" : "Idle";
+  $("backend").textContent = s.backend || "Voice backend initializing";
+  $("hud").dataset.active = String(!!s.busy || s.voice === "hearing");
+  $("core-label").textContent = s.busy ? "PROCESSING" : s.voice === "hearing" ? "AUDIO INPUT" : "SYSTEM CORE";
+  clock();
   $("send").disabled = s.busy || s.engine === "error";
+  $("talk").textContent = push || browserListening ? "■ Stop mic" : "◉  Talk";
+  $("mic-hint").textContent = s.neural ? "Local microphone" : "Browser microphone";
   $("talk").disabled = !browserListening && (s.busy || s.engine === "error");
   document.querySelectorAll("[data-prompt]").forEach(b => b.disabled = s.busy || s.engine === "error");
 }
 function handle(e, replay) {
   const d = e.data;
-  if (e.kind === "user") { message("You",d.text,true); if (d.source === "native") activity("Voice command recognized."); }
+  if (e.kind === "user") { toolCount=0; $("tool-count").textContent="0"; message("You",d.text,true); activity("Request received."); if (d.source === "native") activity("Voice command recognized."); }
   if (e.kind === "answer") {
     message("Jarvis",d.text || "No answer returned.",false,d.status);
     activity("Task " + d.status);
@@ -82,8 +138,10 @@ function handle(e, replay) {
   }
   if (e.kind === "wake") activity("Wake word heard. Waiting for command.");
   if (e.kind === "notice") activity(d.text);
-  if (e.kind === "tool_start") activity("Running " + d.name);
-  if (e.kind === "tool_result") activity(d.name + " finished");
+  if (e.kind === "model_start") activity("Model reasoning · turn " + d.turn);
+  if (e.kind === "verify_start") activity("Running verification");
+  if (e.kind === "tool_start") {toolCount++; $("tool-count").textContent=String(toolCount); activity("Running " + d.name);}
+  if (e.kind === "tool_result") toolDetail(d.name,d.result);
 }
 async function poll() {
   if (polling) return;
@@ -110,7 +168,7 @@ $("prompt").addEventListener("keydown",e => {
 document.querySelectorAll("[data-prompt]").forEach(b => b.addEventListener("click",() => submit(b.dataset.prompt)));
 $("native").addEventListener("click",async () => {
   if (browserListening) {error("Stop browser listening first."); return;}
-  const enabled = !["starting","listening","hearing","working"].includes(state.voice);
+  const enabled = state.voice_mode === "push" || !["starting","listening","hearing","working"].includes(state.voice);
   try {await api("/api/voice",{enabled}); await poll();} catch (e) {error(e.message);}
 });
 $("speak").addEventListener("change",async () => {
@@ -123,6 +181,11 @@ function stopBrowser() {
   $("mic-hint").textContent = "Browser microphone"; render(state);
 }
 $("talk").addEventListener("click",async () => {
+  if (state.neural) {
+    const active = state.voice_mode === "push" && ["starting","hearing","working"].includes(state.voice);
+    try {await api("/api/talk",{enabled:!active}); await poll();} catch (e) {error(e.message);}
+    return;
+  }
   if (browserListening) { if (recognition) recognition.stop(); return; }
   if (!Recognition) {error("Browser speech recognition is unavailable. Use Chrome or Edge, Windows wake word, or typing."); return;}
   try {
@@ -157,4 +220,4 @@ $("talk").addEventListener("click",async () => {
   } catch (e) {stopBrowser(); error(e.message || "Could not start microphone.");}
 });
 if (!Recognition) $("mic-hint").textContent = "Browser speech unavailable";
-poll(); setInterval(poll,700);
+drawSphere(); poll(); setInterval(poll,500); setInterval(clock,250);

@@ -32,13 +32,16 @@ class WindowsVoice:
               '-File',str(script),'-WakeWord',wake,'-Confidence',str(confidence)]
         if culture:args+=['-Culture',culture]
         if voice:args+=['-VoiceName',voice]
+        return self._launch(args,30)
+
+    def _launch(self,args,timeout):
         try:
             self.proc=self.popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                                  text=True,encoding='utf8',errors='replace',bufsize=1)
             self.threads=[threading.Thread(target=self._read,args=(self.proc,),daemon=True),
                           threading.Thread(target=self._read_errors,args=(self.proc,),daemon=True)]
             for thread in self.threads:thread.start()
-            event=self._event(30)
+            event=self._event(timeout)
             if event.get('event')!='ready':
                 raise VoiceError(event.get('message','Voice host did not start'))
             return event
@@ -87,12 +90,18 @@ class WindowsVoice:
         if event.get('event')!='spoken':raise VoiceError('Unexpected voice response')
 
     def listen(self, on_event=None):
-        self._send('listen')
+        return self._listen('listen',on_event)
+
+    def listen_once(self, on_event=None):
+        return self._listen('listen_once',on_event)
+
+    def _listen(self,op,on_event):
+        self._send(op)
         while True:
             event=self._event()
+            if on_event:on_event(event)
             if event.get('event')=='wake':
                 print('Wake word heard. Speak your command.',flush=True)
-                if on_event:on_event(event)
             elif event.get('event')=='utterance':return event.get('text','').strip()
             elif event.get('event')=='timeout':return ''
 

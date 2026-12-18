@@ -20,8 +20,12 @@ def wait_for(test,timeout=3):
 
 class Tests(unittest.TestCase):
     def test_http_interface_and_auth(self):
-        hub=Hub();voice=SimpleNamespace(mode=lambda enabled:hub.state(voice='listening' if enabled else 'off'))
-        server=LocalServer(('127.0.0.1',0),handler_for(hub,voice))
+        hub=Hub();modes=[]
+        def mode(enabled,once=False):
+            modes.append((enabled,once));hub.state(voice='listening' if enabled else 'off')
+        voice=SimpleNamespace(mode=mode)
+        speaker=SimpleNamespace(synthesize=lambda text:'YWJj' if text=='hello' else '')
+        server=LocalServer(('127.0.0.1',0),handler_for(hub,voice,speaker))
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
         base='http://127.0.0.1:'+str(server.server_address[1])
@@ -33,7 +37,7 @@ class Tests(unittest.TestCase):
             self.assertIn(hub.token,page);self.assertIn('/app.js',page)
             self.assertIn("frame-ancestors 'none'",r.headers['Content-Security-Policy'])
         with req('/app.js') as r:self.assertIn(b'SpeechRecognition',r.read())
-        with req('/app.css') as r:self.assertIn(b'.layout',r.read())
+        with req('/app.css') as r:self.assertIn(b'.hud',r.read())
         with self.assertRaises(urllib.error.HTTPError) as exc:req('/api/events')
         self.assertEqual(exc.exception.code,403)
         headers={'X-Jarvis-Token':hub.token,'Origin':base}
@@ -44,6 +48,10 @@ class Tests(unittest.TestCase):
             req('/',headers={'Host':'evil.example'})
         self.assertEqual(exc.exception.code,403)
         with req('/api/voice',{'enabled':True},headers) as r:self.assertTrue(json.load(r)['ok'])
+        hub.neural=True
+        with req('/api/talk',{'enabled':True},headers) as r:self.assertTrue(json.load(r)['ok'])
+        self.assertEqual(modes[-1],(True,True))
+        with req('/api/speech-audio',{'text':'hello'},headers) as r:self.assertEqual(json.load(r)['audio'],'YWJj')
         with req('/api/speech',{'enabled':False},headers) as r:self.assertTrue(json.load(r)['ok'])
         with req('/api/task',{'text':'hello','source':'browser'},headers) as r:self.assertEqual(r.status,202)
         with self.assertRaises(urllib.error.HTTPError) as exc:req('/api/task',{'text':'again'},headers)
@@ -96,6 +104,16 @@ class Tests(unittest.TestCase):
         self.addCleanup(thread.join,3);self.addCleanup(hub.stop.set)
         self.assertTrue(job.done.wait(3));self.assertEqual(job.result['answer'],'HELLO')
         self.assertTrue(any(e['kind']=='tool_start' for e in hub.snapshot(0)['events']))
+
+    def test_progress_and_audio_meter(self):
+        hub=Hub();job=hub.submit('work')
+        hub.progress('model_start',{'turn':1})
+        self.assertEqual(hub.snapshot(0)['stage'],'Model reasoning')
+        hub.progress('tool_start',{'name':'read_file'})
+        self.assertEqual(hub.snapshot(0)['stage'],'Running read_file')
+        hub.audio_level(.4);self.assertEqual(hub.snapshot(0)['level'],.4)
+        hub.finish(job,{'status':'verified','answer':'Done'})
+        self.assertEqual(hub.snapshot(0)['stage'],'Idle')
 
     def test_model_start_failure_is_visible(self):
         hub=Hub()

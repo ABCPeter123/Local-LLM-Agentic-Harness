@@ -1,76 +1,91 @@
 # Jarvis local assistant
 
-Jarvis keeps the installed winning model loaded across requests. It uses the
-existing LocalAI runtime and requires no new Python packages. The Windows
-voice host uses installed System.Speech recognition and synthesis.
+Jarvis runs the installed LocalAI model and opens a local command interface.
+The optional neural voice pack adds local English speech recognition and a
+British female Piper voice called Cori.
 
-## Start in your browser
+## Install and start
 
-Stop any previous Jarvis session with Ctrl+C. From the harness checkout in PowerShell
+Stop the previous Jarvis session with Ctrl+C. From the harness checkout in PowerShell
 
 ~~~powershell
 git pull --ff-only
+python jarvis.py --workspace . --allow-commands --allow-web --install-voice
+~~~
+
+The installer creates an isolated environment under E:\LocalAI\jarvis-voice.
+It downloads faster-whisper base.en, Piper Cori high and their dependencies.
+It uses CPU speech inference. If a compatible 64-bit Python 3.11 or 3.12 is
+missing, it attempts a user-scoped Python 3.11 installation through winget.
+The download needs internet access. Once installed, speech runs locally.
+
+On later launches omit --install-voice
+
+~~~powershell
 python jarvis.py --workspace . --allow-commands --allow-web
 ~~~
 
-Jarvis opens the local browser interface at http://127.0.0.1:8765/ . The terminal
-prints the URL if the browser does not open. The page stays available while the
-model loads. Replace the dot with the project directory Jarvis should work on.
-The runtime root defaults to E:\LocalAI. Set --root if yours differs.
+Replace the dot with your project directory. Set --root if LocalAI is installed
+outside E:\LocalAI. The browser opens at http://127.0.0.1:8765/ . The terminal
+prints the URL if it does not open. Press Ctrl+C to stop.
 
-The interface shows model status, voice status, recognized requests, answers,
-and tool activity. Type a request and press Enter, or click Talk and allow
-microphone access. Browser speech may send audio or reply text to the browser
-provider. Chrome and Edge support varies by installation and settings.
+## Voice and controls
 
-Windows wake-word listening starts automatically when available. Say
-"Jarvis," wait for "Yes?", then speak your request. Jarvis confirms the
-recognized command, runs the task, and speaks the answer. The interface
-shows the recognized words. Click Turn off wake word to stop Windows
-listening. Talk switches off Windows listening before starting the browser
-microphone. Speak replies controls spoken answers.
+Say "Hey Jarvis", wait for "Yes?", then speak. You can also say
+"Hey Jarvis, inspect the project" in one sentence. The neural recognizer requires
+the wake phrase at the beginning of the captured utterance. It retries a
+missing command once. Ordinary mentions of Jarvis do not qualify.
 
-The UI binds only to the local computer. To choose another port or skip
-automatic browser opening
+Click Talk for local push-to-talk when the neural pack is installed. This
+turns off wake listening. Click Enable wake word to resume it. The interface
+shows the microphone signal, recognized requests, current model stage,
+elapsed time, tool calls and expandable tool results. Speak replies controls
+answer audio. Browser speech is available as a fallback when the pack is
+missing, and may send audio or text to the browser provider.
 
-~~~powershell
-python jarvis.py --workspace . --allow-commands --allow-web --ui-port 8766 --no-open
-~~~
-
-Use --no-voice to start without Windows wake-word listening. Use --console
-for the older console voice interface, or --text for typed console input.
-Press Ctrl+C in PowerShell to stop Jarvis.
-
-The earlier project planning and approval interface remains available with
-python jarvis_projects.py. It uses the separate project workflow.
-
-The PowerShell launcher opens the same browser interface
-
-~~~powershell
-.\start_jarvis.ps1 -Workspace .
-~~~
-
-The launcher enables terminal commands and public web access. Commands run
-with your account privileges and can access paths outside the workspace.
-Configured MCP tools can also perform external actions.
-
-## Voice setup
-
-Check the Windows speech host without loading the model
+Check the selected voice
 
 ~~~powershell
 python jarvis.py --check-voice
 ~~~
 
-If Windows listening is unavailable, check the Activity panel for the error.
-Install the Windows Speech language feature for your language in Windows
-Settings. Check desktop microphone access and the default microphone and
-speaker. Try an installed culture with --culture en-US. Use --voice-name
-to select an installed speech voice.
+List microphones and select one if the signal stays at zero
 
-The Talk button uses browser speech recognition and requires microphone
-permission. If recognition is unavailable, use Windows wake-word listening
-or type your request. Use --voice-required to exit when Windows voice fails.
+~~~powershell
+& "E:\LocalAI\jarvis-voice\venv\Scripts\python.exe" .\jarvis_audio_host.py --assets "E:\LocalAI\jarvis-voice" --list-devices
+$env:JARVIS_MIC_DEVICE = "1"
+python jarvis.py --workspace . --allow-commands --allow-web
+~~~
+
+Choose an input device index from the list. Check Windows desktop microphone
+permissions if the device cannot open. Without the neural pack Jarvis falls
+back to Windows System.Speech. Use --no-voice to start without wake listening,
+--console for the console voice interface, or --text for typed console input.
+
+The PowerShell launcher opens the same interface
+
+~~~powershell
+.\start_jarvis.ps1 -Workspace .
+~~~
+
+Use --ui-port 8766 if the default port is occupied. Use --no-open to skip
+automatic browser opening. The older project approval interface remains
+available with python jarvis_projects.py.
+
+The interface binds to loopback. Enabled commands run with your account
+privileges and can access paths outside the workspace. Configured MCP tools
+can also perform external actions.
+
+## Voice credits
+
+Cori high is the Piper UK English female voice trained on LibriVox recordings.
+The voice model card lists the recordings as public domain. The installer pins
+the model revision and retains its model card.
+
+https://huggingface.co/rhasspy/piper-voices/blob/3001aba6a7e29fca16fd6174d4fac367951b7929/en/en_GB/cori/high/MODEL_CARD
+
+The speech engine uses Piper and faster-whisper. The recognition model is
+Systran/faster-whisper-base.en.
 
 ## Tools and verification
 
@@ -117,6 +132,4 @@ tools without further prompts.
 Use your actual server command and arguments. MCP calls may have external
 effects. HTTP MCP transports are not supported by this client.
 
-Windows speech and the GPU runtime require validation on your machine. The
-local automated tests exercise the voice protocol, tool loop and stdio MCP
-client with controlled inputs.
+Windows microphone capture, playback and the GPU runtime require validation on your machine. Automated tests exercise segmentation, wake parsing, the voice protocol, tool activity and the tool loop with controlled inputs.

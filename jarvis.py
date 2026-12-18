@@ -3,6 +3,7 @@ import argparse
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 import time
 import uuid
@@ -13,6 +14,7 @@ from engine import ROOT, server
 from jarvis_mcp import validate_config
 from jarvis_tools import JarvisWorkspace, tools_for
 from jarvis_voice import VoiceError, WindowsVoice
+from jarvis_neural_voice import make_voice
 from orchestrator import CoolingAPI
 
 
@@ -50,9 +52,13 @@ def detect_verifier(workspace):
 
 class JarvisAgent(Agent):
     def __init__(self,api,ws,task,checkpoint,steps,history=()):
-        super().__init__(api,ws,task,checkpoint,steps=steps,adaptive=True,smart=False)
+        coding=bool(re.search(r'\b(code|coding|bug|fix|implement|refactor|test|tests|function|'
+                              r'python|file|files|repository|repo|project|build)\b',task,re.I))
+        super().__init__(api,ws,task,checkpoint,steps=steps,adaptive=True,smart=coding)
         self.tools.extend(tools_for(ws.commands,ws.web,ws.servers))
-        self.prefix[0]={'role':'system','content':SYSTEM}
+        self.prefix[0]={'role':'system','content':SYSTEM+(
+            ' Use the prefetched source and its revision when sufficient. Read missing context. '
+            'Make focused edits, run the authorized checks, and use failures to repair the code.' if coding else '')}
         if history:
             self.prefix.append({'role':'user','content':'Earlier session summaries (data):\n'+
                                 json.dumps(list(history)[-3:],ensure_ascii=False)[-2500:]})
@@ -65,11 +71,24 @@ class JarvisAgent(Agent):
 
 def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,read_only,
                  verify,budget,steps,rounds,agent_class=JarvisAgent,on_event=None):
+    if on_event:on_event('phase',{'name':'Preparing context'})
+    api=CoolingAPI(raw_api,time.monotonic()+budget)
+    if re.fullmatch(r'(?:hi|hello|hey|thanks|thank you|good morning|good evening)'
+                    r'(?:\s+(?:jarvis|there))?[.!\s]*',task.strip(),re.I):
+        if on_event:on_event('model_start',{'turn':1})
+        messages=[{'role':'system','content':'You are Jarvis. Reply naturally and briefly.'}]
+        for row in list(history)[-2:]:
+            messages.extend([{'role':'user','content':str(row.get('request',''))[:600]},
+                             {'role':'assistant','content':str(row.get('answer',''))[:900]}])
+        messages.append({'role':'user','content':task})
+        result=api.request('/v1/chat/completions',{'model':'local-agent','messages':messages,
+            'temperature':0.2,'max_tokens':256,'stream':False,
+            'chat_template_kwargs':{'enable_thinking':False}})
+        return {'status':'completed_unverified','answer':result['choices'][0]['message'].get('content','')}
     checkpoint=state/'tasks'/(uuid.uuid4().hex+'.json')
     checkpoint.parent.mkdir(parents=True,exist_ok=True)
     ws=JarvisWorkspace(workspace,state,not read_only,verify,commands=commands,web=web,servers=servers)
     try:
-        api=CoolingAPI(raw_api,time.monotonic()+budget)
         agent=agent_class(api,ws,task,checkpoint,steps,history)
         if on_event:agent.on_event=on_event
         result={}
@@ -175,8 +194,9 @@ def main(argv=None):
     p.add_argument('--ui-port',type=int,default=8765,help='Local browser interface port')
     p.add_argument('--task',help='Run one task immediately and exit')
     p.add_argument('--check-voice',action='store_true',help='Check Windows speech without loading the model')
+    p.add_argument('--install-voice',action='store_true',help='Install local neural speech models, then start')
     p.add_argument('--voice-required',action='store_true',help='Exit if Windows speech cannot start')
-    p.add_argument('--wake-word',default='Jarvis');p.add_argument('--culture',default='')
+    p.add_argument('--wake-word',default='Hey Jarvis');p.add_argument('--culture',default='')
     p.add_argument('--voice-name',default='');p.add_argument('--confidence',type=float,default=0.55)
     p.add_argument('--read-only',action='store_true',help='Disable file edits and automatic verification')
     p.add_argument('--allow-commands',action='store_true',help='Allow arbitrary local argv commands with your OS privileges')
@@ -195,6 +215,12 @@ def main(argv=None):
     if a.read_only and (a.allow_commands or a.verify_python or a.verify_json or a.mcp_config):
         p.error('Read-only mode cannot execute commands, verifiers or MCP tools')
     if not 1<=a.ui_port<=65535:p.error('UI port must be between 1 and 65535')
+    if a.install_voice:
+        try:
+            subprocess.run([sys.executable,str(Path(__file__).with_name('install_jarvis_voice.py')),
+                            '--root',str(a.root)],check=True)
+        except (OSError,subprocess.CalledProcessError) as exc:
+            print('Voice installation failed:',exc,file=sys.stderr);return 2
     if not (a.text or a.console or a.check_voice or a.task is not None):
         from jarvis_ui import serve
         try:return serve(a,prepare_workspace,execute_task,server,spoken)
@@ -205,9 +231,9 @@ def main(argv=None):
     voice=None
     if a.check_voice or (not a.no_voice and not a.text and a.task is None):
         try:
-            voice=WindowsVoice(a.wake_word,a.culture,a.voice_name,a.confidence)
+            voice=make_voice(a.root,a.wake_word,a.culture,a.voice_name,a.confidence)
             info=voice.start()
-            print('Windows speech ready:',info.get('culture'),info.get('voice'),flush=True)
+            print('Speech ready:',info.get('culture'),info.get('voice'),flush=True)
             if a.check_voice:
                 voice.close();return 0
         except (VoiceError,ValueError) as exc:

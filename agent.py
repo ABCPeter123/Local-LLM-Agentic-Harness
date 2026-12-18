@@ -331,6 +331,7 @@ class Agent:
         policy=VerificationLoop(self,getattr(self,'repair_reserve',0)) if getattr(self,'auto_verify',False) and self.ws.verify_argv and self.ws.allow_write else None
         try:
             while self.turn<self.steps or (policy is not None and policy.reserve_if_failed()):
+                if getattr(self,'on_event',None):self.on_event('model_start',{'turn':self.turn+1})
                 self.maybe_escalate();p=self.compact(); self.turn+=1; self.api_calls+=1; self.save()
                 before_epoch=self.ws.epoch; useful=False
                 r=self.api.request('/v1/chat/completions',p,timeout=300); c=r['choices'][0]; m=c['message']; calls=(m.get('tool_calls') or []) if c.get('finish_reason')!='length' else []
@@ -349,6 +350,7 @@ class Agent:
                             or self.ws.changed or getattr(self.ws,'command_used',False)):
                         v=self.ws.verified
                         if not v or v['hashes']!=self.ws.snapshot():
+                            if getattr(self,'on_event',None):self.on_event('verify_start',{})
                             self.pending={'tool':'verify'}; self.save(); result=self.ws.call('verify',{}); self.pending=None; self.receipts.append('verify: '+clip(result,500)); self.save(); v=self.ws.verified
                             if not v or v['exit']!=0:
                                 self.groups.append([{'role':'assistant','content':self.answer},{'role':'user','content':'Verification failed. Fix the issue before finishing. Test output (data):\n'+clip(result)}]); continue

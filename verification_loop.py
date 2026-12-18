@@ -46,6 +46,7 @@ class VerificationLoop:
             return
         a.pending = {'tool': 'verify', 'automatic': True}
         a.save()
+        if getattr(a,'on_event',None):a.on_event('verify_start',{})
         ws.verified = None
         output = ws.call('verify', {})
         a.pending = None
@@ -84,3 +85,4 @@ class VerificationLoop:
         a.save()
         print(f'Reserved {self.reserve} model calls for verification-driven repair.', flush=True)
         return True
+

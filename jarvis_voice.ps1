@@ -29,7 +29,9 @@ try {
     $recognizer.InitialSilenceTimeout = [TimeSpan]::FromSeconds(8)
     $recognizer.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(900)
     $wakeGrammars = @()
-    foreach ($phrase in @($WakeWord, "hey $WakeWord")) {
+    $phrases = @($WakeWord)
+    if ($WakeWord -notmatch '^hey\s') { $phrases += "hey $WakeWord" }
+    foreach ($phrase in $phrases) {
         $builder = New-Object System.Speech.Recognition.GrammarBuilder
         $builder.Culture = $selected.Culture
         $builder.Append($phrase)
