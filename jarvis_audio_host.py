@@ -46,29 +46,49 @@ def resample_frame(frame,rate):
     return np.interp(np.arange(count)*rate/16000,np.arange(len(frame)),frame).astype('float32')
 
 
+class AudioDeviceError(RuntimeError):
+    pass
+
+
 class Microphone:
     """Keep capturing while recognition runs so the start of a command is retained."""
     def __init__(self,device=None):
         self.device=device;self.frames=queue.Queue(maxsize=500);self.stream=None
+        self.last_callback=0;self.dropped_frames=0;self.input_overflows=0
     def __enter__(self):
         import sounddevice as sd
-        self.rate=input_rate(sd,self.device)
+        try:self.rate=input_rate(sd,self.device)
+        except Exception as exc:raise AudioDeviceError('Microphone configuration unavailable: '+str(exc)) from exc
         def callback(indata,frames,when,status):
+            self.last_callback=time.monotonic()
+            if getattr(status,'input_overflow',False):self.input_overflows+=1
             item=(resample_frame(indata[:,0].copy(),self.rate),time.monotonic())
             try:self.frames.put_nowait(item)
             except queue.Full:
+                self.dropped_frames+=1
                 try:self.frames.get_nowait()
                 except queue.Empty:pass
                 try:self.frames.put_nowait(item)
                 except queue.Full:pass
-        self.stream=sd.InputStream(samplerate=self.rate,channels=1,dtype='float32',
-                                   blocksize=round(self.rate*.03),device=self.device,callback=callback)
-        self.stream.start();return self
+        try:
+            self.stream=sd.InputStream(samplerate=self.rate,channels=1,dtype='float32',
+                                       blocksize=round(self.rate*.03),device=self.device,callback=callback)
+            self.last_callback=time.monotonic();self.stream.start()
+        except Exception as exc:
+            if self.stream:self.stream.close()
+            raise AudioDeviceError('Microphone could not open: '+str(exc)) from exc
+        return self
     def __exit__(self,*exc):
-        if self.stream:self.stream.stop();self.stream.close()
+        if self.stream:
+            try:self.stream.stop()
+            except Exception:pass
+            finally:self.stream.close()
     def read(self):
         try:return self.frames.get(timeout=.25)[0]
-        except queue.Empty:return None
+        except queue.Empty:
+            if self.stream and (not self.stream.active or time.monotonic()-self.last_callback>2):
+                raise AudioDeviceError('Microphone stream stopped receiving audio')
+            return None
     def pending_speech(self):
         import numpy as np
         with self.frames.mutex:
@@ -102,13 +122,32 @@ def capture(device=None,wait=15,on_level=lambda level:None,*,mic=None,on_partial
                 on_level(0);return None
 
 
-def transcribe(model,audio,wake=False):
+def transcribe(model,audio,wake=False,*,cancel=None):
     if audio is None:return ''
     options={'language':'en','beam_size':1 if wake else 2,
              'condition_on_previous_text':False,'vad_filter':False,'without_timestamps':True}
     if wake:options['temperature']=0.0
     segments,_=model.transcribe(audio,**options)
+    if cancel:
+        def until_cancelled():
+            for segment in segments:
+                if cancel.is_set():break
+                yield segment
+        return usable_segments(until_cancelled())
     return usable_segments(segments)
+
+
+def with_microphone_retry(operation,cancel,emit_event=emit):
+    """Reopen a disconnected input device a bounded number of times."""
+    for attempt in range(3):
+        try:return operation()
+        except AudioDeviceError as exc:
+            if cancel and cancel.is_set():emit_event('cancelled');return
+            if attempt==2:raise
+            emit_event('transcript_status',status='reconnecting',message=str(exc))
+            if cancel:
+                if cancel.wait(.5*(attempt+1)):emit_event('cancelled');return
+            else:time.sleep(.5*(attempt+1))
 
 
 def wake_chime():
@@ -257,11 +296,12 @@ def main():
                     frame=mic.read()
                     if frame is not None:levels.append(float(np.sqrt(np.mean(frame*frame))))
             emit('probe',sample_rate=rate,frames=len(levels),rms_peak=max(levels,default=0),
-                 rms_mean=sum(levels)/max(1,len(levels)))
+                 rms_mean=sum(levels)/max(1,len(levels)),dropped_frames=mic.dropped_frames,
+                 input_overflows=mic.input_overflows)
             return 0
         from faster_whisper import WhisperModel
         model=WhisperModel(str(a.assets/'whisper'),device='cpu',compute_type='int8',
-                           cpu_threads=min(3,os.cpu_count() or 2),local_files_only=True)
+                           cpu_threads=min(3,os.cpu_count() or 2),num_workers=2,local_files_only=True)
         wake_model=None
         if enhanced(a.assets):
             from vosk import Model,SetLogLevel
@@ -279,16 +319,13 @@ def main():
                 if op=='listen':
                     if wake_model:
                         from jarvis_live_audio import listen_conversation
-                        try:
-                            listen_conversation(model,wake_model,a.wake,device,cancel,
-                                microphone=Microphone,transcribe=transcribe,emit=emit,followup=followup)
-                        except ValueError:
-                            listen(model,voice,a.wake,device,cancel)
+                        with_microphone_retry(lambda:listen_conversation(model,wake_model,a.wake,device,cancel,
+                            microphone=Microphone,transcribe=transcribe,emit=emit,followup=followup),cancel)
                     else:listen(model,voice,a.wake,device,cancel)
                 elif op=='listen_once':
                     from jarvis_live_audio import listen_once_live
-                    listen_once_live(model,device,cancel,microphone=Microphone,
-                                     transcribe=transcribe,emit=emit)
+                    with_microphone_retry(lambda:listen_once_live(model,device,cancel,microphone=Microphone,
+                                     transcribe=transcribe,emit=emit),cancel)
                 elif op=='say':
                     if voice is None:
                         from piper_tts import PiperVoice

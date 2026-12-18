@@ -4,6 +4,41 @@ Jarvis runs the installed LocalAI model and opens a local command interface.
 The optional voice pack adds local English speech recognition, wake detection and
 Kokoro speech with selectable female voices.
 
+## V18 reliability and research
+
+The command center shows the current phase, actual tool and model call counts,
+and the latest measured decode rate during pauses. The chat shows recent major
+changes and checks. The operational log retains detailed tool activity.
+
+Live and final speech use the same Whisper settings. A preview stops when the
+utterance ends, and the final pass can use a second recognition worker. The
+microphone reopens up to three times after a stream failure. Check the input
+device and dropped frames with
+
+~~~powershell
+python jarvis.py --check-microphone
+~~~
+
+Public search uses Brave and Tavily when their API keys are configured in the
+environment. Set `BRAVE_SEARCH_API_KEY` or `TAVILY_API_KEY` before launching.
+The `JARVIS_` prefix is also supported. Keep keys outside the repository. API
+usage and charges depend on your provider account. Without keys, Jarvis uses
+public search and news feeds. Recent news requires a publication date within
+seven days. If no dated results are available, Jarvis reports that it could not
+verify recent news.
+
+For independent investigations, `delegate_research` runs up to three read-only
+agents. They share the loaded model and serialize inference on its single slot.
+Their file and web work can overlap. The main agent handles edits and checks.
+Use `--allow-commands` to enable local commands and tests. Desktop control is
+available with `--allow-desktop`.
+
+Run the focused regression tests with
+
+~~~powershell
+python -m unittest test_jarvis_v18 test_jarvis_v17 test_jarvis_audio test_jarvis_ui
+~~~
+
 ## V13 command center
 
 Install the enhanced voice pack once after updating the repository. The installer

@@ -139,17 +139,22 @@ export function GitGraph({git,selected,inspect}){
 
 export function MissionRail({state,task,Icon,Spark}){
   const steps=task?.steps||[],recent=steps.slice(-2),m=state.metrics||{};
+  const rate=m.decode_tps??state.last_decode?.value??0;
+  const estimated=m.decode_tps!=null?m.decode_estimated:state.last_decode?.estimated;
   return <aside className="mission-rail">
     <div className="rail-head"><span className="eyebrow">LIVE TELEMETRY</span><i className={state.busy?'rail-live active':'rail-live'}/></div>
     <div className="rail-stage"><span className="rail-icon"><Icon name="pulse" size={18}/></span>
-      <div><small>Current phase</small><strong>{state.busy?(state.stage||'Working'):'Standing by'}</strong></div></div>
+      <div><small>Current phase</small><strong>{state.busy?(state.stage||'Working'):'Standing by'}</strong>
+        {state.busy&&state.phase_started&&<small>{Math.max(0,Math.floor(Date.now()/1000-state.phase_started))}s in phase</small>}</div></div>
     <div className="rail-divider"/>
-    <div className="rail-stat"><span>Tool actions</span><b>{steps.length}</b></div>
+    <div className="rail-stat"><span>Tool calls</span><b>{state.tool_actions||0}</b></div>
+    <div className="rail-stat"><span>Model calls</span><b>{state.model_calls||0}</b></div>
+    {state.active_subagents>0&&<div className="rail-stat"><span>Research agents</span><b>{state.active_subagents}</b></div>}
     <div className="rail-stat"><span>Output tokens</span><b>{m.tokens||0}</b></div>
-    <div className="rail-stat"><span>Decode rate</span><b>{m.decode_tps==null?'--':(m.decode_estimated?'~':'')+Number(m.decode_tps).toFixed(1)+' t/s'}</b></div>
+    <div className="rail-stat"><span>{m.decode_tps==null?'Last decode rate':'Decode rate'}</span><b>{(estimated?'~':'')+Number(rate).toFixed(1)+' t/s'}</b></div>
     <div className="rail-wave"><Spark values={(state.speed_history||[]).map(x=>x.decode)} height={30}/></div>
     <div className="rail-divider"/>
-    <div className="eyebrow">RECENT ACTIONS</div>
+    <div className="eyebrow">LATEST MILESTONES</div>
     {recent.length?recent.map((s,i)=><div className="rail-action" key={i}><i className={s.error?'bad':s.finished?'ok':''}/><span>{s.label}{s.target&&<small>{s.target}</small>}</span></div>):
       <p className="visual-hint">Actions appear as Jarvis uses tools.</p>}
   </aside>

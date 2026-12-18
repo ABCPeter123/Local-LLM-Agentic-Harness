@@ -39,6 +39,10 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
            spec('inspect_api','Read public Python function signatures and class methods without executing the module.',{'path':'string'},['path']),
            spec('list_capabilities','List enabled tools, configured MCP servers and built-in workflows.',{},[]),
            spec('email_status','Check which email accounts are configured and can send.',{},[])]
+    research=spec('delegate_research','Assign up to three independent read-only research questions to local agents. Use for complex work with separable investigation.',
+                  {'questions':'array'},['questions'])
+    research['function']['parameters']['properties']['questions']['items']={'type':'string'}
+    tools.append(research)
     from jarvis_connectors import email_availability
     email=email_availability(servers or {})
     if any(p['send_enabled'] for p in email.values()):
@@ -53,7 +57,7 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
         tools.append(spec('run_powershell','Run a PowerShell script with the user account privileges. The working directory may be an absolute path such as E:\\LocalAI.',
                           {'script':'string','cwd':'string','timeout':'integer'},['script']))
     if web:
-        tools.extend([spec('web_search','Search the public web for a query.',{'query':'string'},['query']),
+        tools.extend([spec('web_search','Search public web sources. Recent and news queries require dated results.',{'query':'string'},['query']),
                       spec('web_fetch','Read text from a public HTTP or HTTPS page.',{'url':'string'},['url'])])
     if desktop:
         tools.extend([
@@ -119,27 +123,27 @@ def fetch(url):
 
 def search_links(query):
     if not isinstance(query,str) or not query.strip() or len(query)>300:raise ValueError('Invalid search query')
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from jarvis_web_search import row,rank_results
+    import xml.etree.ElementTree as ET
     params=urllib.parse.urlencode({'q':query})
-    page=Page()
-    try:page.feed(fetch('https://html.duckduckgo.com/html/?'+params))
-    except (OSError,ValueError):pass
-    results=[]
-    for link in page.links[:8]:
-        url=urllib.parse.urljoin('https://duckduckgo.com',link['url'])
-        dest=urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('uddg',[url])[0]
-        if urllib.parse.urlsplit(dest).scheme in ('http','https'):
-            results.append({'title':link['title'].strip()[:200],'url':dest})
-    if not results:
-        # Bing's RSS format is useful when the HTML endpoint blocks requests.
-        import xml.etree.ElementTree as ET
-        try:
-            root=ET.fromstring(fetch('https://www.bing.com/search?'+params+'&format=rss'))
-            for item in root.findall('.//item')[:8]:
-                url=item.findtext('link','')
-                if urllib.parse.urlsplit(url).scheme in ('http','https'):
-                    results.append({'title':item.findtext('title','')[:200],'url':url})
-        except (OSError,ValueError,ET.ParseError):pass
-    return results
+    def duckduckgo():
+        page=Page();page.feed(fetch('https://html.duckduckgo.com/html/?'+params));results=[]
+        for link in page.links[:10]:
+            url=urllib.parse.urljoin('https://duckduckgo.com',link['url'])
+            dest=urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('uddg',[url])[0]
+            results.append(row(link['title'].strip(),dest,provider='duckduckgo'))
+        return results
+    def bing():
+        root=ET.fromstring(fetch('https://www.bing.com/search?'+params+'&format=rss'))
+        return [row(i.findtext('title'),i.findtext('link'),i.findtext('description'),
+                    i.findtext('pubDate'),'bing') for i in root.findall('.//item')[:10]]
+    lists=[]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for future in as_completed([pool.submit(duckduckgo),pool.submit(bing)]):
+            try:lists.append(future.result())
+            except (OSError,ValueError,ET.ParseError):pass
+    return rank_results(lists,False)
 
 
 class JarvisWorkspace(Workspace):
@@ -154,6 +158,9 @@ class JarvisWorkspace(Workspace):
                                 Path(self.verify_argv[1]).name=='jarvis_verify.py')
 
     def _call(self,n,a):
+        if n=='delegate_research':
+            if not getattr(self,'research',None):raise ValueError('Research agents are unavailable in this session')
+            return json.dumps(self.research.run(a['questions']),ensure_ascii=False)
         if n=='email_status':
             from jarvis_connectors import email_availability
             return json.dumps({'accounts':email_availability(self.servers),
@@ -195,7 +202,7 @@ class JarvisWorkspace(Workspace):
             report=capability_report(self.allow_write,bool(self.verify_argv),self.commands,self.web,self.servers)
             return json.dumps({'tools':[t['name'] for t in report['tools']],
                                'mcp_servers':report['mcp_servers'],'workflows':report['workflows'],
-                               'skills':report['skills']},ensure_ascii=False)
+                               'skills':report['skills'],'web_providers':report['web_providers']},ensure_ascii=False)
         if n=='system_info':
             return json.dumps({'platform':platform.platform(),'python':sys.version.split()[0],
                                'workspace':str(self.root),'commands':self.commands,'web':self.web,
@@ -284,7 +291,9 @@ class JarvisWorkspace(Workspace):
             return f'exit={code}\n'+text+('\nRecovery: '+hint if hint else '')
         if n in ('web_search','web_fetch'):
             if not self.web:raise ValueError('Web access is disabled')
-            if n=='web_search':return json.dumps(search_links(a['query']),ensure_ascii=False)
+            if n=='web_search':
+                from jarvis_web_search import search
+                return json.dumps(search(a['query'],search_links),ensure_ascii=False)
             text=fetch(a['url']);page=Page();page.feed(text)
             return clip(' '.join(''.join(page.text).split()),6000)
         if n in ('desktop_inspect','desktop_action'):

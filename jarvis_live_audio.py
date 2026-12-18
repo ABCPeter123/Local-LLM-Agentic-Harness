@@ -1,6 +1,7 @@
 """Local speech capture with revisable Whisper previews and a full-utterance final pass."""
 import threading
 import time
+import inspect
 
 from jarvis_audio_core import Segmenter, split_wake, unfinished_command
 
@@ -9,7 +10,10 @@ class LiveWhisper:
     """Run one preview at a time. Replace queued audio with the newest snapshot."""
     def __init__(self, model, transcribe, display, status=lambda value:None):
         self.model=model;self.transcribe=transcribe;self.display=display;self.status=status
+        try:self.can_cancel='cancel' in inspect.signature(transcribe).parameters
+        except (TypeError,ValueError):self.can_cancel=False
         self.condition=threading.Condition();self.pending=None;self.closed=False
+        self.cancel=threading.Event()
         self.last_duration=0;self.thread=threading.Thread(target=self._run,daemon=True)
         self.thread.start()
 
@@ -30,7 +34,8 @@ class LiveWhisper:
                 if self.closed:return
                 frames,self.pending=self.pending,None
             try:
-                text=self.transcribe(self.model,np.concatenate(frames),False)
+                options={'cancel':self.cancel} if self.can_cancel else {}
+                text=self.transcribe(self.model,np.concatenate(frames),False,**options)
             except Exception:
                 with self.condition:
                     if not self.closed:self.status('unavailable')
@@ -42,8 +47,9 @@ class LiveWhisper:
 
     def close(self):
         with self.condition:
-            self.closed=True;self.pending=None;self.condition.notify()
-        self.thread.join()
+            self.closed=True;self.pending=None;self.cancel.set();self.condition.notify()
+        # Final recognition can use the second model worker while a preview stops.
+        self.thread.join(timeout=.15)
 
 
 def listen_conversation(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,followup=None):

@@ -109,7 +109,7 @@ class Tests(unittest.TestCase):
     def test_progress_and_audio_meter(self):
         hub=Hub();job=hub.submit('work')
         hub.progress('model_start',{'turn':1})
-        self.assertEqual(hub.snapshot(0)['stage'],'Generating response')
+        self.assertEqual(hub.snapshot(0)['stage'],'Processing prompt')
         hub.progress('tool_start',{'name':'read_file','target':'agent.py'})
         self.assertEqual(hub.snapshot(0)['stage'],'Reading agent.py')
         hub.audio_level(.4);self.assertEqual(hub.snapshot(0)['level'],.4)

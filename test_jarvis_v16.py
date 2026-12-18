@@ -168,8 +168,14 @@ class IntegrationTests(unittest.TestCase):
 
     def test_search_falls_back_to_rss(self):
         rss='<rss><channel><item><title>Example</title><link>https://example.org/</link></item></channel></rss>'
-        with patch('jarvis_tools.fetch',side_effect=[OSError('blocked'),rss]):
-            self.assertEqual(search_links('example'),[{'title':'Example','url':'https://example.org/'}])
+        def fetch(url):
+            if 'duckduckgo' in url:raise OSError('blocked')
+            return rss
+        with patch('jarvis_tools.fetch',side_effect=fetch):
+            results=search_links('example')
+        self.assertEqual(len(results),1)
+        self.assertEqual((results[0]['title'],results[0]['url'],results[0]['provider']),
+                         ('Example','https://example.org/','bing'))
 
     def test_speech_prewarm_reuses_audio(self):
         from jarvis_speech_output import SpeechOutput

@@ -177,7 +177,9 @@ class Workspace:
             return result
         if n in ('edit_file','write_file'):
             if not self.allow_write: raise ValueError('Read-only task; use --write to authorize edits')
-            p=self.path(a['path']); rel=str(p.relative_to(self.root))
+            p=self.path(a['path']); relative=p.relative_to(self.root);rel=relative.as_posix()
+            # Preserve keys from checkpoints created with Windows separators.
+            if rel not in self.changed and str(relative) in self.changed:rel=str(relative)
             if n=='edit_file':
                 b,t=self.read(p)
                 if self.read_hash.get(str(p))!=digest(b): raise ValueError('Read current file before editing')
@@ -468,7 +470,8 @@ class Agent:
                     if not str(result).startswith(('ERROR','Repeated','No matches','No ranked','(empty)')) and self.seen.get(key,0)==1 and (not self.smart or not str(result).startswith(('No matching notes.','Denied.','Plan recorded:'))):useful=True
                     self.receipts.append(f'{n}: {clip(str(result),350)}'); print(f'[{self.turn}] {n}: {preview(str(result))}',flush=True)
                     if getattr(self,'on_event',None):self.on_event('tool_result',{'name':n,'target':target,'result':clip(str(result),1600)})
-                    group.append({'role':'tool','tool_call_id':call.get('id',f'call_{self.turn}_{i}'),'content':clip(str(result))})
+                    group.append({'role':'tool','tool_call_id':call.get('id',f'call_{self.turn}_{i}'),
+                                  'content':clip(str(result),7500 if n in ('delegate_research','web_search') else 2800)})
                     # Store successful receipts after each call. A crash before saving is marked pending.
                     self.save()
                 self.stalls=0 if useful or self.ws.epoch!=before_epoch else self.stalls+1

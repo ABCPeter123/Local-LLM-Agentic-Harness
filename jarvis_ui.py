@@ -30,6 +30,7 @@ ASSETS=Path(__file__).resolve().parent
 FILES={'/':('jarvis_ui.html','text/html; charset=utf-8'),
        '/app.js':('jarvis_react.js','text/javascript; charset=utf-8'),
        '/app.css':('jarvis_react.css','text/css; charset=utf-8')}
+MILESTONES={'edit_file','write_file','verify','send_email','set_plan','delegate_research'}
 
 
 class Job:
@@ -54,13 +55,16 @@ class Hub:
         self.token=secrets.token_urlsafe(32)
         self.preview_token=secrets.token_urlsafe(32);self.workspace=None
         self.metrics={'tokens':0,'seconds':0};self.total_tokens=0;self.draft=''
+        self.last_decode=None;self.tool_actions=0;self.model_calls=0;self.subagents=set()
+        self.phase_started=None
         self.preview=None;self.turn_tokens=0;self.session_tokens=0;self.session_total=0;self.speed_history=deque(maxlen=240);self.profile={};self.monitor=None
     def event(self,kind,data=None):
         with self.lock:
             self.seq+=1
             row={'id':self.seq,'kind':kind,'data':data or {},'time':time.time()}
             self.events.append(row)
-            if self.operation_log and kind in ('user','answer','tool_start','tool_result','phase','notice'):
+            if self.operation_log and kind in ('user','answer','tool_start','tool_result','phase','notice',
+                                              'subagent_start','subagent_done','subagent_model','subagent_tool'):
                 try:
                     with self.operation_log.open('a',encoding='utf8') as log:
                         log.write(json.dumps(row,ensure_ascii=False)+'\n')
@@ -69,7 +73,7 @@ class Hub:
         with self.lock:
             for key,value in changes.items():setattr(self,key,value)
             self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
-    def snapshot(self,after):
+    def snapshot(self,after,compact=False):
         with self.lock:
             return {'version':VERSION,'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
                     'workspace':str(self.workspace or ''),'native_audio':bool(self.speech),
@@ -80,13 +84,17 @@ class Hub:
                     'neural':self.neural,'session_tokens':self.session_tokens,'profile':self.profile,
                     'speed_history':list(self.speed_history)[-80:],
                     'voice_mode':self.voice_mode,'metrics':self.metrics,'draft':self.draft,'preview':self.preview,
+                    'last_decode':self.last_decode,'tool_actions':self.tool_actions,'model_calls':self.model_calls,
+                    'active_subagents':len(self.subagents),'phase_started':self.phase_started,
                     'transcript':self.transcript,'transcript_status':self.transcript_status,'source_view':self.source_view,
                     'desktop_frame':self.desktop_frame,
                     'speaking':bool(self.speech and self.speech.play_active),'barge_enabled':self.barge_enabled,
                     'approval':self.approval_request['public'] if self.approval_request else None,
                     'draft_url':('/preview/'+self.preview_token+'/_draft' if self.busy and
                         '<body' in self.draft.lower() and '</style>' in self.draft.lower() else ''),
-                    'events':[e for e in self.events if e['id']>after]}
+                    'events':[e for e in self.events if e['id']>after and (not compact or
+                        e['kind'] in ('user','answer','notice','workspace') or
+                        (e['kind'] in ('tool_start','tool_result') and e['data'].get('name') in MILESTONES))]}
     def submit(self,text,source='text',checkpoint=None):
         if not isinstance(text,str) or not text.strip() or len(text)>12000:
             raise ValueError('Enter a request of up to 12000 characters.')
@@ -96,6 +104,7 @@ class Hub:
             if self.busy:raise ValueError('Jarvis is working on another request.')
             if self.recovery and source!='recovery':raise ValueError('Resume or discard the saved task first.')
             job=Job(text,source);self.busy=True;self.started=time.time();self.stage='Request received'
+            self.tool_actions=0;self.model_calls=0;self.subagents.clear();self.phase_started=self.started
             job.checkpoint=checkpoint;self.current_job=job
             if self.speech and source!='recovery':job.speech_generation=self.speech.begin(self.ack_enabled and source!='text')
             self.session_total+=self.turn_tokens;self.turn_tokens=0
@@ -115,6 +124,7 @@ class Hub:
                 if result.get('status')=='incomplete':answer='The task is incomplete. '+answer
                 self.speech.reply(answer,job.speech_generation)
             self.busy=False;self.stage='Idle';self.level=0;self.state();job.done.set()
+            self.subagents.clear();self.phase_started=None
             self.current_job=None
 
     def stop_task(self):
@@ -126,13 +136,18 @@ class Hub:
 
     def progress(self,kind,data):
         with self.lock:
+            previous_stage=self.stage
             if kind=='model_metrics':
                 tokens=max(0,int(data.get('tokens',0)))
                 self.turn_tokens=tokens
                 self.session_tokens=self.session_total+tokens
                 if isinstance(data.get('decode_tps'),(int,float)):
+                    self.last_decode={'value':data['decode_tps'],'estimated':data.get('decode_estimated',True),
+                                      'time':time.time()}
                     self.speed_history.append({'time':time.time(),'decode':data['decode_tps'],
                                                'estimated':data.get('decode_estimated',True)})
+                if tokens and self.stage=='Processing prompt':
+                    self.stage='Generating response';self.phase_started=time.time()
                 self.metrics={'tokens':self.total_tokens+self.turn_tokens,
                     **{k:data.get(k) for k in ('decode_tps','decode_estimated','prefill_tps','request_tps','seconds')}}
                 return
@@ -146,11 +161,12 @@ class Hub:
                 self.draft=plain_response(data.get('text',''))[-16000:];return
             if kind=='phase':self.stage=data.get('name','Working')
             elif kind=='model_start':
-                self.stage='Generating response'
+                self.stage='Processing prompt';self.model_calls+=1
                 self.total_tokens+=self.turn_tokens;self.session_total+=self.turn_tokens;self.turn_tokens=0
                 self.metrics={'tokens':self.total_tokens,'seconds':0}
                 self.draft=''
             elif kind=='tool_start':
+                self.tool_actions+=1
                 label={'read_file':'Reading','edit_file':'Editing','write_file':'Creating',
                        'search':'Searching','locate':'Locating source','list_files':'Listing files',
                        'verify':'Verifying changes','run_command':'Running command',
@@ -158,13 +174,20 @@ class Hub:
                        'runtime_inventory':'Checking installed runtimes','web_search':'Searching web',
                        'web_fetch':'Reading web page'}.get(data.get('name'),'Running '+str(data.get('name','tool')))
                 self.stage=(label+' '+str(data.get('target',''))).strip()
-                if data.get('name') in ('read_file','edit_file') and self.workspace:
+                if data.get('name')=='edit_file' and self.workspace:
                     try:
                         view=self.source_views.update(self.workspace,data.get('target',''))
                         if data.get('name')=='edit_file':self.source_view=view
                     except (OSError,ValueError):pass
             elif kind=='verify_start':self.stage='Checking changes'
-            if kind=='tool_result' and data.get('name') in ('read_file','edit_file','write_file'):
+            elif kind=='subagent_start':
+                self.subagents.add(data.get('index'));self.stage='Research agents working'
+            elif kind=='subagent_model':self.model_calls+=1
+            elif kind=='subagent_tool':self.tool_actions+=1
+            elif kind=='subagent_done':
+                self.subagents.discard(data.get('index'))
+                if not self.subagents:self.stage='Reviewing research'
+            if kind=='tool_result' and data.get('name') in ('edit_file','write_file'):
                 if self.workspace and not str(data.get('result','')).startswith('ERROR'):
                     try:
                         view=self.source_views.update(self.workspace,data.get('target',''))
@@ -185,6 +208,7 @@ class Hub:
                     self.preview={'path':entry,'url':'/preview/'+self.preview_token+'/'+quote(entry,safe='/')+
                                   '?v='+str(self.seq+1)}
                     self.event('preview',self.preview)
+            if self.stage!=previous_stage:self.phase_started=time.time()
             self.event(kind,data)
 
     def approve_external(self,server,tool,arguments,cancel):
@@ -416,7 +440,7 @@ def handler_for(hub,voice,speaker=None):
             if url.path=='/api/events':
                 try:after=max(0,int(parse_qs(url.query).get('after',['0'])[0]))
                 except ValueError:return self.send(400,{'error':'Invalid cursor'})
-                return self.send(200,hub.snapshot(after))
+                return self.send(200,hub.snapshot(after,compact=True))
             if url.path=='/api/desktop-frame':
                 with hub.lock:prepared=hub.prepared
                 if not prepared or not hub.desktop_frame:return self.send(404,{'error':'No desktop frame'})

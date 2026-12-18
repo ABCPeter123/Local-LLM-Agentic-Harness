@@ -133,10 +133,10 @@ const Trace=React.memo(function Trace({task,preview,draftUrl,draft,stage,sourceV
   const [open,setOpen]=useState(true),[source,setSource]=useState(false);
   if(task.done&&!task.steps.length&&!preview&&!draftUrl&&!draft&&!sourceView&&!desktopFrame)return null;
   return <article className="trace">
-    <button className="trace-head" onClick={()=>setOpen(!open)}><span className={'trace-indicator '+(task.done?'done':'running')}/><span className="trace-title">Recent changes and checks</span><span className="trace-count">Latest {Math.min(3,task.steps.length)}</span><Icon name="arrow" size={15}/></button>
+    <button className="trace-head" onClick={()=>setOpen(!open)}><span className={'trace-indicator '+(task.done?'done':'running')}/><span className="trace-title">Recent changes and checks</span><Icon name="arrow" size={15}/></button>
     {open&&<div className="trace-body">
       {!task.done&&<div className="trace-stage"><span className="live-mark"/> {stage||'Preparing context'}</div>}
-      {task.steps.length?task.steps.slice(-3).map((s,i)=><details className="trace-step" key={i}>
+      {task.steps.length?task.steps.slice(-2).map((s,i)=><details className="trace-step" key={i}>
         <summary><span className={'step-dot '+(s.error?'bad':s.finished?'ok':'')}/><span>{s.label}</span>{s.target&&<code>{s.target}</code>}</summary>
         {s.result&&<pre>{s.result}</pre>}
       </details>):<p className="muted">{stage==='Request received'?'Request received. Preparing the workspace.':stage||'Preparing context'}</p>}
@@ -161,11 +161,12 @@ function VoicePanel({state,act}){
 }
 function SpeedPanel({state}){
   const m=state.metrics||{};
+  const last=state.last_decode,rate=m.decode_tps??last?.value,estimated=m.decode_tps!=null?m.decode_estimated:last?.estimated;
   const elapsed=state.busy&&state.started?Math.max(0,Math.floor(Date.now()/1000-state.started)):0;
   return <div className="hero-panel speed-panel">
     <div className="panel-kicker"><Icon name="pulse" size={15}/> INFERENCE</div>
-    <div className="speed-value">{m.decode_estimated&&m.decode_tps!=null?'~':''}{fmt(m.decode_tps)} <small>tok/s</small></div>
-    <p>Decode speed {m.decode_tps!=null&&m.decode_estimated?'· estimated':''}</p>
+    <div className="speed-value">{estimated&&rate!=null?'~':''}{fmt(rate??0)} <small>tok/s</small></div>
+    <p>{m.decode_tps!=null?'Decode speed':last?'Last measured speed':'No speed sample yet'}</p>
     <div className="mini-metrics"><span>Prefill <b>{metric(m.prefill_tps,' t/s')}</b></span><span>Request <b>{metric(m.request_tps,' t/s')}</b></span>
       <span>Tokens <b>{m.tokens||0}</b></span><span>Elapsed <b>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</b></span></div>
   </div>
@@ -249,7 +250,7 @@ function Command({state,tasks,notices,act,submit}){
             {notices.map((n,i)=><div className="notice" key={i}>{n}</div>)}<div ref={end}/>
           </div>
           {state.voice==='hearing'&&<div className="live-transcript"><span className="live-mark"/>
-            <div><small>Live transcription</small><p>{state.transcript||({warming:'Preparing live text',finalizing:'Finishing transcription',unavailable:'Live text unavailable, final transcription will continue'}[state.transcript_status]||'Listening')}</p></div></div>}
+            <div><small>Live transcription</small><p>{state.transcript||({warming:'Preparing live text',finalizing:'Finishing transcription',reconnecting:'Reconnecting microphone',unavailable:'Live text unavailable, final transcription will continue'}[state.transcript_status]||'Listening')}</p></div></div>}
           <Composer busy={state.busy||!!state.recovery} submit={submit} suggestion={suggestion}/>
           {state.busy&&<div className="stop-row"><span>Task persists until completed or stopped.</span><button className="subtle" onClick={()=>act('/api/stop',{})}>Stop and save</button></div>}
         </div>
@@ -341,7 +342,7 @@ const labels={
   run_powershell:'Ran PowerShell',runtime_inventory:'Detected runtimes',inspect_api:'Inspected API',system_info:'Inspected system',
   web_search:'Searched web',web_fetch:'Read web page',set_plan:'Updated plan',inspect_source:'Inspected source',send_email:'Sent email'
 };
-const majorActions=new Set(['edit_file','write_file','verify','send_email','set_plan']);
+const majorActions=new Set(['edit_file','write_file','verify','send_email','set_plan','delegate_research']);
 function reduceEvents(previous,events){
   let tasks=previous.tasks.map(t=>({...t,steps:[...t.steps]})),notices=[...previous.notices];
   for(const e of events){
@@ -351,7 +352,7 @@ function reduceEvents(previous,events){
     else if(e.kind==='tool_start'&&last()&&majorActions.has(d.name)){
       const steps=last().steps;
       steps.push({name:d.name,label:labels[d.name]||d.name,target:d.target,finished:false});
-      if(steps.length>3)steps.shift();
+      if(steps.length>2)steps.shift();
     }
     else if(e.kind==='tool_result'&&last()&&majorActions.has(d.name)){
       const steps=last().steps,idx=steps.findLastIndex(s=>!s.finished&&s.name===d.name);
@@ -360,7 +361,7 @@ function reduceEvents(previous,events){
         const previous=steps.slice(0,idx).find(s=>s.finished&&!s.error&&s.name===row.name&&s.target===row.target&&s.result===row.result);
         if(previous&&!row.error)steps.splice(idx,1);
         else steps[idx]=row;
-      }else {steps.push(row);if(steps.length>3)steps.shift();}
+      }else {steps.push(row);if(steps.length>2)steps.shift();}
     } else if(e.kind==='answer'&&last()){last().answer=d.text;last().status=d.status;last().done=true;}
     else if(e.kind==='notice'&&d.text&&!notices.includes(d.text))notices.push(d.text);
 

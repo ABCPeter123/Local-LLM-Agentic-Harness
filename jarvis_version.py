@@ -1,2 +1,2 @@
 """Version shown by the CLI and the local command center."""
-VERSION = '17'
+VERSION = '18'

@@ -1,5 +1,7 @@
 """Read OpenAI-compatible chat events from the local inference server."""
 import json
+import queue
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -18,11 +20,35 @@ def speed_metrics(count,elapsed,timings=None,first_output=None):
 
 
 def stream_chat(port, key, path, data, timeout=300, on_delta=None):
+    if not on_delta:return _stream_chat(port,key,path,data,timeout,None)
+    messages=queue.Queue();stopped=threading.Event();started=time.monotonic();last_count=0
+    def forward(*args):
+        if stopped.is_set():raise RuntimeError('Stream cancelled')
+        messages.put(('delta',args))
+    def worker():
+        try:messages.put(('result',_stream_chat(port,key,path,data,timeout,forward)))
+        except Exception as exc:messages.put(('error',exc))
+    threading.Thread(target=worker,daemon=True).start()
+    try:
+        while True:
+            try:kind,value=messages.get(timeout=.5)
+            except queue.Empty:
+                # The callback also checks task cancellation during a slow prompt.
+                on_delta(last_count,max(.001,time.monotonic()-started),'',{'heartbeat':True})
+                continue
+            if kind=='delta':
+                last_count=value[0];on_delta(*value)
+            elif kind=='error':raise value
+            else:return value
+    finally:stopped.set()
+
+
+def _stream_chat(port, key, path, data, timeout=300, on_delta=None):
     payload={**data,'stream':True,'stream_options':{'include_usage':True}}
     req=urllib.request.Request(f'http://127.0.0.1:{port}{path}',data=json.dumps(payload).encode(),
         headers={'Content-Type':'application/json','Authorization':'Bearer '+key,'Accept':'text/event-stream'})
     started=time.monotonic(); last=started; first_output=None
-    count=0; content=[]; calls={}; finish=None; usage={}; timings={}
+    count=0; content=[]; calls={}; finish=None; usage={}; timings={}; announced=False
     with urllib.request.urlopen(req,timeout=timeout) as response:
         if 'application/json' in response.headers.get('Content-Type',''):
             result=json.load(response)
@@ -61,10 +87,11 @@ def stream_chat(port, key, path, data, timeout=300, on_delta=None):
                     if first_output is None:first_output=time.monotonic()-started
                 if choice.get('finish_reason'):finish=choice['finish_reason']
             now=time.monotonic()
-            if on_delta and now-last>=.3:
+            if on_delta and ((count and not announced) or now-last>=.3):
                 elapsed=max(.001,now-started)
                 on_delta(count,elapsed,''.join(content)[-16000:],
                          speed_metrics(count,elapsed,first_output=first_output))
+                announced=announced or count>0
                 last=now
     elapsed=max(.001,time.monotonic()-started)
     if on_delta:

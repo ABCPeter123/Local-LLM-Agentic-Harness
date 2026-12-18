@@ -18,13 +18,17 @@ WORKFLOWS=[
 
 def capability_report(write,verify,commands,web,servers,desktop=False):
     from jarvis_tools import tools_for
+    from jarvis_web_search import configured_providers
     ws=SimpleNamespace(allow_write=write,verify_argv=verify,mcp={})
     definitions=core_tools(ws)+tools_for(commands,web,servers,desktop)
     tools=[{'name':t['function']['name'],'description':t['function']['description']}
            for t in definitions]
-    return {'tools':tools,'mcp_servers':sorted(servers),'skills':[],
+    providers=configured_providers() if web else []
+    return {'tools':tools,'mcp_servers':sorted(servers),'skills':[],'web_providers':providers,
             'workflows':list(WORKFLOWS),
-            'notes':['Tool exposure can vary by task. Recall may be omitted when no notes exist.',
+            'notes':['Web search: '+(', '.join(providers) if providers else
+                     'public RSS and search fallback' if web else 'disabled')+'.',
+                     'Tool exposure can vary by task. Recall may be omitted when no notes exist.',
                      'External skills are not automatically loaded.',
                      'MCP tool names require a connection to each configured server.']}
 
