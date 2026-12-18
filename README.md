@@ -566,3 +566,20 @@ python coding_curriculum.py --export "$corpus" --patch-format
 The optional curriculum export creates the 20 curated supervised examples in the same system/user/assistant JSON-edit chat protocol as the compact executor. The 12 evaluation cases stay out of training. Twenty examples are still only a seed corpus; no model weights have been trained or changed. The automatic assessment executes generated Python with the operator's OS privileges and requires explicit authorization, like the existing queue and lab.
 
 Validation: the 151-test Linux regression run passed 150 tests with one platform-specific skip; an additional patch-format curriculum test also passed afterward. Controlled model responses passed the fresh multi-file feature contract and all twelve independent assessment checks. The new creation and assessment modes still require live Windows/model validation. No model download, thermal override, or automatic proposal installation was introduced.
+
+## V10.6: filewise feature execution and targeted retry
+
+The first live feature demonstration on V10.5 created discounts.py but missed the required cart.py integration. The acceptance check correctly rejected it. Its second model response was malformed JSON. No unverified patch was accepted.
+
+Patch-first orchestration now selects a filewise route when a task has multiple approved files or requires new-file creation. It keeps one fast model loaded, creates missing modules first, and requests raw Python for exactly one controller-selected target region at a time. The caller receives the actual generated companion source; JSON escaping is no longer required for these tasks. Existing single-file patch-first repairs retain the original successful JSON protocol. Scoped revision checks, syntax checks, no-overwrite guards, backups, and independent verification are unchanged. A malformed source response gets one local retry. If a verifier fails, identifiers in the failing assertion or exception identify candidate files for a bounded targeted retry, falling back to a scoped review when unmatched. The objective, scope, and tests are never relaxed.
+
+Retry a rejected task from its last accepted snapshot (the previous failed candidate remains intact):
+
+```powershell
+git pull --ff-only
+python engineering_queue.py run --queue "E:\LocalAI\engineering-queues\task-ab200fc5a5fe42288cbd2375cf43ab68" --retry feature --retry-route patch-first --budget-min 2 --max-tasks 1 --allow-execute-generated-code
+```
+
+For other tasks choose their own queue path and task identifier. No new model or thermal configuration is required. An independent verifier must still accept the complete feature before there is a proposal.
+
+Validation: 158 tests ran in the available Linux repository copy; 157 passed and one Windows-only test skipped. The six new filewise tests cover missing integration followed by targeted repair, local syntax retry, raw Python/fence parsing, unauthorized creation, absent-module no-change rejection and timeout interruption. The separate Git-backed feature test now checks the two-file route and verifies the cumulative proposal. These are controlled model calls; actual live model success remains to be established.

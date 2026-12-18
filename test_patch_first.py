@@ -10,7 +10,7 @@ from developer_lab import CandidateWorkspace
 from engineering_queue import ScopedWorkspace, single_task
 from feature_demo import prepare, OBJECTIVE
 from orchestrator import run_staged
-from patch_first import collect, parse, preflight
+from patch_first import collect, parse, preflight, run_patch_first
 
 def edit(path,start,end,replacement):
     return {'path':path,'start':start,'end':end,'replacement':replacement}
@@ -43,9 +43,8 @@ class Tests(unittest.TestCase):
         @contextlib.contextmanager
         def server(*a,**kw):
             yield api
-        result=run_staged(self.ws,'Fix answer and other values in a.py and b.py',self.cp,root=self.base,
-                          budget_seconds=60,server_factory=server,wrap_api=lambda api,deadline:api,
-                          accept_test_pass=True,patch_first=True)
+        result=run_patch_first(self.ws,'Fix answer and other values in a.py and b.py',self.cp,self.base,8081,
+                          60,server_factory=server,wrap_api=lambda api,deadline:api)
         return result,api
 
     def test_direct_multi_file_repair(self):
@@ -91,8 +90,8 @@ class Tests(unittest.TestCase):
         import shutil
         if not shutil.which('git'):self.skipTest('git unavailable')
         source,reg,check=prepare(self.base)
-        api=API([[edit('discounts.py',0,0,'def apply_discount(subtotal, code=None):\n    if code is None: return subtotal\n    if code == "SAVE10": return subtotal - subtotal // 10\n    raise ValueError("invalid")'),
-                  edit('cart.py',5,6,'def checkout(items, code=None):\n    from discounts import apply_discount\n    return apply_discount(subtotal(items), code)')]])
+        api=API(['def apply_discount(subtotal, code=None):\n    if code is None: return subtotal\n    if code == "SAVE10": return subtotal - subtotal // 10\n    raise ValueError("invalid")',
+                  'from discounts import apply_discount\n\ndef subtotal(items):\n    return sum(price * quantity for price, quantity in items)\n\ndef checkout(items, code=None):\n    return apply_discount(subtotal(items), code)'])
         @contextlib.contextmanager
         def server(*args,**kw):yield api
         def runner(*args,**kwargs):
@@ -100,8 +99,10 @@ class Tests(unittest.TestCase):
         queue,state=single_task(source,self.base,OBJECTIVE,['cart.py','discounts.py'],reg,check,budget=60,runner=runner)
         self.assertEqual(state['accepted'],['feature'],state)
         self.assertFalse((source/'discounts.py').exists())
-        self.assertIn('NEW FILE',api.payloads[0]['messages'][1]['content'])
-        self.assertEqual(state['rows']['feature']['model_calls'],1)
+        self.assertIn('Create ONLY discounts.py',api.payloads[0]['messages'][1]['content'])
+        self.assertIn('Edit ONLY cart.py',api.payloads[1]['messages'][1]['content'])
+        self.assertIn('def apply_discount',api.payloads[1]['messages'][1]['content'])
+        self.assertEqual(state['rows']['feature']['model_calls'],2)
         self.assertIn('--- /dev/null',(queue/'proposal.patch').read_text())
         self.assertIn('checkout(items)',(source/'cart.py').read_text())
         self.assertTrue((queue/'candidate-feature'/'discounts.py').is_file())
