@@ -52,6 +52,33 @@ for graph in ({"a":["a"]},{"a":["missing"]}):
         self.assertLessEqual(len(variants),3)
         self.assertEqual(len({s for _,s in variants}),len(variants))
 
+    def test_index_bounds_use_the_indexed_dimension(self):
+        source='''def product(a,b):
+    rows=len(a)
+    cols=len(b[0])
+    return [[sum(a[i][k]*b[k][j] for k in range(cols))
+             for j in range(cols)] for i in range(rows)]
+'''
+        checks='''assert product([[1,2,3],[4,5,6]],[[1,0],[0,1],[1,1]])==[[4,5],[10,11]]
+assert product([[1,2],[3,4],[5,6]],[[1,2,3],[4,5,6]])==[[9,12,15],[19,26,33],[29,40,51]]
+'''
+        info, fixed=find_verified(source,checks,limit=1)
+        self.assertEqual(info['status'],'verified')
+        self.assertEqual(info['mutations'],['index-bounds-together'])
+        self.assertIn('range(len(a[i]))',fixed)
+        self.assertIn('range(len(b[0]))',fixed)
+
+    def test_index_bounds_in_for_loops(self):
+        source='''def totals(rows):
+    out=[]
+    for i in range(len(rows[0])):
+        out.append(sum(rows[i]))
+    return out
+'''
+        checks='assert totals([[1,2,3],[4,5,6]])==[6,15]'
+        info,_=find_verified(source,checks,limit=4)
+        self.assertEqual(info['status'],'verified')
+
     def test_offline_report_requires_authorization_and_matching_hash(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);report=root/'result.json'

@@ -185,7 +185,72 @@ def recursive_guard_variants(tree):
                 yield 'recursion-stack' + ('-and-missing-key' if mapping else ''), result
 
 
+def axis_bound_variants(tree):
+    """Infer index-loop bounds from the containers indexed inside the loop."""
+    parents={id(child):parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    options=[]
+    for path,node in paths(tree):
+        if not (isinstance(node,(ast.For,ast.comprehension)) and isinstance(node.target,ast.Name)
+                and isinstance(node.iter,ast.Call) and isinstance(node.iter.func,ast.Name)
+                and node.iter.func.id=='range' and len(node.iter.args)==1 and not node.iter.keywords):
+            continue
+        var=node.target.id
+        later={var}
+        if isinstance(node,ast.comprehension):
+            owner=parents.get(id(node))
+            if not isinstance(owner,(ast.GeneratorExp,ast.ListComp,ast.SetComp,ast.DictComp)):
+                continue
+            generators=owner.generators
+            position=next(i for i,g in enumerate(generators) if g is node)
+            earlier={n.id for g in generators[:position] for n in ast.walk(g.target) if isinstance(n,ast.Name)}
+            for generator in generators[position+1:]:
+                later.update(n.id for n in ast.walk(generator.target) if isinstance(n,ast.Name))
+            for nested in ast.walk(owner):
+                if isinstance(nested,ast.comprehension) and nested is not node:
+                    later.update(n.id for n in ast.walk(nested.target) if isinstance(n,ast.Name) and n.id not in earlier)
+            scope=owner
+        else:
+            scope=node
+            for nested in ast.walk(node):
+                if isinstance(nested,(ast.For,ast.comprehension)) and nested is not node:
+                    later.update(n.id for n in ast.walk(nested.target) if isinstance(n,ast.Name))
+        bounds=[]
+        for sub in ast.walk(scope):
+            if not (isinstance(sub,ast.Subscript) and isinstance(sub.slice,ast.Name) and sub.slice.id==var):
+                continue
+            value=copy.deepcopy(sub.value)
+            if not isinstance(value,(ast.Name,ast.Subscript,ast.Attribute)):
+                continue
+            # A later index is not bound yet. A representative row can
+            # supply the width for rectangular containers.
+            class FirstRow(ast.NodeTransformer):
+                def visit_Subscript(self,n):
+                    n=self.generic_visit(n)
+                    if isinstance(n.slice,ast.Name) and n.slice.id in later:
+                        n.slice=ast.Constant(0)
+                    return n
+            value=FirstRow().visit(value)
+            if any(isinstance(n,ast.Name) and n.id in later for n in ast.walk(value)):
+                continue
+            bound=call('len',value)
+            if ast.unparse(bound)==ast.unparse(node.iter.args[0]):
+                continue
+            if all(ast.unparse(bound)!=ast.unparse(old) for old in bounds):
+                bounds.append(bound)
+        if bounds:
+            options.append((path+('iter','args',0),bounds))
+    if len(options)>1:
+        result=copy.deepcopy(tree)
+        for path,bounds in options:
+            result=replace(result,path,copy.deepcopy(bounds[0]))
+        yield 'index-bounds-together',result
+    for path,bounds in options:
+        for bound in bounds:
+            yield 'index-bound-'+ast.unparse(bound),replace(copy.deepcopy(tree),path,copy.deepcopy(bound))
+
+
 def mutations(tree):
+    yield from axis_bound_variants(tree)
     scaled=scaled_string_variant(tree)
     if scaled is not None:
         yield 'exact-scaled-strings',scaled

@@ -737,3 +737,24 @@ the production coding routes do not yet run this search automatically.
 
 Local tests cover the transformations and independent verification using
 authored examples. The saved Windows responses have not been searched here.
+
+## V10.13: index bounds in local repair search
+
+The Windows offline search recovered rounding and topology with zero model
+calls. Matrix multiplication exhausted its 32 candidate checks.
+
+The search now derives index bounds from the containers indexed in each loop.
+It also tries changing related bounds together. This handles rectangular
+containers whose row and column counts differ. Candidates still need to pass
+the original checks.
+
+Retry only the remaining case using the same saved report
+
+```powershell
+git pull --ff-only
+python repair_search.py "E:\LocalAI\coding-assessments\repair-3b7530010d6446b1a2fd6fea2e2c4e1e\result.json" --tasks matrix_product --budget-sec 30 --allow-execute-generated-code
+```
+
+The earlier verified candidates remain in the earlier search directory.
+The new run writes a separate directory. The Windows matrix source has not
+been tested with the new search yet.

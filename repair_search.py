@@ -63,7 +63,7 @@ def search(report, *, authorized=False, budget=45, limit=32, task_ids=None):
     deadline = started + budget
     results = []
     def save():
-        summary = {'schema':1,'suite_sha256':suite_id(),'protocol':'verified-source-search-v1',
+        summary = {'schema':1,'suite_sha256':suite_id(),'protocol':'verified-source-search-v2',
                    'source_report':str(report),'model_calls':0,'candidate_checks':sum(r['tested'] for r in results),
                    'passed':sum(r['status']=='verified' for r in results),
                    'wall_seconds':round(time.monotonic()-started,3),'rows':results}
