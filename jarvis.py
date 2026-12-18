@@ -179,8 +179,8 @@ def session_loop(run_task,voice=None,task=None,read=input):
             print('Say Jarvis, pause, then speak. In text mode use /quit to exit.',flush=True)
             say('Say Jarvis, pause, then speak your request.')
             continue
-        print('You>',command,flush=True)
-        say('Working on it.')
+        say("You>",command)
+        print("You>",command,flush=True)
         result=run_task(command,history)
         status=result.get('status','incomplete')
         answer=result.get('answer','')

@@ -56,8 +56,8 @@ class Tests(unittest.TestCase):
             self.assertTrue(kw['focus_first_failure']);self.assertEqual(kw['deep_steps'],0)
             target=next(iter(ws.allowed));seen.append(target);ws.call('read_file',{'path':target})
             if target=='project_runner.py':
-                old="        rows=data['tasks']\n        audit_path="
-                new="        rows=data['tasks']\n        if any(r['status']=='running' for r in rows.values()):return []\n        audit_path="
+                old="        if any(row['status']=='running' for row in rows.values()):return []"
+                new="        if any(row['status']=='running' for row in rows.values()):raise RuntimeError('A previous task stopped while running; inspect checkpoint before recovery')"
             else:
                 old="        elif status=='pending' and any(rows[d]['status']!='verified' for d in t['depends']):status='blocked'"
                 new="        elif status=='pending':status='ready' if name in project.ready(data) else 'blocked'"
