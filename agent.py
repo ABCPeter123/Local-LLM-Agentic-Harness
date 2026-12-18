@@ -345,7 +345,8 @@ class Agent:
                         if self.plan_nudges>=2:break
                         self.plan_nudges+=1
                         self.groups.append([{'role':'assistant','content':self.answer},{'role':'user','content':'Your recorded plan has unfinished steps: '+json.dumps(self.ws.plan[self.ws.plan_completed:])+' . Continue the outstanding work, update the plan truthfully, and verify.'}]); self.save(); continue
-                    if self.ws.verify_argv:
+                    if self.ws.verify_argv and (not getattr(self,'verify_on_changes_only',False)
+                            or self.ws.changed or getattr(self.ws,'command_used',False)):
                         v=self.ws.verified
                         if not v or v['hashes']!=self.ws.snapshot():
                             self.pending={'tool':'verify'}; self.save(); result=self.ws.call('verify',{}); self.pending=None; self.receipts.append('verify: '+clip(result,500)); self.save(); v=self.ws.verified

@@ -1,5 +1,7 @@
 # Local LLM Agentic Harness: V7
 
+For the persistent Windows voice assistant and autonomous tools, see [JARVIS.md](JARVIS.md).
+
 Source-only repository. Keep models, runtimes, caches, benchmarks, agent state and logs under E:\LocalAI outside this checkout. Do not commit local secrets or MCP credentials.
 
 V7 preserves the winning PascalForge b13171, Qwen3.5-4B Q4_0 MTP2, full GPU offload, 8192 context, 128/64 batch and Q8 cache. No downloads by default.
