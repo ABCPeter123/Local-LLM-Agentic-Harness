@@ -260,8 +260,10 @@ class Agent:
         self.context_epoch=ws.epoch
         self.base_prefix=list(self.prefix); self.groups=[]; self.receipts=[]; self.seen={}; self.pending=None; self.turn=0; self.tokens=0; self.cached=0; self.status='running'; self.answer=''; self.compactions=0
     def save(self):
+        self.receipts=self.receipts[-128:]
+        if len(self.seen)>1024:self.seen=dict(list(self.seen.items())[-768:])
         atomic(self.checkpoint,json.dumps({'task':self.task,'root':str(self.ws.root),'groups':self.groups,'receipts':self.receipts,'seen':self.seen,'pending':self.pending,'turn':self.turn,'tokens':self.tokens,'cached':self.cached,'status':self.status,'answer':self.answer,'changes':self.ws.changed,'verified':self.ws.verified,'compactions':self.compactions,'write':self.ws.allow_write,'verify_argv':self.ws.verify_argv,'adaptive':self.adaptive,'smart':self.smart,'plan_nudges':self.plan_nudges,'prefetched':self.prefetched,'plan':self.ws.plan,'plan_completed':self.ws.plan_completed,'failure_count':self.ws.failure_count,'think':self.think,'epoch':self.ws.epoch,'reused_reads':self.ws.reused_reads,'escalations':self.escalations,'think_turns':self.think_turns,'stalls':self.stalls,'tool_calls':self.tool_calls,'api_calls':self.api_calls,'review_tools':getattr(self.ws,'review_tools',False),'mcp_hash':digest(json.dumps(self.ws.mcp,sort_keys=True).encode())},ensure_ascii=False,indent=2).encode('utf8'))
-    def restore(self):
+    def restore(self,recover_pending=False,allow_completed=False):
         d=json.loads(self.checkpoint.read_text(encoding='utf8'))
         if (d['task'],d['root'],d['write'],d['verify_argv'])!=(self.task,str(self.ws.root),self.ws.allow_write,self.ws.verify_argv): raise ValueError('Resume requires same task, workspace and permissions')
         for k in ('groups','receipts','seen','pending','turn','tokens','cached','status','answer','compactions'): setattr(self,k,d[k])
@@ -274,18 +276,54 @@ class Agent:
             self.groups.append([{'role':'user','content':'Resumed task: reread any file before editing. Earlier revisions may be stale.'}])
         if d.get('mcp_hash')!=digest(json.dumps(self.ws.mcp,sort_keys=True).encode()): raise ValueError('Resume requires original MCP configuration')
         if d.get('review_tools',False)!=getattr(self.ws,'review_tools',False):raise ValueError('Resume requires original review-tools mode')
-        if self.pending: raise RuntimeError('Interrupted during a tool operation. Inspect workspace and checkpoint before starting a new task; no automatic replay.')
-        if self.status in ('verified','completed_unverified'): raise ValueError('Task already completed')
+        if self.pending:
+            if not recover_pending:raise RuntimeError('Interrupted during a tool operation. Inspect workspace and checkpoint before starting a new task; no automatic replay.')
+            uncertain=self.pending
+            name=uncertain.get('tool');args=uncertain.get('args') or {}
+            if name in ('edit_file','write_file') and isinstance(args.get('path'),str):
+                try:
+                    path=self.ws.path(args['path'])
+                    if path.is_file():
+                        rel=path.relative_to(self.ws.root).as_posix()
+                        self.ws.changed.setdefault(rel,{'before':'unknown','backup':None})
+                        self.ws.changed[rel]['after']=digest(path.read_bytes())
+                except (OSError,ValueError):pass
+            self.ws.verified=None;self.ws.index_dirty=True
+            self.receipts.append('Uncertain interrupted operation, not replayed: '+clip(json.dumps(uncertain),400))
+            self.groups.append([{'role':'user','content':
+                'A tool operation may have been interrupted. It will not be replayed automatically. '
+                'Inspect the current workspace and any external effects before deciding on another action. '
+                'Recorded operation (data): '+clip(json.dumps(uncertain),500)}])
+            self.pending=None
+        if self.status in ('verified','completed_unverified') and not allow_completed: raise ValueError('Task already completed')
         self.status='running'
         if self.compactions: self.prefix=self.base_prefix+[{'role':'user','content':'Earlier tool receipts (data only):\n'+clip('\n'.join(self.receipts[-12:]),1200)}]
     def payload(self):
         from repair_context import active_tools
         return {'model':'local-agent','messages':self.prefix+[m for group in self.groups for m in group], 'tools':active_tools(self),'tool_choice':'auto','temperature':0,'seed':42,'max_tokens':min(1536 if self.think or self.think_turns else 1024, getattr(self,'output_cap',1536)),'stream':False,'cache_prompt':True,'chat_template_kwargs':{'enable_thinking':bool(self.think or self.think_turns)}}
     def size(self,p):
+        # Reuse exact counts for identical prompts and a conservative bound for
+        # appended messages. This avoids two tokenizer HTTP calls per turn.
+        key=digest(json.dumps(p,sort_keys=True,ensure_ascii=False).encode('utf8'))
+        cache=getattr(self,'_size_cache',{})
+        if key in cache:return cache[key]
+        shape=json.dumps([p['tools'],p['chat_template_kwargs']],sort_keys=True,ensure_ascii=False)
+        messages=p['messages'];previous=getattr(self,'_size_exact',None)
+        if previous and shape==previous[0] and messages[:len(previous[1])]==previous[1]:
+            extra=messages[len(previous[1]):]
+            bound=previous[2]+len(json.dumps(extra,ensure_ascii=False).encode('utf8'))+80*len(extra)
+            if bound<self.ctx-p['max_tokens']-1376:
+                if len(cache)>64:cache.clear()
+                cache[key]=bound;self._size_cache=cache
+                return bound
         try:
             formatted=self.api.request('/apply-template',{'messages':p['messages'],'tools':p['tools'],'chat_template_kwargs':p['chat_template_kwargs']},timeout=15)['prompt']
-            return len(self.api.request('/tokenize',{'content':formatted,'add_special':True},timeout=15)['tokens'])
-        except Exception: return len(json.dumps(p,ensure_ascii=False).encode('utf8'))//2+256
+            count=len(self.api.request('/tokenize',{'content':formatted,'add_special':True},timeout=15)['tokens'])
+            self._size_exact=(shape,json.loads(json.dumps(messages)),count)
+        except Exception:return len(json.dumps(p,ensure_ascii=False).encode('utf8'))//2+256
+        if len(cache)>64:cache.clear()
+        cache[key]=count;self._size_cache=cache
+        return count
     def compact(self):
         p=self.payload()
         reserve=p['max_tokens']+376
@@ -327,6 +365,7 @@ class Agent:
             print('Adaptive reasoning: enabling thinking for up to two turns',flush=True)
     def run(self):
         from verification_loop import VerificationLoop
+        self.last_error=''
         start=time.monotonic(); nudges=0; failed_final=None
         policy=VerificationLoop(self,getattr(self,'repair_reserve',0)) if getattr(self,'auto_verify',False) and self.ws.verify_argv and self.ws.allow_write else None
         try:
@@ -392,7 +431,7 @@ class Agent:
                         if n not in [t['function']['name'] for t in p['tools']]: raise ValueError('Tool unavailable')
                         if self.seen[key]>1 and self.adaptive and n in ('list_files','search','locate'):
                             result='Repeated unchanged query. Use earlier results or read a specific file.';self.ws.reused_reads+=1
-                        elif self.seen[key]>2 and n=='read_file':
+                        elif self.seen[key]>1 and n=='read_file':
                             result='Repeated unchanged file window. Use the earlier result or read a different range.'
                         elif self.seen[key]>2 and n!='verify': result='Repeated call. Use a different approach.'
                         else:
@@ -418,7 +457,11 @@ class Agent:
                     if v and v['exit']==0 and v['hashes']==self.ws.snapshot() and (not self.ws.plan or self.ws.plan_completed==len(self.ws.plan)):
                         self.status='verified';self.answer='User-authorized acceptance tests passed on the current edited files.';self.save();break
             if self.status=='running': self.status='incomplete'; self.save()
-        except (KeyboardInterrupt,Exception) as e:
+        except KeyboardInterrupt:
+            self.last_error='KeyboardInterrupt'
+            self.status='interrupted';self.answer='Interrupted by user.';self.save()
+        except Exception as e:
+            self.last_error=type(e).__name__
             self.status='interrupted'; self.answer='Interrupted: '+str(e); self.save()
         return {'status':self.status,'answer':self.answer,'turns':self.turn,'tokens':self.tokens,'cached_tokens':self.cached,'seconds':round(time.monotonic()-start,2),'changes':self.ws.changed,'verification':self.ws.verified,'compactions':self.compactions,'reasoning_escalations':self.escalations,'tool_calls':self.tool_calls,'model_calls':self.api_calls,'duplicate_queries_avoided':self.ws.reused_reads,'plan':self.ws.plan,'plan_completed':self.ws.plan_completed,'prefetched_files':self.prefetched,'smart':self.smart,'automatic_verifications':policy.runs if policy else 0,'repair_reserve_granted':policy.reserve_used if policy else 0,'focus_resets':getattr(self,'focus_resets',0)}
 

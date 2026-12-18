@@ -125,6 +125,17 @@ class JarvisWorkspace(Workspace):
                                 Path(self.verify_argv[1]).name=='jarvis_verify.py')
 
     def _call(self,n,a):
+        if n in ('read_file','inspect_api'):
+            path=self.path(a['path'])
+            if not path.is_file():
+                import difflib
+                files=[p.relative_to(self.root).as_posix() for p in self.files(self.root)]
+                name=path.name.casefold()
+                matches=difflib.get_close_matches(name,[Path(p).name.casefold() for p in files],n=4,cutoff=.55)
+                suggestions=[p for p in files if Path(p).name.casefold() in matches][:6]
+                return ('ERROR: File does not exist. '+
+                    ('Possible paths: '+', '.join(suggestions)+'. ' if suggestions else '')+
+                    'Use search or locate to find the defining module. The search tool does not require search.py.')
         if n=='verify':
             # Automatic checks receive only changed paths. Explicit verifier commands stay intact.
             argv=self.verify_argv

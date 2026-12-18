@@ -5,6 +5,7 @@ import threading
 
 from jarvis_voice import WindowsVoice,VoiceError
 from jarvis_voice_assets import installed
+from jarvis_voice_v2 import DEFAULT_VOICE,VOICE_NAMES
 
 
 class NeuralVoice(WindowsVoice):
@@ -25,18 +26,24 @@ class NeuralSpeaker:
     """A separate lazy TTS worker for browser replies while the microphone is active."""
     def __init__(self,assets):
         self.assets=Path(assets).resolve();self.worker=None;self.lock=threading.Lock()
-    def synthesize(self,text):
+    def warm(self):
+        with self.lock:
+            self._start()
+    def _start(self):
+        if self.worker is None:
+            worker=WindowsVoice()
+            python=self.assets/'venv'/'Scripts'/'python.exe'
+            host=Path(__file__).with_name('jarvis_audio_host.py').resolve()
+            worker._launch([str(python),'-u',str(host),'--assets',str(self.assets),'--tts-only'],120)
+            self.worker=worker
+    def synthesize(self,text,voice=DEFAULT_VOICE):
         if not isinstance(text,str) or not text.strip() or len(text)>700:
             raise ValueError('Invalid speech text')
         with self.lock:
             try:
-                if self.worker is None:
-                    worker=WindowsVoice()
-                    python=self.assets/'venv'/'Scripts'/'python.exe'
-                    host=Path(__file__).with_name('jarvis_audio_host.py').resolve()
-                    worker._launch([str(python),'-u',str(host),'--assets',str(self.assets),'--tts-only'],120)
-                    self.worker=worker
-                self.worker._send('synthesize',text=text)
+                if voice not in VOICE_NAMES:raise ValueError('Unknown voice')
+                self._start()
+                self.worker._send('synthesize',text=text,voice=voice)
                 event=self.worker._event(120)
                 if event.get('event')!='audio' or not event.get('data'):raise VoiceError('No speech audio returned')
                 return event['data']

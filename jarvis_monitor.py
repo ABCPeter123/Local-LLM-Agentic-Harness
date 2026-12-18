@@ -84,11 +84,15 @@ def git_info(root):
     branch=git_run(root,['rev-parse','--abbrev-ref','HEAD'])
     if branch is None:return {'available':False,'commits':[]}
     status=git_run(root,['status','--porcelain=v1','--untracked-files=normal']) or ''
-    log=git_run(root,['log','-12','--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1e']) or ''
+    log=git_run(root,['log','--all','--topo-order','-30',
+                      '--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1f%P%x1f%D%x1e']) or ''
     commits=[]
     for record in log.split('\x1e'):
-        fields=record.strip().split('\x1f')
-        if len(fields)==5:commits.append(dict(zip(('hash','short','author','date','subject'),fields)))
+        fields=record.strip('\r\n').split('\x1f')
+        if len(fields)==7:
+            row=dict(zip(('hash','short','author','date','subject','parents','refs'),fields))
+            row['parents']=row['parents'].split()
+            commits.append(row)
     return {'available':True,'branch':branch.strip(),'changes':len(status.splitlines()),'commits':commits}
 
 

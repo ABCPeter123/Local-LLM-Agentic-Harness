@@ -14,6 +14,7 @@ import wave
 
 from jarvis_audio_core import Segmenter,split_wake,usable_segments,unfinished_command
 from jarvis_voice_assets import voice_path
+from jarvis_voice_v2 import enhanced, DEFAULT_VOICE, VOICE_NAMES, VOSK_DIR
 
 
 def emit(event,**data):
@@ -75,7 +76,7 @@ class Microphone:
 
 def capture(device=None,wait=15,on_level=lambda level:None,*,mic=None,on_partial=None,cancel=None,silence=.36):
     import numpy as np
-    segment=Segmenter(silence=silence,maximum=15,minimum=.12)
+    segment=Segmenter(silence=silence,maximum=15,minimum=.09,floor=.0025,noise_ratio=2.6,onset=2)
     start=time.monotonic();last=0;partial_sent=False
     with (nullcontext(mic) if mic is not None else Microphone(device)) as source:
         while True:
@@ -136,15 +137,23 @@ def speak(voice,text):
 
 
 def tts_loop(assets):
-    from piper_tts import PiperVoice
-    voice=PiperVoice.load(str(voice_path(assets)))
-    emit('ready',voice='Piper Cori',backend='neural')
+    if enhanced(assets):
+        from jarvis_voice_v2 import KokoroEngine
+        engine=KokoroEngine(assets/'enhanced')
+        render=lambda text,voice:engine.render(text,voice)
+        name='Kokoro Heart'
+    else:
+        from piper_tts import PiperVoice
+        voice=PiperVoice.load(str(voice_path(assets)))
+        render=lambda text,_:render_wave(voice,text)
+        name='Piper Cori'
+    emit('ready',voice=name,backend='neural')
     for line in sys.stdin:
         try:
             request=json.loads(line)
             if request.get('op')=='close':break
             if request.get('op')!='synthesize':raise ValueError('Unknown operation')
-            audio=render_wave(voice,str(request.get('text','')))
+            audio=render(str(request.get('text','')),request.get('voice',DEFAULT_VOICE))
             emit('audio',data=base64.b64encode(audio).decode('ascii'))
         except Exception as exc:emit('error',message=str(exc))
 
@@ -245,17 +254,31 @@ def main():
             return 0
         from faster_whisper import WhisperModel
         model=WhisperModel(str(a.assets/'whisper'),device='cpu',compute_type='int8',
-                           cpu_threads=min(4,os.cpu_count() or 2),local_files_only=True)
+                           cpu_threads=min(3,os.cpu_count() or 2),local_files_only=True)
+        wake_model=None
+        if enhanced(a.assets):
+            from vosk import Model,SetLogLevel
+            SetLogLevel(-1)
+            wake_model=Model(str(a.assets/'enhanced'/VOSK_DIR))
         voice=None
         # Verify that the selected input device can actually open.
-        emit('ready',culture='en-GB',voice='Piper Cori',backend='neural',sample_rate=rate)
+        emit('ready',culture='en-US' if wake_model else 'en-GB',voice='Kokoro Heart' if wake_model else 'Piper Cori',backend='neural',sample_rate=rate)
         requests=queue.Queue()
         threading.Thread(target=read_requests,args=(requests,),daemon=True).start()
         while True:
             request,cancel=requests.get()
             try:
                 op=request.get('op')
-                if op=='listen':listen(model,voice,a.wake,device,cancel)
+                if op=='listen':
+                    if wake_model:
+                        from jarvis_wake import listen_fast
+                        try:
+                            listen_fast(model,wake_model,a.wake,device,cancel,microphone=Microphone,
+                                capture=capture,transcribe=transcribe,emit=emit,
+                                complete_command=complete_command,chime=wake_chime)
+                        except ValueError:
+                            listen(model,voice,a.wake,device,cancel)
+                    else:listen(model,voice,a.wake,device,cancel)
                 elif op=='listen_once':
                     level=lambda value:emit('level',level=value)
                     with Microphone(device) as mic:

@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import './style.css';
+import {WorkspacePicker,FileMap,GitGraph,MissionRail} from './views.jsx';
 
 const token = document.querySelector('meta[name="jarvis-token"]').content;
 async function api(path, data, signal) {
@@ -76,10 +77,23 @@ function Spark({values=[],color='cyan',height=42}){
     <path d={line} fill="none" stroke="currentColor" strokeWidth="1.8" vectorEffect="non-scaling-stroke"/>
   </svg>
 }
+function inline(text){
+  const clean=text.replace(/\\([*_.])/g,'$1');
+  return clean.split(/(\*\*[^*]+\*\*|`[^`]+ `|`[^`]+`)/g).map((part,i)=>
+    part.startsWith('**')&&part.endsWith('**')?<strong key={i}>{part.slice(2,-2)}</strong>:
+    part.startsWith('`')&&part.endsWith('`')?<code key={i}>{part.slice(1,-1)}</code>:part);
+}
 function RichText({text=''}){
   const blocks=String(text).split(/(```[\s\S]*?```)/g);
-  return <div className="rich">{blocks.map((b,i)=>b.startsWith('```')?<pre key={i}><code>{b.replace(/^```[^\n]*\n?/,'').replace(/```$/,'')}</code></pre>:
-    <div key={i}>{b.split('\n').map((l,j)=>!l.trim()?null:<p key={j}>{l.replace(/^#{1,4}\s+/,'').replace(/^[-*]\s+/,'• ')}</p>)}</div>)}</div>
+  return <div className="rich">{blocks.map((b,i)=>{
+    if(b.startsWith('```'))return <pre key={i}><code>{b.replace(/^```[^\n]*\n?/,'').replace(/```$/,'')}</code></pre>;
+    return <div key={i}>{b.split('\n').map((line,j)=>{
+      const l=line.trim();if(!l)return null;
+      if(/^#{1,5}\s/.test(l))return <h3 key={j}>{inline(l.replace(/^#{1,5}\s+/,''))}</h3>;
+      const bullet=l.match(/^(?:[-*•]|\d+[.\\])\s+(.+)/);
+      return bullet?<p className="rich-bullet" key={j}>{inline(bullet[1])}</p>:<p key={j}>{inline(l)}</p>;
+    })}</div>
+  })}</div>
 }
 function LivePreview({url,live}){
   const [revision,setRevision]=useState(0);
@@ -88,6 +102,7 @@ function LivePreview({url,live}){
 }
 const Trace=React.memo(function Trace({task,preview,draftUrl,draft,stage}){
   const [open,setOpen]=useState(true),[source,setSource]=useState(false);
+  if(task.done&&!task.steps.length&&!preview&&!draftUrl&&!draft)return null;
   return <article className="trace">
     <button className="trace-head" onClick={()=>setOpen(!open)}><span className={'trace-indicator '+(task.done?'done':'running')}/><span className="trace-title">{task.done?'Execution record':'Live execution'}</span><span className="trace-count">{task.steps.length} events</span><Icon name="arrow" size={15}/></button>
     {open&&<div className="trace-body">
@@ -95,7 +110,7 @@ const Trace=React.memo(function Trace({task,preview,draftUrl,draft,stage}){
       {task.steps.length?task.steps.slice(-14).map((s,i)=><details className="trace-step" key={i}>
         <summary><span className={'step-dot '+(s.error?'bad':s.finished?'ok':'')}/><span>{s.label}</span>{s.target&&<code>{s.target}</code>}</summary>
         {s.result&&<pre>{s.result}</pre>}
-      </details>):<p className="muted">Preparing context and choosing the next action.</p>}
+      </details>):<p className="muted">{stage==='Request received'?'Request received. Preparing the workspace.':stage||'Preparing context'}</p>}
       {(preview||draftUrl)&&<div className="preview"><div className="mini-label">LIVE PREVIEW</div><LivePreview url={preview?.url||draftUrl} live={!preview&&!!draftUrl}/></div>}
       {draft&&<><button className="subtle" onClick={()=>setSource(!source)}>{source?'Hide':'Show'} generated source</button>{source&&<pre className="source">{draft}</pre>}</>}
     </div>}
@@ -132,34 +147,79 @@ function Hero({state,act}){
     <SpeedPanel state={state}/>
   </section>
 }
-function Composer({busy,submit}){
+function Composer({busy,submit,suggestion}){
   const [text,setText]=useState('');const input=useRef(null);
+  useEffect(()=>{if(suggestion){setText(suggestion.text);input.current?.focus();}},[suggestion]);
   function send(){if(!busy&&text.trim()){submit(text.trim());setText('');}}
   return <form className="composer" onSubmit={e=>{e.preventDefault();send();}}>
+    <div className="composer-label"><Icon name="command" size={15}/> NEW REQUEST</div>
     <textarea ref={input} value={text} maxLength={12000} placeholder="Give Jarvis a task…" onChange={e=>setText(e.target.value)}
       onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}}}/>
     <div className="composer-foot"><span>Enter to send · Shift + Enter for a new line</span><button className="send" disabled={busy||!text.trim()} type="submit"><Icon name="send" size={17}/> Send</button></div>
   </form>
 }
+function VoiceControls({state,act}){
+  const [sampleError,setSampleError]=useState('');
+  async function sample(){
+    setSampleError('');
+    try{const data=await api('/api/voice-sample',{voice:state.voice_style});
+      await new Audio('data:audio/wav;base64,'+data.audio).play();}
+    catch(e){setSampleError(e.message);}
+  }
+  return <div className="voice-controls">
+    {state.native_audio&&<>
+      <label>Voice <select value={state.voice_style||'af_heart'} onChange={e=>act('/api/voice-style',{voice:e.target.value})}>
+        {Object.entries(state.voice_styles||{}).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
+      <button className="subtle" onClick={sample} title="Preview selected voice"><Icon name="volume" size={15}/> Preview</button>
+      <label className="speech-toggle"><input type="checkbox" checked={!!state.ack_enabled} onChange={e=>act('/api/ack',{enabled:e.target.checked})}/> Acknowledge</label>
+    </>}
+    <label className="speech-toggle"><input type="checkbox" checked={!!state.speak_replies} onChange={e=>act('/api/speech',{enabled:e.target.checked})}/><Icon name="volume" size={15}/> Voice replies</label>
+    {sampleError&&<span role="alert">{sampleError}</span>}
+  </div>
+}
+function Identity({user=false}){
+  return <span className={'identity '+(user?'human':'ai')} aria-hidden="true">{user?'Y':
+    <svg viewBox="0 0 32 32"><path d="M16 3 28 10v12l-12 7L4 22V10z M16 8l8 5v6l-8 5-8-5v-6z M16 12l4 4-4 4-4-4z" fill="none" stroke="currentColor" strokeWidth="1.4"/></svg>}</span>
+}
 function Command({state,tasks,notices,act,submit}){
-  const end=useRef(null); const count=tasks.reduce((n,t)=>n+t.steps.length,0);
+  const end=useRef(null),[suggestion,setSuggestion]=useState(null);
+  const count=tasks.reduce((n,t)=>n+t.steps.length,0);
   useEffect(()=>{if(tasks.length)end.current?.scrollIntoView({behavior:'smooth',block:'nearest'});},[count,tasks.length,state.busy]);
+  const last=tasks[tasks.length-1];
   return <>
     <Hero state={state} act={act}/>
     <section className="workspace">
       <div className="section-heading"><div><div className="eyebrow">WORKSPACE / 01</div><h1>Command stream</h1></div>
-        <label className="speech-toggle"><input type="checkbox" checked={!!state.speak_replies} onChange={e=>act('/api/speech',{enabled:e.target.checked})}/><Icon name="volume" size={15}/> Voice replies</label>
+        <VoiceControls state={state} act={act}/></div>
+      {state.recovery&&!state.busy&&<div className="recovery-banner"><div><strong>Saved task</strong><p>{state.recovery.task}</p>
+        <small>{state.recovery.reason||'Resume from the last checkpoint.'}</small></div>
+        <div><button className="subtle" disabled={!state.recovery.can_resume} onClick={()=>act('/api/resume',{})}>Resume</button>
+        <button className="subtle" onClick={()=>act('/api/discard',{})}>Discard</button></div></div>}
+      <div className="command-layout">
+        <div className="command-console">
+          <div className="stream">
+            {!tasks.length&&<div className="welcome">
+              <div className="welcome-art" aria-hidden="true"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40"/><circle cx="50" cy="50" r="29" strokeDasharray="2 4"/><path d="M50 15v12 M50 73v12 M15 50h12 M73 50h12 M37 43l11 7-11 7 M53 58h12"/></svg></div>
+              <div><div className="eyebrow">COMMAND UPLINK</div><h2>What are we working on?</h2>
+                <p>Give Jarvis a goal. Source reads, edits and verification appear as they happen.</p>
+                <div className="quick-prompts">{['Inspect this project','Find performance bottlenecks','Run focused checks'].map(t=>
+                  <button key={t} onClick={()=>setSuggestion({text:t})}>{t} <Icon name="arrow" size={12}/></button>)}</div></div>
+            </div>}
+            {tasks.map((t,i)=><div className="task" key={t.id}>
+              <div className="message user-message"><Identity user/><div className="message-content"><div className="message-meta"><b>You</b><span>REQUEST</span></div><p>{t.text}</p></div></div>
+              <div className="message assistant-message"><Identity/><div className="message-content">
+                <div className="message-meta"><b>Jarvis</b><span>{t.done?(t.status||'complete').replace(/_/g,' '):'LIVE SESSION'}</span></div>
+                <Trace task={t} stage={i===tasks.length-1?state.stage:''} preview={i===tasks.length-1?state.preview:null} draftUrl={i===tasks.length-1?state.draft_url:''} draft={i===tasks.length-1?state.draft:''}/>
+                {t.answer&&<div className="answer"><RichText text={t.answer}/></div>}
+              </div></div>
+            </div>)}
+            {notices.map((n,i)=><div className="notice" key={i}>{n}</div>)}<div ref={end}/>
+          </div>
+          <Composer busy={state.busy||!!state.recovery} submit={submit} suggestion={suggestion}/>
+          {state.busy&&<div className="stop-row"><span>Task persists until completed or stopped.</span><button className="subtle" onClick={()=>act('/api/stop',{})}>Stop and save</button></div>}
+        </div>
+        <MissionRail state={state} task={last} Icon={Icon} Spark={Spark}/>
       </div>
-      <div className="stream">
-        {!tasks.length&&<div className="empty"><div className="empty-icon"><Icon name="command" size={23}/></div><div><strong>Ready for a request</strong><p>Ask Jarvis to inspect, build, or fix a project. Tool actions appear here as they happen.</p></div></div>}
-        {tasks.map((t,i)=><div className="task" key={t.id}>
-          <div className="user-message"><span className="mini-label">YOU</span><p>{t.text}</p></div>
-          <Trace task={t} stage={i===tasks.length-1?state.stage:''} preview={i===tasks.length-1?state.preview:null} draftUrl={i===tasks.length-1?state.draft_url:''} draft={i===tasks.length-1?state.draft:''}/>
-          {t.answer&&<div className="answer"><div className="mini-label">JARVIS · {t.status}</div><RichText text={t.answer}/></div>}
-        </div>)}
-        {notices.map((n,i)=><div className="notice" key={i}>{n}</div>)}<div ref={end}/>
-      </div>
-      <Composer busy={state.busy} submit={submit}/>
     </section>
   </>
 }
@@ -210,25 +270,25 @@ function Monitor({state,monitor,refresh}){
         <details><summary>Launch settings</summary><pre>{JSON.stringify(profile.settings||{},null,2)}</pre></details>
       </div>
     </>}
-    {tab==='Files'&&<div className="inspector">
-      <div className="inspector-list"><div className="list-title">Workspace files</div>
-        <label className="filter"><Icon name="search" size={16}/><input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Filter paths"/></label>
-        {visible.map(e=><button key={e.path} className={'file-row '+(selected===e.path?'selected':'')+' level-'+Math.min(e.level,5)}
-          onClick={()=>e.directory?toggle(e.path):inspectFile(e.path)}>
-          {e.directory?<span className={'chev '+(expanded.has(e.path)?'expanded':'')}><Icon name="arrow" size={12}/></span>:<span className="chev"/>}
-          <Icon name={e.directory?'folder':'file'} size={16}/><span>{filter?e.path:e.name}</span>
-        </button>)}
-        {!tree.length&&<p className="muted">Loading workspace index.</p>}
-        {monitor.tree?.truncated&&<p className="muted">Index limit reached. Filter to search indexed paths.</p>}
+    {tab==='Files'&&<div className="visual-inspector">
+      <FileMap entries={tree} inspect={inspectFile}/>
+      <div className="inspector file-inspector">
+        <div className="inspector-list"><div className="list-title">Workspace files</div>
+          <label className="filter"><Icon name="search" size={16}/><input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Filter paths"/></label>
+          {visible.map(e=><button key={e.path} className={'file-row '+(selected===e.path?'selected':'')+' level-'+Math.min(e.level,5)}
+            onClick={()=>e.directory?toggle(e.path):inspectFile(e.path)}>
+            {e.directory?<span className={'chev '+(expanded.has(e.path)?'expanded':'')}><Icon name="arrow" size={12}/></span>:<span className="chev"/>}
+            <Icon name={e.directory?'folder':'file'} size={16}/><span>{filter?e.path:e.name}</span>
+          </button>)}
+          {!tree.length&&<p className="muted">Loading workspace index.</p>}
+          {monitor.tree?.truncated&&<p className="muted">Index limit reached. Filter to search indexed paths.</p>}
+        </div>
+        <div className="inspector-detail">{selected&&detail?<><div className="list-title">{detail.path}</div><pre>{detail.text}</pre>{detail.truncated&&<p className="muted">First 32 KB shown.</p>}</>:<p className="muted">{error||'Select a text file to inspect its current contents.'}</p>}</div>
       </div>
-      <div className="inspector-detail">{selected&&detail?<><div className="list-title">{detail.path}</div><pre>{detail.text}</pre>{detail.truncated&&<p className="muted">First 32 KB shown.</p>}</>:<p className="muted">{error||'Select a text file to inspect its current contents.'}</p>}</div>
     </div>}
-    {tab==='Git history'&&<div className="inspector">
-      <div className="inspector-list"><div className="list-title">{git.available?git.branch+' · '+git.changes+' changes':'Git unavailable'}</div>
-        {(git.commits||[]).map(c=><button className={'commit-row '+(selected===c.hash?'selected':'')} key={c.hash} onClick={()=>inspectCommit(c.hash)}>
-          <span className="commit-dot"/><span><strong>{c.subject}</strong><small>{c.short} · {c.author} · {c.date.slice(0,10)}</small></span>
-        </button>)}
-      </div><div className="inspector-detail">{detail?<pre>{detail.text}</pre>:<p className="muted">{error||'Select a commit to inspect its changed files.'}</p>}</div>
+    {tab==='Git history'&&<div className="git-inspector">
+      <GitGraph git={git} selected={selected} inspect={inspectCommit}/>
+      <div className="inspector-detail">{detail?<pre>{detail.text}</pre>:<p className="muted">{error||'Select a commit to inspect its changed files.'}</p>}</div>
     </div>}
   </section>
 }
@@ -239,10 +299,11 @@ const labels={
   web_search:'Searched web',web_fetch:'Read web page',set_plan:'Updated plan',inspect_source:'Inspected source'
 };
 function reduceEvents(previous,events){
-  const tasks=previous.tasks.map(t=>({...t,steps:[...t.steps]})),notices=[...previous.notices];
+  let tasks=previous.tasks.map(t=>({...t,steps:[...t.steps]})),notices=[...previous.notices];
   for(const e of events){
     const d=e.data||{},last=()=>tasks[tasks.length-1];
-    if(e.kind==='user')tasks.push({id:e.id,text:d.text,steps:[],done:false});
+    if(e.kind==='workspace'){tasks=[];notices=[];}
+    else if(e.kind==='user')tasks.push({id:e.id,text:d.text,steps:[],done:false});
     else if(e.kind==='tool_start'&&last())last().steps.push({name:d.name,label:labels[d.name]||d.name,target:d.target,finished:false});
     else if(e.kind==='tool_result'&&last()){
       const steps=last().steps,idx=steps.findLastIndex(s=>!s.finished&&s.name===d.name);
@@ -255,6 +316,7 @@ function reduceEvents(previous,events){
   return {tasks,notices:notices.slice(-5)};
 }
 function App(){
+  const [picker,setPicker]=useState(false);
   const [page,setPage]=useState('Command'),[state,setState]=useState({engine:'loading'}),[log,setLog]=useState({tasks:[],notices:[]}),
     [monitor,setMonitor]=useState({}),[error,setError]=useState(''),[connected,setConnected]=useState(false);
   const cursor=useRef(0),audio=useRef(null),audioAbort=useRef(null),voiceReplies=useRef(false),errorTimer=useRef(null);
@@ -279,9 +341,10 @@ function App(){
       try{
         const s=await api('/api/events?after='+cursor.current);
         if(!alive)return;
+        voiceReplies.current=!!s.speak_replies;
         for(const e of s.events){
           if(e.kind==='user')stopAudio();
-          if(!first&&e.kind==='answer'&&['native','browser'].includes(e.data.source))speak(e.data.text);
+          if(!first&&!s.native_audio&&e.kind==='answer'&&['native','browser'].includes(e.data.source))speak(e.data.text);
         }
         if(s.events.length)setLog(old=>reduceEvents(old,s.events));
         cursor.current=s.last_id;first=false;voiceReplies.current=!!s.speak_replies;
@@ -298,16 +361,21 @@ function App(){
     async function poll(){try{const m=await api('/api/monitor');if(alive)setMonitor(m);}catch(e){if(alive)report(e.message);}
       if(alive)timer=setTimeout(poll,3000);}
     poll();return()=>{alive=false;clearTimeout(timer);};
-  },[page,report]);
+  },[page,report,state.workspace]);
   const act=useCallback(async(path,data)=>{try{await api(path,data);if(path==='/api/speech'&&!data.enabled)stopAudio();}catch(e){report(e.message);}},[report,stopAudio]);
+  const closePicker=useCallback(()=>setPicker(false),[]);
+  const selectWorkspace=useCallback(async path=>{await api('/api/workspace',{path});},[]);
   const submit=useCallback(async text=>{stopAudio();try{await api('/api/task',{text,source:'text'});}catch(e){report(e.message);}},[report,stopAudio]);
   return <div className="shell">
     <header className="top"><div className="brand"><div className="brand-mark"><span/></div><div><strong>J.A.R.V.I.S.</strong><small>LOCAL COMMAND CENTER</small></div></div>
       <nav aria-label="Main navigation">{['Command','Monitor'].map((p,i)=><button key={p} className={page===p?'selected':''} onClick={()=>setPage(p)}><Icon name={i?'monitor':'command'} size={17}/>{p}</button>)}</nav>
-      <div className="connection"><i className={connected&&state.engine==='ready'?'online':''}/><span>{!connected?'Disconnected':state.busy?'Processing':state.engine==='ready'?'System online':state.engine}</span><b>V 12</b></div>
+      <div className="connection"><i className={connected&&state.engine==='ready'?'online':''}/><span>{!connected?'Disconnected':state.busy?'Processing':state.engine==='ready'?'System online':state.engine}</span><b>V 13</b></div>
     </header>
-    <main>{page==='Command'?<Command state={state} tasks={log.tasks} notices={log.notices} act={act} submit={submit}/>:
+    <main><div className="workspace-bar"><div className="workspace-path"><Icon name="folder" size={17}/><span>WORKSPACE</span><code title={state.workspace}>{state.workspace||'Loading'}</code></div>
+      <button className="subtle" disabled={state.busy} onClick={()=>setPicker(true)}>Change directory</button></div>
+      {page==='Command'?<Command state={state} tasks={log.tasks} notices={log.notices} act={act} submit={submit}/>:
       <Monitor state={state} monitor={monitor} refresh={refresh}/>}</main>
+    {picker&&<WorkspacePicker path={state.workspace} api={api} close={closePicker} select={selectWorkspace}/>}
     {error&&<div className="toast" role="alert">{error}</div>}
     <footer>LOCAL SYSTEM <span>·</span> J.A.R.V.I.S. COMMAND CENTER</footer>
   </div>

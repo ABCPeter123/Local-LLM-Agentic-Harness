@@ -131,8 +131,8 @@ class AudioTests(unittest.TestCase):
             result=execute_task(api,Path('.'),Path('.'),'Hello Jarvis',[],commands=False,web=False,
                 servers={},read_only=False,verify=None,budget=30,steps=5,rounds=1,
                 on_event=lambda kind,data:events.append(kind))
-        self.assertEqual(result['answer'],'Hello.')
-        self.assertNotIn('tools',calls[0]);self.assertIn('model_start',events)
+        self.assertEqual(result['answer'],'Hey. What would you like to work on?')
+        self.assertEqual(calls,[]);self.assertNotIn('model_start',events)
 
 
 if __name__=='__main__':unittest.main()

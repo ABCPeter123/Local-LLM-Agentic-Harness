@@ -1,10 +1,54 @@
 # Jarvis local assistant
 
 Jarvis runs the installed LocalAI model and opens a local command interface.
-The optional neural voice pack adds local English speech recognition and a
-British female Piper voice called Cori.
+The optional voice pack adds local English speech recognition, wake detection and
+Kokoro speech with selectable female voices.
 
-## V12 command center
+## V13 command center
+
+Install the enhanced voice pack once after updating the repository. The installer
+downloads the local Kokoro and Vosk models, verifies their checksums, and caches
+spoken acknowledgements for three voices. Existing Whisper assets are reused.
+
+~~~powershell
+git pull --ff-only
+python jarvis.py --workspace . --allow-commands --allow-web --install-voice
+~~~
+
+Start subsequent sessions without the installation flag.
+
+~~~powershell
+python jarvis.py --workspace . --allow-commands --allow-web
+~~~
+
+Voice requests receive a cached spoken acknowledgement while the task runs.
+Replies are synthesized in short chunks and play locally. Typed requests remain
+silent. Choose Heart, Nicole or Sarah and preview the voice in Command. The
+microphone uses a streaming Vosk wake detector and Whisper confirms the phrase
+before executing a command. A short tone indicates a candidate wake phrase.
+The original voice remains available until you install the enhanced pack.
+
+Change directory opens a local folder picker. Switch workspaces when no task is
+running. Files displays an interactive size map and source viewer. Git history
+shows parent links, branches and recent commits. The command view shows tool
+actions, current phase and measured token speed.
+
+Tasks now continue across inference windows. The supervisor saves checkpoints,
+reconnects after inference failures and retries with increasing delays when
+progress stalls. Stop and save pauses the task. Resume it in Command, or use
+the same workspace and permissions from PowerShell.
+
+~~~powershell
+python jarvis.py --workspace . --allow-commands --allow-web --resume
+~~~
+
+A running task resumes after a service restart when its permissions match.
+An interrupted tool operation is not replayed automatically. The agent checks
+current evidence before taking another action. A task that cannot make progress
+can remain open until stopped. Use Discard in Command to release a saved task.
+The checkpoint stays on disk for inspection.
+
+
 
 The local React command center includes a live task trace, live project previews,
 a microphone signal meter, and a Monitor tab. Monitor shows CPU, memory, disk,
@@ -150,8 +194,12 @@ the model revision and retains its model card.
 
 https://huggingface.co/rhasspy/piper-voices/blob/3001aba6a7e29fca16fd6174d4fac367951b7929/en/en_GB/cori/high/MODEL_CARD
 
-The speech engine uses Piper and faster-whisper. The recognition model is
-Systran/faster-whisper-base.en.
+The enhanced pack uses Kokoro, Vosk and faster-whisper. The confirmation model is
+Systran/faster-whisper-base.en. Piper Cori remains the legacy fallback.
+
+Kokoro: https://github.com/thewh1teagle/kokoro-onnx
+
+Vosk: https://alphacephei.com/vosk/
 
 ## Tools and verification
 
@@ -177,9 +225,10 @@ For one immediate request without voice
 python jarvis.py --workspace . --allow-commands --task "Inspect the project and fix the failing tests"
 ~~~
 
-A task has a soft 10-minute budget and up to 3 rounds by default. Adjust
---budget-min, --steps and --rounds if needed. The model can stop with an
-incomplete result. A passing verifier only covers the checks it ran.
+The default 10-minute budget and 20 steps define one renewable inference
+window. The supervisor continues until completion or an explicit stop.
+--rounds remains accepted for compatibility. A passing verifier only covers
+the checks it ran.
 
 ## Optional MCP tools
 

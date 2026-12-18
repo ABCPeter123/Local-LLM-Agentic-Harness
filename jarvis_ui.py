@@ -1,5 +1,6 @@
 """Loopback browser interface and voice controller for Jarvis."""
 import hmac
+import copy
 import mimetypes
 import json
 import queue
@@ -17,6 +18,10 @@ from jarvis_voice import VoiceError, WindowsVoice
 from jarvis_neural_voice import make_voice,NeuralSpeaker
 from jarvis_voice_assets import installed
 from jarvis_monitor import ResourceMonitor, file_view, git_detail
+from jarvis_voice_v2 import enhanced, VOICE_NAMES, DEFAULT_VOICE
+from jarvis_speech_output import SpeechOutput
+from jarvis_workspace_picker import directories
+from jarvis_persistence import (TaskRetry,permissions,read_active,write_active,clear_active)
 
 ASSETS=Path(__file__).resolve().parent
 FILES={'/':('jarvis_ui.html','text/html; charset=utf-8'),
@@ -26,7 +31,8 @@ FILES={'/':('jarvis_ui.html','text/html; charset=utf-8'),
 
 class Job:
     def __init__(self,text,source):
-        self.text=text;self.source=source;self.done=threading.Event();self.result={}
+        self.text=text;self.source=source;self.done=threading.Event();self.cancel=threading.Event()
+        self.result={};self.speech_generation=None;self.checkpoint=None
 
 
 class Hub:
@@ -34,6 +40,8 @@ class Hub:
         self.lock=threading.RLock();self.events=deque(maxlen=500);self.seq=0
         self.jobs=queue.Queue();self.stop=threading.Event()
         self.engine='loading';self.voice='off';self.busy=False;self.speak_replies=False
+        self.ack_enabled=True;self.speech=None;self.prepared=None;self.switch_workspace=None
+        self.current_job=None;self.recovery=None
         self.stage='Idle';self.level=0;self.started=None;self.wake='Hey Jarvis';self.backend=''
         self.neural=False
         self.voice_mode='wake'
@@ -52,20 +60,28 @@ class Hub:
     def snapshot(self,after):
         with self.lock:
             return {'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
+                    'workspace':str(self.workspace or ''),'native_audio':bool(self.speech),
+                    'recovery':self.recovery,
+                    'ack_enabled':self.ack_enabled,'voice_style':self.speech.voice if self.speech else DEFAULT_VOICE,
+                    'voice_styles':VOICE_NAMES if self.speech else {},
                     'stage':self.stage,'level':self.level,'started':self.started,'wake':self.wake,'backend':self.backend,
                     'neural':self.neural,'session_tokens':self.session_tokens,'profile':self.profile,
+                    'speed_history':list(self.speed_history)[-80:],
                     'voice_mode':self.voice_mode,'metrics':self.metrics,'draft':self.draft,'preview':self.preview,
                     'draft_url':('/preview/'+self.preview_token+'/_draft' if self.busy and
                         '<body' in self.draft.lower() and '</style>' in self.draft.lower() else ''),
                     'events':[e for e in self.events if e['id']>after]}
-    def submit(self,text,source='text'):
+    def submit(self,text,source='text',checkpoint=None):
         if not isinstance(text,str) or not text.strip() or len(text)>12000:
             raise ValueError('Enter a request of up to 12000 characters.')
         text=text.strip()
         with self.lock:
             if self.engine=='error':raise ValueError('Model unavailable. Check the terminal and restart Jarvis.')
             if self.busy:raise ValueError('Jarvis is working on another request.')
+            if self.recovery and source!='recovery':raise ValueError('Resume or discard the saved task first.')
             job=Job(text,source);self.busy=True;self.started=time.time();self.stage='Request received'
+            job.checkpoint=checkpoint;self.current_job=job
+            if self.speech and source!='recovery':job.speech_generation=self.speech.begin(self.ack_enabled and source!='text')
             self.session_total+=self.turn_tokens;self.turn_tokens=0
             self.metrics={'tokens':0,'seconds':0};self.total_tokens=0
             self.draft='';self.preview=None
@@ -77,7 +93,19 @@ class Hub:
             job.result=result
             self.event('answer',{'text':str(result.get('answer','')),'status':result.get('status','incomplete'),
                                  'source':job.source,'checkpoint':result.get('checkpoint','')})
+            if self.speech and self.speak_replies and job.source in ('native','browser'):
+                answer=str(result.get('answer',''))
+                if result.get('status')=='incomplete':answer='The task is incomplete. '+answer
+                self.speech.reply(answer,job.speech_generation)
             self.busy=False;self.stage='Idle';self.level=0;self.state();job.done.set()
+            self.current_job=None
+
+    def stop_task(self):
+        with self.lock:
+            if not self.current_job:raise ValueError('No task is running')
+            self.current_job.cancel.set();self.stage='Stopping and saving checkpoint'
+            if self.speech:self.speech.begin(False)
+            self.event('phase',{'name':self.stage})
 
     def progress(self,kind,data):
         with self.lock:
@@ -99,7 +127,14 @@ class Hub:
                 self.total_tokens+=self.turn_tokens;self.session_total+=self.turn_tokens;self.turn_tokens=0
                 self.metrics={'tokens':self.total_tokens,'seconds':0}
                 self.draft=''
-            elif kind=='tool_start':self.stage='Running '+str(data.get('name','tool'))
+            elif kind=='tool_start':
+                label={'read_file':'Reading','edit_file':'Editing','write_file':'Creating',
+                       'search':'Searching','locate':'Locating source','list_files':'Listing files',
+                       'verify':'Verifying changes','run_command':'Running command',
+                       'run_powershell':'Running PowerShell','inspect_api':'Inspecting API',
+                       'runtime_inventory':'Checking installed runtimes','web_search':'Searching web',
+                       'web_fetch':'Reading web page'}.get(data.get('name'),'Running '+str(data.get('name','tool')))
+                self.stage=(label+' '+str(data.get('target',''))).strip()
             elif kind=='verify_start':self.stage='Checking changes'
             if kind=='tool_result' and data.get('name') in ('write_file','edit_file'):
                 path=str(data.get('target',''))
@@ -296,10 +331,16 @@ def handler_for(hub,voice,speaker=None):
                 except ValueError:return self.send(400,{'error':'Invalid cursor'})
                 return self.send(200,hub.snapshot(after))
             if url.path=='/api/monitor':
-                if not hub.monitor:return self.send(503,{'error':'Monitor unavailable'})
-                result=hub.monitor.snapshot(details=True,force=parse_qs(url.query).get('refresh')==['1'])
+                with hub.lock:monitor=hub.monitor
+                if not monitor:return self.send(503,{'error':'Monitor unavailable'})
+                result=monitor.snapshot(details=True,force=parse_qs(url.query).get('refresh')==['1'])
                 with hub.lock:result['speed_history']=list(hub.speed_history)
                 return self.send(200,result)
+            if url.path=='/api/directories':
+                try:
+                    path=parse_qs(url.query).get('path',[''])[0]
+                    return self.send(200,directories(path))
+                except (ValueError,OSError) as exc:return self.send(400,{'error':str(exc)})
             if url.path in ('/api/file','/api/git-detail'):
                 if not hub.workspace:return self.send(503,{'error':'Workspace unavailable'})
                 query=parse_qs(url.query)
@@ -321,6 +362,21 @@ def handler_for(hub,voice,speaker=None):
                     source='browser' if data.get('source')=='browser' else 'text'
                     hub.submit(data.get('text'),source)
                     return self.send(202,{'ok':True})
+                if self.path=='/api/stop':
+                    hub.stop_task()
+                    return self.send(200,{'ok':True})
+                if self.path=='/api/resume':
+                    with hub.lock:
+                        saved=hub.recovery
+                        if not saved or not saved['can_resume']:raise ValueError('Resume requires the original permissions')
+                        hub.submit(saved['task'],'recovery',saved['checkpoint'])
+                    return self.send(202,{'ok':True})
+                if self.path=='/api/discard':
+                    with hub.lock:
+                        if hub.busy:raise ValueError('Stop the current task first')
+                        if hub.recovery and hub.prepared:clear_active(hub.prepared[2],hub.recovery['checkpoint'])
+                        hub.recovery=None
+                    return self.send(200,{'ok':True})
                 if self.path=='/api/voice':
                     if type(data.get('enabled')) is not bool:raise ValueError('Invalid voice mode')
                     voice.mode(data['enabled'])
@@ -333,7 +389,24 @@ def handler_for(hub,voice,speaker=None):
                     return self.send(200,{'ok':True})
                 if self.path=='/api/speech':
                     if type(data.get('enabled')) is not bool:raise ValueError('Invalid speech mode')
-                    with hub.lock:hub.speak_replies=data['enabled']
+                    with hub.lock:
+                        hub.speak_replies=data['enabled']
+                        if not hub.speak_replies and hub.speech:hub.speech.begin(False)
+                    return self.send(200,{'ok':True})
+                if self.path=='/api/ack':
+                    if type(data.get('enabled')) is not bool:raise ValueError('Invalid acknowledgement mode')
+                    with hub.lock:hub.ack_enabled=data['enabled']
+                    return self.send(200,{'ok':True})
+                if self.path=='/api/voice-style':
+                    if not hub.speech:return self.send(503,{'error':'Enhanced voice is not installed'})
+                    hub.speech.set_voice(data.get('voice'))
+                    return self.send(200,{'ok':True})
+                if self.path=='/api/voice-sample':
+                    if not hub.speech:return self.send(503,{'error':'Enhanced voice is not installed'})
+                    return self.send(200,{'audio':hub.speech.sample(data.get('voice'))})
+                if self.path=='/api/workspace':
+                    if not hub.switch_workspace:return self.send(503,{'error':'Workspace selector unavailable'})
+                    hub.switch_workspace(data.get('path'))
                     return self.send(200,{'ok':True})
                 if self.path=='/api/speech-audio':
                     if not speaker:return self.send(503,{'error':'Neural voice is not installed'})
@@ -344,39 +417,115 @@ def handler_for(hub,voice,speaker=None):
     return Handler
 
 
+def load_recovery(hub,prepared,args,auto=False):
+    workspace,_,state,servers,verify=prepared
+    active=read_active(state)
+    with hub.lock:
+        hub.recovery=None
+        if not active:return
+        signature=permissions(workspace,verify,servers,args.allow_commands,args.allow_web,args.read_only)
+        can_resume=active.get('permissions')==signature
+        hub.recovery={**active,'can_resume':can_resume}
+        if auto and active['status']=='running' and can_resume:
+            hub.submit(active['task'],'recovery',active['checkpoint'])
+            hub.event('notice',{'text':'Resuming the saved task.'})
+        elif not can_resume:
+            hub.event('notice',{'text':'Saved task requires its original permissions to resume.'})
+
+
 def run_engine(hub,args,prepared,execute,server_factory,spoken):
     workspace,root,state,servers,verify=prepared
-    history=[]
-    try:
-        with server_factory(root,args.port) as api:
-            hub.state(engine='ready',profile=getattr(api,'profile',{}))
-            while not hub.stop.is_set():
-                try:job=hub.jobs.get(timeout=.25)
-                except queue.Empty:continue
-                try:
-                    result=execute(api,workspace,state,job.text,history,commands=args.allow_commands,
-                        web=args.allow_web,servers=servers,read_only=args.read_only,verify=verify,
-                        budget=args.budget_min*60,steps=args.steps,rounds=args.rounds,on_event=hub.progress)
-                except Exception as exc:
-                    result={'status':'incomplete','answer':'Task failed: '+str(exc)}
-                hub.finish(job,result)
-                history.append({'request':job.text[:600],'status':result.get('status'),
-                                'answer':str(result.get('answer',''))[:900]})
-                history=history[-3:]
-    except Exception as exc:
-        hub.event('notice',{'text':'Model failed to start or stopped: '+str(exc)})
-        hub.state(engine='error')
-        while not hub.jobs.empty():
-            try:hub.finish(hub.jobs.get_nowait(),{'status':'incomplete','answer':'Model unavailable.'})
-            except queue.Empty:break
+    history=[];job=None;delay=1;started=False
+    while not hub.stop.is_set():
+        try:
+            with server_factory(root,args.port) as api:
+                started=True;hub.state(engine='ready',profile=getattr(api,'profile',{}))
+                while not hub.stop.is_set():
+                    if job is None:
+                        try:job=hub.jobs.get(timeout=.25)
+                        except queue.Empty:continue
+                    with hub.lock:current=hub.prepared or prepared
+                    if current[0]!=workspace:history=[]
+                    workspace,root,state,servers,verify=current
+                    try:
+                        result=execute(api,workspace,state,job.text,history,commands=args.allow_commands,
+                            web=args.allow_web,servers=servers,read_only=args.read_only,verify=verify,
+                            budget=args.budget_min*60,steps=args.steps,rounds=args.rounds,on_event=hub.progress,
+                            cancel=job.cancel,resume_checkpoint=job.checkpoint)
+                    except TaskRetry as exc:
+                        job.checkpoint=exc.checkpoint
+                        raise
+                    except Exception as exc:
+                        active=read_active(state)
+                        if active and active['task']==job.text:
+                            write_active(state,job.text,active['checkpoint'],active['permissions'],'paused',str(exc))
+                            load_recovery(hub,current,args)
+                        result={'status':'incomplete','answer':'Task stopped: '+str(exc)}
+                    else:
+                        load_recovery(hub,current,args)
+                    hub.finish(job,result)
+                    if result.get('shutdown'):raise KeyboardInterrupt
+                    history.append({'request':job.text[:600],'status':result.get('status'),
+                                    'answer':str(result.get('answer',''))[:900]})
+                    history=history[-3:];job=None;delay=1
+        except Exception as exc:
+            if hub.stop.is_set():break
+            transient=isinstance(exc,(OSError,TimeoutError)) or any(
+                s in str(exc).lower() for s in ('telemetry','other model servers','temperature','cooldown','occupied','timed out'))
+            if not started and not transient:
+                hub.event('notice',{'text':'Model failed to start: '+str(exc)})
+                hub.state(engine='error')
+                while not hub.jobs.empty():
+                    try:hub.finish(hub.jobs.get_nowait(),{'status':'incomplete','answer':'Model unavailable.'})
+                    except queue.Empty:break
+                return
+            hub.state(engine='reconnecting',stage='Reconnecting inference')
+            hub.event('notice',{'text':f'Inference interrupted. Reconnecting in {delay}s. '+str(exc)})
+            if job:
+                job.cancel.wait(delay)
+                if job.cancel.is_set():
+                    active=read_active(state)
+                    if active:
+                        write_active(state,job.text,active['checkpoint'],active['permissions'],'paused','Stopped by user.')
+                    load_recovery(hub,(workspace,root,state,servers,verify),args)
+                    hub.finish(job,{'status':'interrupted','answer':'Stopped. Checkpoint saved for resume.'})
+                    job=None
+            elif hub.stop.wait(delay):break
+            delay=min(60,delay*2)
+    if job and not job.done.is_set():
+        hub.finish(job,{'status':'interrupted','answer':'Service stopped. The task checkpoint was preserved.'})
 
 
 def serve(args,prepare,execute,server_factory,spoken):
     prepared=prepare(args)
     hub=Hub();hub.wake=args.wake_word;hub.workspace=prepared[0];voice=NativeVoice(hub,args)
+    hub.prepared=prepared
+    load_recovery(hub,prepared,args,auto=True)
     hub.monitor=ResourceMonitor(hub.workspace);hub.monitor.start()
     assets=Path(args.root).resolve()/'jarvis-voice'
     hub.neural=installed(assets);speaker=NeuralSpeaker(assets) if hub.neural else None
+    if hub.neural and enhanced(assets):
+        hub.speech=SpeechOutput(assets,speaker)
+        hub.speak_replies=True
+    def switch_workspace(value):
+        if not isinstance(value,str) or not value.strip():raise ValueError('Enter an absolute directory path')
+        path=Path(value).expanduser()
+        if not path.is_absolute():raise ValueError('Enter an absolute directory path')
+        path=path.resolve(strict=True)
+        if not path.is_dir():raise ValueError('Select an existing directory')
+        if path==Path(path.anchor):raise ValueError('Select a project directory, not an entire drive')
+        with hub.lock:
+            if hub.busy:raise ValueError('Wait for the current request to finish')
+            if path==hub.workspace:return
+            updated=copy.copy(args);updated.workspace=path
+            result=prepare(updated)
+            monitor=ResourceMonitor(result[0]);monitor.start()
+            previous=hub.monitor
+            hub.prepared=result;hub.workspace=result[0];hub.monitor=monitor;hub.preview=None;hub.draft=''
+            load_recovery(hub,result,updated,auto=True)
+            hub.event('workspace',{'path':str(hub.workspace)})
+        threading.Thread(target=previous.close,daemon=True).start()
+    hub.switch_workspace=switch_workspace
     http=LocalServer(('127.0.0.1',args.ui_port),handler_for(hub,voice,speaker))
     thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
     url='http://127.0.0.1:'+str(http.server_address[1])+'/'
@@ -393,6 +542,7 @@ def serve(args,prepare,execute,server_factory,spoken):
         while not hub.stop.wait(1):pass
     finally:
         hub.stop.set();voice.mode(False);hub.monitor.close()
+        if hub.speech:hub.speech.close()
         if speaker:speaker.close()
         http.shutdown();http.server_close();thread.join(timeout=2)
     return 2 if args.voice_required and hub.voice=='error' else 0

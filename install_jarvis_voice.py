@@ -46,7 +46,12 @@ def main():
     if not exe.is_file():run([python,'-m','venv',venv])
     run([exe,'-m','pip','install','--only-binary=:all:','faster-whisper==1.2.1',
          'piper-tts==1.9.2','sounddevice==0.5.6'])
-    run([exe,str(Path(__file__).with_name('jarvis_voice_assets.py')),'--assets',assets])
+    from jarvis_voice_assets import installed
+    if not installed(assets):
+        run([exe,str(Path(__file__).with_name('jarvis_voice_assets.py')),'--assets',assets])
+    # Vosk has a pure Python dependency distributed as source.
+    run([exe,'-m','pip','install','kokoro-onnx==0.6.1','vosk==0.3.45'])
+    run([exe,str(Path(__file__).with_name('jarvis_voice_v2.py')),'--assets',assets])
     print('Voice installation complete.',flush=True)
 
 
