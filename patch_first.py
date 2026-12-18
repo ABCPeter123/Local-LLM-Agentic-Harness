@@ -153,7 +153,14 @@ def run_patch_first(ws,task,checkpoint,root,port,budget_seconds,server_factory=N
                 if attempt:
                     source,evidence=collect(ws,task)
                 creating=any(h is None for h,_,_ in evidence.values())
-                payload=patch_payload(task,source,feedback,creating)
+                raw_retry=bool(attempt and len(evidence)==1)
+                if raw_retry:
+                    from filewise import region, payload as file_payload
+                    target=next(iter(evidence))
+                    region_evidence=region(ws,target,task)
+                    payload=file_payload(ws,target,task,region_evidence,feedback)
+                else:
+                    payload=patch_payload(task,source,feedback,creating)
                 report['api_calls']+=1;report['model_calls']+=1;save()
                 response=api.request('/v1/chat/completions',payload,timeout=max(1,deadline-time.monotonic()))
                 report['tokens']+=int(response.get('usage',{}).get('completion_tokens',0))
@@ -161,7 +168,16 @@ def run_patch_first(ws,task,checkpoint,root,port,budget_seconds,server_factory=N
                 row={'attempt':attempt+1,'response':clip(str(content),2400)};report['attempts'].append(row)
                 try:
                     if choice.get('finish_reason')=='length':raise ValueError('Output token limit; write a smaller patch')
-                    plan=preflight(ws,evidence,parse(content))
+                    if raw_retry:
+                        from filewise import source_response
+                        candidate=source_response(content)
+                        if candidate is None:raise ValueError('Return the corrected Python source')
+                        h,lo,hi,_=region_evidence
+                        retry_evidence={target:(h,lo,hi)}
+                        plan=preflight(ws,retry_evidence,[{'path':target,'start':lo,'end':hi,'replacement':candidate}])
+                        evidence=retry_evidence
+                    else:
+                        plan=preflight(ws,evidence,parse(content))
                 except (ValueError,SyntaxError,TypeError,KeyError) as exc:
                     feedback=clip(str(exc),600);row.update(status='invalid_patch',reason=feedback);report['answer']='Patch rejected: '+feedback
                     print('Patch rejected:',feedback,flush=True);save();continue

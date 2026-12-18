@@ -583,3 +583,22 @@ python engineering_queue.py run --queue "E:\LocalAI\engineering-queues\task-ab20
 For other tasks choose their own queue path and task identifier. No new model or thermal configuration is required. An independent verifier must still accept the complete feature before there is a proposal.
 
 Validation: 158 tests ran in the available Linux repository copy; 157 passed and one Windows-only test skipped. The six new filewise tests cover missing integration followed by targeted repair, local syntax retry, raw Python/fence parsing, unauthorized creation, absent-module no-change rejection and timeout interruption. The separate Git-backed feature test now checks the two-file route and verifies the cumulative proposal. These are controlled model calls; actual live model success remains to be established.
+
+## V10.7: test-feedback repair assessment
+
+The Windows V10.5 one-shot run completed all 12 problems in 68.524 seconds, with 4 passes, 6 test failures and 2 invalid responses. One invalid response was truncated. The result measures that specific JSON patch protocol, model and suite. It does not establish general coding accuracy.
+
+The V10.6 feature retry succeeded on Windows after 4 model calls and 21.69 seconds. Both approved files changed and the regression and feature gates passed. The accepted proposal remains separate from the starter repository.
+
+`repair_assessment.py` runs a separate raw Python protocol with up to three attempts per problem. It sends the task and starter source on the first attempt. Failed attempts receive the previous candidate and bounded verifier diagnostics. The model never receives reference answers. Each response is saved for inspection, and the report records first-attempt and final results, tokens, calls and timing. Test diagnostics can reveal examples and assertions. The repaired score measures feedback-assisted performance on these same cases. Keep this suite out of training and use fresh, independently authored tasks for future generalization claims. The original one-shot report remains unchanged.
+
+```powershell
+git pull --ff-only
+python repair_assessment.py --budget-min 5 --attempts 2 --allow-execute-generated-code
+```
+
+The run uses one warm local model and writes its report under LocalAI/coding-assessments/repair-*. Generated Python runs with the operator's OS privileges. A time budget can leave tasks unattempted. No model weights are changed.
+
+For single-file patch-first jobs, a failed JSON patch or failed verification now uses raw Python for the second attempt. The existing scoped edit and verifier gates remain in place.
+
+Validation: 164 tests ran in the available Linux copy, with 163 passes and one Windows-only skip. Six new tests cover feedback repair, malformed source, timeout handling, one server load, explicit authorization and single-file fallback. The new live assessment has not been run on the Windows model.
