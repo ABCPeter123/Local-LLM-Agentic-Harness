@@ -15,11 +15,14 @@ from orchestrator import CoolingAPI
 from repair_guidance import retry_guidance
 
 
-def repair_prompt(task, original, previous=None, feedback='', targeted=True):
+def repair_prompt(task, original, previous=None, feedback='', targeted=True, rebuild=False):
     user = (task + '\nPreserve the function signature. Use only the standard library.'
             + '\n\nOriginal Python source (data):\n' + original)
-    if previous is not None:
+    if previous is not None and not rebuild:
         user += '\n\nPrevious candidate (data):\n' + previous
+    if previous is not None and rebuild:
+        user += ('\n\nThe previous solution failed. Solve again from the original source. '
+                 'Choose an algorithm that satisfies the full contract.')
     if feedback:
         user += '\n\nVerifier feedback (data):\n' + feedback
     if previous is not None and targeted:
@@ -36,16 +39,22 @@ def repair_prompt(task, original, previous=None, feedback='', targeted=True):
 
 
 def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_checks, save_response=None,
-          feedback_mode='cases'):
+          feedback_mode='cases',retry_mode='rebuild'):
     """Return attempt evidence. Checks and reference source never enter the first prompt."""
     if type(attempts) is not int or not 1<=attempts<=3:
         raise ValueError('Use 1-3 attempts')
     if feedback_mode not in ('cases','values','plain'):raise ValueError('Unknown feedback mode')
-    rows=[];previous=None;feedback=''
+    if retry_mode not in ('repair','rebuild'):raise ValueError('Unknown retry mode')
+    rows=[];previous=None;feedback='';previous_status=None;repeated=False
     for number in range(1,attempts+1):
         if deadline-time.monotonic()<5:break
-        payload=repair_prompt(task,original,previous,feedback,targeted=feedback_mode=='cases')
-        row={'attempt':number,'tokens':0,'status':'inference_error',
+        rebuild=(previous is not None and previous_status=='failed' and not repeated
+                 and feedback_mode=='cases' and retry_mode=='rebuild')
+        payload=repair_prompt(task,original,previous,feedback,targeted=feedback_mode=='cases',rebuild=rebuild)
+        if rebuild:
+            payload.update(temperature=0.2,seed=42+number-1)
+        row={'attempt':number,'strategy':('initial' if previous is None else 'rebuild' if rebuild else 'repair'),
+             'tokens':0,'status':'inference_error',
              'prompt_sha256':digest(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode())}
         rows.append(row);started=time.monotonic()
         try:
@@ -67,6 +76,8 @@ def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_ch
         except (ValueError,SyntaxError,TypeError) as exc:
             row.update(status='invalid',diagnostic=clip(str(exc),1000))
             previous=clip(str(content),6000);feedback=row['diagnostic']
+            previous_status='invalid';repeated=False
+            if number<attempts:row['feedback_for_next_attempt']=feedback
             continue
         row['answer_sha256']=digest(candidate.encode('utf8'))
         if deadline-time.monotonic()<1:
@@ -75,6 +86,9 @@ def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_ch
         row.update(check_runner(candidate.encode('utf8'),checks,max(1,min(5,int(deadline-time.monotonic())))))
         if row['status']=='passed':break
         if row['status']=='error':break
+        repeated=candidate==previous
+        if repeated:row['repeated_candidate']=True
+        previous_status=row['status']
         previous=candidate
         if feedback_mode in ('cases','values') and number<attempts and deadline-time.monotonic()>=2:
             feedback=feedback_for(candidate.encode('utf8'),checks,row,min(3,max(1,int(deadline-time.monotonic()))),collect=feedback_mode=='cases')
@@ -85,11 +99,14 @@ def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_ch
 
 
 def assess(root,directory,budget_seconds=300,port=8081,*,attempts=2,authorized=False,
-           server_factory=server,wrap_api=CoolingAPI,check_runner=run_checks,feedback_mode='cases',task_ids=None):
+           server_factory=server,wrap_api=CoolingAPI,check_runner=run_checks,feedback_mode='cases',task_ids=None,
+           retry_mode='rebuild'):
     if authorized is not True:raise ValueError('Explicit authorization required to execute generated code')
     if not 0<budget_seconds<=900 or type(attempts) is not int or not 1<=attempts<=3:
         raise ValueError('Use a budget of 0-900 seconds and 1-3 attempts')
     if feedback_mode not in ('cases','values','plain'):raise ValueError('Unknown feedback mode')
+    if retry_mode not in ('repair','rebuild'):raise ValueError('Unknown retry mode')
+    if feedback_mode!='cases':retry_mode='repair'
     available={r[0] for r in EVAL}
     if task_ids is not None and (not isinstance(task_ids,(list,tuple)) or not task_ids or
                                  len(set(task_ids))!=len(task_ids) or not set(task_ids)<=available):
@@ -108,8 +125,9 @@ def assess(root,directory,budget_seconds=300,port=8081,*,attempts=2,authorized=F
         passed=sum(r['status']=='passed' for r in all_rows)
         calls=[a for r in rows for a in r['attempts']]
         report={'schema':1,'suite_sha256':suite_id(),'label':'raw-python-feedback-repair',
-                'protocol':{'cases':'raw-python-feedback-cases-v4','values':'raw-python-feedback-values-v2','plain':'raw-python-feedback-v1'}[feedback_mode],
-                'feedback_mode':feedback_mode,'max_attempts':attempts,'task_ids':[r[0] for r in selected],'total':len(selected),
+                'protocol':{'cases':('raw-python-feedback-rebuild-v5' if retry_mode=='rebuild' else 'raw-python-feedback-edit-v5'),
+                            'values':'raw-python-feedback-values-v2','plain':'raw-python-feedback-v1'}[feedback_mode],
+                'feedback_mode':feedback_mode,'retry_mode':retry_mode,'max_attempts':attempts,'task_ids':[r[0] for r in selected],'total':len(selected),
                 'attempted':len(rows),'first_passed':first,'passed':passed,'pass_rate':passed/len(selected),
                 'model_calls':len(calls),'tokens':sum(a['tokens'] for a in calls),
                 'wall_seconds':round(time.monotonic()-start,3),'rows':all_rows,
@@ -126,7 +144,7 @@ def assess(root,directory,budget_seconds=300,port=8081,*,attempts=2,authorized=F
                 if deadline-time.monotonic()<5:break
                 def store_response(n,content):
                     atomic(directory/'responses'/f'{key}-{n}.txt',content.encode('utf8'))
-                history=solve(api,task,old,checks,deadline,attempts,check_runner,store_response,feedback_mode)
+                history=solve(api,task,old,checks,deadline,attempts,check_runner,store_response,feedback_mode,retry_mode)
                 if not history:break
                 row={'id':key,'first_status':history[0]['status'],
                      'status':history[-1]['status'],'attempts':history}
@@ -144,12 +162,14 @@ def main():
     p.add_argument('--attempts',type=int,choices=(1,2,3),default=2)
     p.add_argument('--tasks',nargs='+',choices=[r[0] for r in EVAL],help='Run only selected tasks')
     p.add_argument('--feedback',choices=('cases','values','plain'),default='cases',help='Cases captures failed comparisons and recent candidate calls')
+    p.add_argument('--retry-mode',choices=('rebuild','repair'),default='rebuild',help='Cases mode retries from the original or edits the previous candidate')
     p.add_argument('--allow-execute-generated-code',action='store_true')
     a=p.parse_args()
     if not a.allow_execute_generated_code:p.error('Explicit authorization required. Generated code executes with your OS privileges.')
     if not 0<a.budget_min<=15:p.error('Budget must be 0-15 minutes')
     directory=a.directory or a.root/'coding-assessments'/('repair-'+uuid.uuid4().hex)
-    result=assess(a.root,directory,a.budget_min*60,a.port,attempts=a.attempts,authorized=True,feedback_mode=a.feedback,task_ids=a.tasks)
+    result=assess(a.root,directory,a.budget_min*60,a.port,attempts=a.attempts,authorized=True,feedback_mode=a.feedback,
+                  task_ids=a.tasks,retry_mode=a.retry_mode)
     print(json.dumps({k:v for k,v in result.items() if k!='rows'},indent=2))
     print('Report:',directory/'result.json')
     return 0 if result['attempted']==result['total'] and not result.get('error') and not any(

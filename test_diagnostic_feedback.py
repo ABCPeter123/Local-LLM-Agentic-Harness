@@ -84,6 +84,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(failure['last_call']['expression'],'f([1,2,3])')
         self.assertEqual(failure['last_call']['returned'],'[3, 2, 1]')
 
+    def test_exception_in_assertion_shows_candidate_frame_and_call(self):
+        candidate=b'def visit(graph):\n    if not isinstance(graph,list):\n        raise ValueError("list required")\n'
+        failure=diagnose(candidate,'assert visit({"a":[]}) == []',5,collect=True)['failures'][0]
+        self.assertEqual(failure['exception'],'ValueError')
+        self.assertEqual(failure['candidate_frame']['function'],'visit')
+        self.assertIn("'a'",failure['candidate_frame']['arguments']['graph'])
+        self.assertIn('raise ValueError',failure['candidate_frame']['source'])
+        self.assertIn('visit(',failure['last_call']['expression'])
+        self.assertIn('ValueError',failure['last_call']['raised'])
+
+    def test_assertion_calls_are_evaluated_once(self):
+        candidate=b'calls=[]\ndef f():\n    calls.append(1)\n    return len(calls)\n'
+        failure=diagnose(candidate,'assert f()==2',5,collect=True)['failures'][0]
+        self.assertEqual(failure['left'],'1')
+        self.assertEqual(failure['last_call']['returned'],'1')
+
     def test_large_feedback_keeps_valid_json(self):
         detail={'failures':[{'assertion':'x'*300,'left':'a'*400,'right':'b'*400,
                              'context':{'x':'z'*400},'last_call':{'expression':'f(x)','returned':'y'*400}}]*4}
@@ -93,6 +109,17 @@ class Tests(unittest.TestCase):
         decoded=json.loads(text.removeprefix('Diagnostic rerun: '))
         self.assertTrue(decoded['failures'])
         self.assertIn('last_call',decoded['failures'][0])
+
+    def test_large_exception_keeps_frame_and_arguments(self):
+        detail={'failures':[{'exception':'ValueError','message':'m'*1000,
+            'candidate_frame':{'function':'f','source':'s'*240,
+                               'arguments':{str(i):'x'*400 for i in range(6)}},
+            'last_call':{'expression':'f(x)','raised':'ValueError'}}]}
+        with patch('diagnostic_feedback.diagnose',return_value=detail):
+            text=feedback_for(b'pass','',{'status':'failed'},collect=True)
+        decoded=json.loads(text.removeprefix('Diagnostic rerun: '))
+        self.assertIn('arguments',decoded['failures'][0]['candidate_frame'])
+        self.assertLessEqual(len(text),1400)
 
     def test_fallback_and_no_extra_pass(self):
         original={'status':'failed','diagnostic':'original failure'}

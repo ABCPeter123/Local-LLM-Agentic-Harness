@@ -669,3 +669,42 @@ The diagnostic pass executes generated code again with the operator's OS
 privileges. The prior cases have already received feedback. Use fresh tasks to
 measure generalization. This update changes prompts and diagnostics and leaves
 model weights unchanged. Live Windows model accuracy remains unmeasured.
+
+## V10.11: fresh-solution retries and repair tuning data
+
+The Windows V10.10 run passed 0 of 3 selected tasks. The matrix retry had the
+same answer hash as its first attempt. The topology candidate raised an error
+for a valid mapping. The rounding retry produced a type error. The report
+contains hashes and diagnostics. Full responses are in its sibling
+`responses` directory.
+
+Cases feedback now includes the failing candidate frame and arguments when an
+exception occurs. Failed attempts can restart from the original source with
+the counterexample. Rebuild retries use temperature 0.2 and a recorded seed.
+Invalid source still gets a source-repair retry. The report records each
+attempt's strategy and marks identical repeated candidates.
+
+The default cases protocol is `raw-python-feedback-rebuild-v5`. Use
+`--retry-mode repair` to retain the previous candidate in the retry prompt.
+These modes use the same independent checks. Live accuracy remains unmeasured.
+
+```powershell
+git pull --ff-only
+python repair_assessment.py --tasks rounding topology matrix_product --budget-min 2 --attempts 2 --allow-execute-generated-code
+```
+
+The checked-in `training/repair_v1` corpus contains 24 training records from
+12 authored task families and 8 validation records from 4 separate families.
+Each family has repair and rebuild variants. It excludes the coding assessment
+task families. The manifest records group IDs and file hashes. These are
+small seed datasets for tuning experiments. No model weights have been trained.
+
+Regenerate a separate copy with the fixed authored examples
+
+```powershell
+python repair_curriculum.py --export "E:\LocalAI\repair-training-export-v1"
+```
+
+Export validates the authored candidates and targets and creates a new
+directory. Training requires a compatible training environment and base
+checkpoint. Keep validation groups out of training.

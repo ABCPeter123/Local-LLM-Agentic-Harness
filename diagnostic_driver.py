@@ -5,6 +5,7 @@ runs candidate code again to capture comparison values on failure.
 """
 import ast
 import json
+import linecache
 import operator
 import reprlib
 import runpy
@@ -54,6 +55,18 @@ def describe(source,exc):
     frames=traceback.extract_tb(exc.__traceback__)
     check=next((f for f in reversed(frames) if f.filename=='checks.py'),None)
     result={'exception':type(exc).__name__,'message':str(exc)[:1000]}
+    tb=exc.__traceback__
+    while tb:
+        frame=tb.tb_frame
+        if Path(frame.f_code.co_filename).name=='candidate.py':
+            line=tb.tb_lineno
+            names=frame.f_code.co_varnames[:frame.f_code.co_argcount+frame.f_code.co_kwonlyargcount]
+            args={name:display(frame.f_locals[name]) for name in names if name in frame.f_locals}
+            detail={'function':frame.f_code.co_name,'line':line,
+                    'source':linecache.getline(frame.f_code.co_filename,line).strip()[:240]}
+            if args:detail['arguments']=dict(list(args.items())[:6])
+            result['candidate_frame']=detail
+        tb=tb.tb_next
     if check:
         lines=source.splitlines()
         if 1<=check.lineno<=len(lines):
@@ -76,6 +89,23 @@ def describe(source,exc):
                 if names:result['values']=names
             tb=tb.tb_next
     return result
+
+
+class CandidateCalls(ast.NodeTransformer):
+    """Observe direct candidate calls in assertions without evaluating them twice."""
+    def __init__(self,source,names):
+        self.source=source;self.names=names
+
+    def visit_Call(self,node):
+        direct=isinstance(node.func,ast.Name) and node.func.id in self.names
+        expression=ast.get_source_segment(self.source,node) if direct else None
+        node=self.generic_visit(node)
+        if not direct:return node
+        thunk=ast.Lambda(args=ast.arguments(posonlyargs=[],args=[],kwonlyargs=[],
+            kw_defaults=[],defaults=[]),body=node)
+        call=ast.Call(func=ast.Name(id='__localai_track__',ctx=ast.Load()),
+            args=[thunk,ast.Constant(expression or 'candidate call'),ast.Constant(node.lineno)],keywords=[])
+        return ast.copy_location(call,node)
 
 
 class Collect(Instrument):
@@ -114,11 +144,12 @@ class Collect(Instrument):
         names=sorted({n.id for part in (test,node.msg) if part is not None
                       for n in ast.walk(part) if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Load)})
         expression=ast.get_source_segment(self.source,test) or 'assertion'
+        calls=CandidateCalls(self.source,self.candidate_names)
         if isinstance(test,ast.Compare) and len(test.ops)==1 and type(test.ops[0]).__name__ in OPS:
-            args=[test.left,test.comparators[0],ast.Constant(type(test.ops[0]).__name__)]
+            args=[calls.visit(test.left),calls.visit(test.comparators[0]),ast.Constant(type(test.ops[0]).__name__)]
             helper='__localai_observe_compare__'
         else:
-            args=[test]
+            args=[calls.visit(test)]
             helper='__localai_observe_truth__'
         args.extend([ast.Constant(expression),ast.Constant(node.lineno),
                      ast.Call(func=ast.Name(id='locals',ctx=ast.Load()),args=[],keywords=[]),
@@ -135,7 +166,11 @@ def collect_failures(source,namespace):
     candidate_names={name for name,value in namespace.items() if callable(value) and not name.startswith('_')}
     def track(thunk,expression,line):
         last_call.clear()
-        value=thunk()
+        last_call.update(expression=expression[:300],line=line)
+        try:value=thunk()
+        except Exception as exc:
+            last_call['raised']=type(exc).__name__+': '+str(exc)[:200]
+            raise
         last_call.update(expression=expression[:300],returned=display(value),line=line)
         return value
     def recent_call(line):

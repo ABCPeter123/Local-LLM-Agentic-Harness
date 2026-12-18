@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "format": "chat-messages",
+  "train_groups": [
+    "iterator",
+    "default",
+    "bounds",
+    "sorting",
+    "alias",
+    "truthiness",
+    "unicode",
+    "dedup",
+    "chunks",
+    "leap_year",
+    "transpose",
+    "strict_zip"
+  ],
+  "validation_groups": [
+    "holdout_partition",
+    "holdout_clock",
+    "holdout_groups",
+    "holdout_median"
+  ],
+  "train_records": 24,
+  "validation_records": 8,
+  "sha256": {
+    "train": "54cacdfe72a8091221f722c9484389770e2530be550fce17902c4adc95079f70",
+    "validation": "765fc5ba8fa7f55aff16d712c506929741d44c778d49a20b00d7cdf12eae7244"
+  }
+}

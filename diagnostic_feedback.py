@@ -51,6 +51,12 @@ def feedback_for(candidate,checks,result,timeout=5,collect=False):
                 row={k:(v[:180] if isinstance(v,str) else v) for k,v in row.items()}
                 if isinstance(row.get('last_call'),dict):
                     row['last_call']={k:(v[:180] if isinstance(v,str) else v) for k,v in row['last_call'].items()}
+                if isinstance(row.get('candidate_frame'),dict):
+                    frame=row['candidate_frame']
+                    row['candidate_frame']={k:(v[:160] if isinstance(v,str) else v)
+                                            for k,v in frame.items() if k!='arguments'}
+                    if frame.get('arguments'):
+                        row['candidate_frame']['arguments']={k:v[:90] for k,v in list(frame['arguments'].items())[:4]}
                 if len(encode({'failures':kept+[row]}))>1378:break
                 kept.append(row)
             if kept:detail={'failures':kept}

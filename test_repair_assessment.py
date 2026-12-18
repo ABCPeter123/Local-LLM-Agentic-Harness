@@ -27,7 +27,7 @@ class Tests(unittest.TestCase):
         api=API(['def f(x):\n    return x', 'def f(x):\n    return x+1'])
         saved=[]
         rows=solve(api,'Increment f','def f(x): return x','assert f(1)==2',
-                   time.monotonic()+30,save_response=lambda n,s:saved.append((n,s)))
+                   time.monotonic()+30,save_response=lambda n,s:saved.append((n,s)),retry_mode='repair')
         self.assertEqual([r['status'] for r in rows],['failed','passed'])
         self.assertNotIn('assert f(1)==2',str(api.payloads[0]))
         self.assertIn('left',str(api.payloads[1]))
@@ -50,6 +50,20 @@ class Tests(unittest.TestCase):
         old_retry=repair_prompt('task','def f(): return 1','def f(): return 1','bad',targeted=False)
         self.assertIn('change the algorithm',retry['messages'][1]['content'])
         self.assertNotIn('change the algorithm',old_retry['messages'][1]['content'])
+
+    def test_rebuild_uses_evidence_without_previous_source(self):
+        api=API(['def f(x): return x # unique previous code','def f(x): return x+1'])
+        rows=solve(api,'Increment f','def f(x): return x','assert f(1)==2',time.monotonic()+30)
+        self.assertEqual([r['status'] for r in rows],['failed','passed'])
+        retry=api.payloads[1]
+        self.assertNotIn('unique previous code',str(retry))
+        self.assertIn('Solve again',str(retry))
+        self.assertIn('left',str(retry))
+        self.assertEqual(retry['temperature'],0.2)
+        self.assertEqual(retry['seed'],43)
+        self.assertEqual(api.payloads[0]['temperature'],0)
+        with self.assertRaises(ValueError):
+            solve(api,'task','pass','',time.monotonic()+30,retry_mode='unknown')
 
     def test_timeout_stops_and_no_budget_no_call(self):
         api=API([TimeoutError('timeout')])
