@@ -45,8 +45,11 @@ class Hub:
         self.ack_enabled=True;self.speech=None;self.prepared=None;self.switch_workspace=None
         self.current_job=None;self.recovery=None;self.capability_options=None
         self.stage='Idle';self.level=0;self.started=None;self.wake='Hey Jarvis';self.backend=''
+        from jarvis_source_view import SourceViews
+        self.source_views=SourceViews();self.source_view=None;self.desktop_frame=None
+        self.approval_request=None;self.barge_enabled=False
         self.neural=False
-        self.voice_mode='wake'
+        self.voice_mode='wake';self.transcript=''
         self.token=secrets.token_urlsafe(32)
         self.preview_token=secrets.token_urlsafe(32);self.workspace=None
         self.metrics={'tokens':0,'seconds':0};self.total_tokens=0;self.draft=''
@@ -70,6 +73,10 @@ class Hub:
                     'neural':self.neural,'session_tokens':self.session_tokens,'profile':self.profile,
                     'speed_history':list(self.speed_history)[-80:],
                     'voice_mode':self.voice_mode,'metrics':self.metrics,'draft':self.draft,'preview':self.preview,
+                    'transcript':self.transcript,'source_view':self.source_view,
+                    'desktop_frame':self.desktop_frame,
+                    'speaking':bool(self.speech and self.speech.play_active),'barge_enabled':self.barge_enabled,
+                    'approval':self.approval_request['public'] if self.approval_request else None,
                     'draft_url':('/preview/'+self.preview_token+'/_draft' if self.busy and
                         '<body' in self.draft.lower() and '</style>' in self.draft.lower() else ''),
                     'events':[e for e in self.events if e['id']>after]}
@@ -86,7 +93,7 @@ class Hub:
             if self.speech and source!='recovery':job.speech_generation=self.speech.begin(self.ack_enabled and source!='text')
             self.session_total+=self.turn_tokens;self.turn_tokens=0
             self.metrics={'tokens':0,'seconds':0};self.total_tokens=0
-            self.draft='';self.preview=None
+            self.draft='';self.preview=None;self.transcript='';self.source_view=None;self.desktop_frame=None
             self.event('user',{'text':text,'source':source})
             self.state();self.jobs.put(job)
             return job
@@ -122,6 +129,12 @@ class Hub:
                 self.metrics={'tokens':self.total_tokens+self.turn_tokens,
                     **{k:data.get(k) for k in ('decode_tps','decode_estimated','prefill_tps','request_tps','seconds')}}
                 return
+            if kind=='speech_preview':
+                job=self.current_job
+                if (job and job.source in ('native','browser') and self.speech and self.speak_replies
+                        and job.speech_generation is not None):
+                    self.speech.prewarm(data.get('text',''),job.speech_generation)
+                return
             if kind=='draft':
                 self.draft=plain_response(data.get('text',''))[-16000:];return
             if kind=='phase':self.stage=data.get('name','Working')
@@ -138,7 +151,16 @@ class Hub:
                        'runtime_inventory':'Checking installed runtimes','web_search':'Searching web',
                        'web_fetch':'Reading web page'}.get(data.get('name'),'Running '+str(data.get('name','tool')))
                 self.stage=(label+' '+str(data.get('target',''))).strip()
+                if data.get('name') in ('read_file','edit_file') and self.workspace:
+                    try:self.source_view=self.source_views.update(self.workspace,data.get('target',''))
+                    except (OSError,ValueError):pass
             elif kind=='verify_start':self.stage='Checking changes'
+            if kind=='tool_result' and data.get('name') in ('read_file','edit_file','write_file'):
+                if self.workspace and not str(data.get('result','')).startswith('ERROR'):
+                    try:self.source_view=self.source_views.update(self.workspace,data.get('target',''))
+                    except (OSError,ValueError):pass
+            if kind=='tool_result' and data.get('name')=='desktop_inspect':
+                if not str(data.get('result','')).startswith('ERROR'):self.desktop_frame=self.seq+1
             if kind=='tool_result' and data.get('name') in ('write_file','edit_file'):
                 path=str(data.get('target',''))
                 if path.lower().endswith(('.html','.htm')) and not str(data.get('result','')).startswith('ERROR'):
@@ -154,6 +176,28 @@ class Hub:
                     self.event('preview',self.preview)
             self.event(kind,data)
 
+    def approve_external(self,server,tool,arguments,cancel):
+        request={'public':{'id':secrets.token_urlsafe(16),'server':server,'tool':tool,
+                           'arguments':arguments},'event':threading.Event(),'allowed':False}
+        with self.lock:
+            if self.approval_request:return False
+            self.approval_request=request
+        try:
+            while not request['event'].wait(.1):
+                if cancel.is_set() or self.stop.is_set():return False
+            return request['allowed'] and not cancel.is_set()
+        finally:
+            with self.lock:
+                if self.approval_request is request:self.approval_request=None
+    def decide_external(self,id,allowed):
+        with self.lock:
+            request=self.approval_request
+            if not request or not hmac.compare_digest(request['public']['id'],str(id)):
+                raise ValueError('Approval request has expired')
+            if type(allowed) is not bool:raise ValueError('Invalid approval decision')
+            request['allowed']=allowed;request['event'].set()
+    def live_transcript(self,text):
+        with self.lock:self.transcript=str(text)[:12000]
     def audio_level(self,level):
         with self.lock:self.level=max(0,min(1,float(level)))
 
@@ -189,6 +233,11 @@ class NativeVoice:
                                     old_worker if reuse else None),daemon=True)
             with self.lock:self.worker=worker
             worker.start()
+    def arm_barge(self):
+        with self.lock:voice=self.voice;cancel=self.cancel
+        if voice and cancel and not cancel.is_set() and callable(getattr(voice,'arm_followup',None)):
+            try:voice.arm_followup()
+            except (VoiceError,OSError,ValueError):pass
     def _state(self,cancel,state):
         with self.lock:
             if self.cancel is cancel and not cancel.is_set():self.hub.state(voice=state)
@@ -206,40 +255,61 @@ class NativeVoice:
             if cancel.is_set():return
             with self.lock:self.info=info
             self.hub.state(backend=info.get('voice','Windows speech'))
-            if once:
-                self._state(cancel,'hearing')
-            else:
-                self.hub.event('notice',{'text':'Voice ready. Say '+a.wake_word+'.'})
-                self._state(cancel,'listening')
+            self._state(cancel,'hearing' if once else 'listening')
             def on_event(event):
-                if event.get('event')=='level':self.hub.audio_level(event.get('level',0))
-                if event.get('event')=='wake_detected':self._state(cancel,'hearing')
-                if event.get('event')=='wake':
+                kind=event.get('event')
+                if kind=='level':self.hub.audio_level(event.get('level',0))
+                elif kind=='transcript':self.hub.live_transcript(event.get('text',''))
+                elif kind=='wake_detected':
+                    # Interrupt speech as soon as the wake candidate is stable.
+                    if self.hub.speech:self.hub.speech.begin(False)
+                    self.hub.live_transcript('');self._state(cancel,'hearing')
+                elif kind=='command_listening':
+                    if event.get('followup') and self.hub.barge_enabled and self.hub.speech and self.hub.speech.play_active:
+                        self.hub.speech.begin(False)
+                    self._state(cancel,'hearing')
+                elif kind=='wake':
                     self.hub.event('wake',{'text':event.get('text','')})
                     self._state(cancel,'hearing')
-                if event.get('event')=='retry':
-                    self.hub.event('notice',{'text':event.get('message','Listening again.')})
-                if event.get('event')=='wake_rejected':
-                    self._state(cancel,'listening')
+                elif kind=='wake_rejected':
+                    self.hub.live_transcript('');self._state(cancel,'listening')
+            def arm_after_reply(job):
+                while not job.done.wait(.1):
+                    if cancel.is_set() or self.hub.stop.is_set():return
+                speech=self.hub.speech
+                if (speech and self.hub.speak_replies and job.speech_generation is not None
+                        and speech.wait_idle(job.speech_generation,cancel)
+                        and not cancel.is_set()):
+                    try:voice.arm_followup()
+                    except (VoiceError,OSError,ValueError):pass
             while not cancel.is_set() and not self.hub.stop.is_set():
                 command=(voice.listen_once(on_event=on_event) if once else voice.listen(on_event=on_event))
                 if cancel.is_set():break
                 if not command:
+                    self.hub.live_transcript('')
                     if once:self._state(cancel,'off');break
                     self._state(cancel,'listening');continue
                 if command.lower().strip(' .!?') in ('stop listening','quit','exit','goodbye'):
-                    self.hub.event('notice',{'text':'Voice listening stopped.'})
-                    self._state(cancel,'off');break
+                    self.hub.live_transcript('');self._state(cancel,'off');break
+                # Keep listening during work. A new request waits for the current task.
+                while self.hub.busy and not cancel.is_set() and not self.hub.stop.is_set():
+                    cancel.wait(.1)
+                if cancel.is_set() or self.hub.stop.is_set():break
                 try:job=self.hub.submit(command,'native')
-                except ValueError as exc:
-                    self.hub.event('notice',{'text':str(exc)});self._state(cancel,'listening');continue
-                self._state(cancel,'working')
-                while not job.done.wait(.2):
-                    if cancel.is_set() or self.hub.stop.is_set():return
-                if cancel.is_set():return
-                # Browser playback is optional and tied to the originating voice request.
-                if once:self._state(cancel,'off');break
-                self._state(cancel,'listening')
+                except ValueError:
+                    self.hub.live_transcript('');self._state(cancel,'listening');continue
+                if once:
+                    while not job.done.wait(.2):
+                        if cancel.is_set() or self.hub.stop.is_set():return
+                    self._state(cancel,'off');break
+                if callable(getattr(voice,'arm_followup',None)):
+                    threading.Thread(target=arm_after_reply,args=(job,),daemon=True).start()
+                    self._state(cancel,'listening')
+                else:
+                    self._state(cancel,'working')
+                    while not job.done.wait(.2):
+                        if cancel.is_set() or self.hub.stop.is_set():return
+                    self._state(cancel,'listening')
         except (VoiceError,OSError,ValueError) as exc:
             if not cancel.is_set():
                 self.hub.event('notice',{'text':'Voice unavailable: '+str(exc)+
@@ -252,6 +322,7 @@ class NativeVoice:
             with self.lock:
                 handoff=bool(voice and self.voice is voice and self.cancel is not cancel)
                 if self.voice is voice and not handoff:self.voice=None;self.info=None
+            self.hub.live_transcript('')
             if voice and not handoff:
                 try:voice.close()
                 except (OSError,ValueError):pass
@@ -333,6 +404,11 @@ def handler_for(hub,voice,speaker=None):
                 try:after=max(0,int(parse_qs(url.query).get('after',['0'])[0]))
                 except ValueError:return self.send(400,{'error':'Invalid cursor'})
                 return self.send(200,hub.snapshot(after))
+            if url.path=='/api/desktop-frame':
+                with hub.lock:prepared=hub.prepared
+                if not prepared or not hub.desktop_frame:return self.send(404,{'error':'No desktop frame'})
+                try:return self.send(200,(Path(prepared[2])/'desktop.png').read_bytes(),'image/png')
+                except OSError:return self.send(404,{'error':'Desktop frame unavailable'})
             if url.path=='/api/monitor':
                 with hub.lock:monitor=hub.monitor
                 if not monitor:return self.send(503,{'error':'Monitor unavailable'})
@@ -344,7 +420,7 @@ def handler_for(hub,voice,speaker=None):
                 with hub.lock:prepared=hub.prepared;options=hub.capability_options
                 if not prepared or not options:return self.send(503,{'error':'Inventory unavailable'})
                 return self.send(200,capability_report(not options.read_only,bool(prepared[4]),
-                    options.allow_commands,options.allow_web,prepared[3]))
+                    options.allow_commands,options.allow_web,prepared[3],getattr(options,'allow_desktop',False)))
             if url.path=='/api/changes':
                 with hub.lock:prepared=hub.prepared
                 if not prepared:return self.send(503,{'error':'Workspace unavailable'})
@@ -377,6 +453,9 @@ def handler_for(hub,voice,speaker=None):
                         if hub.busy or not hub.prepared:raise ValueError('Wait for the current task to finish')
                         workspace,_,_,servers,_=hub.prepared
                     return self.send(200,{'servers':discover_mcp(servers,workspace)})
+                if self.path=='/api/approval':
+                    hub.decide_external(data.get('id'),data.get('allowed'))
+                    return self.send(200,{'ok':True})
                 if self.path=='/api/snapshot':
                     with hub.lock:
                         if hub.busy or not hub.prepared:raise ValueError('Wait for the current task to finish')
@@ -419,6 +498,10 @@ def handler_for(hub,voice,speaker=None):
                         hub.speak_replies=data['enabled']
                         if not hub.speak_replies and hub.speech:hub.speech.begin(False)
                     return self.send(200,{'ok':True})
+                if self.path=='/api/barge':
+                    if type(data.get('enabled')) is not bool:raise ValueError('Invalid interruption mode')
+                    with hub.lock:hub.barge_enabled=data['enabled']
+                    return self.send(200,{'ok':True})
                 if self.path=='/api/ack':
                     if type(data.get('enabled')) is not bool:raise ValueError('Invalid acknowledgement mode')
                     with hub.lock:hub.ack_enabled=data['enabled']
@@ -449,7 +532,7 @@ def load_recovery(hub,prepared,args,auto=False):
     with hub.lock:
         hub.recovery=None
         if not active:return
-        signature=permissions(workspace,verify,servers,args.allow_commands,args.allow_web,args.read_only)
+        signature=permissions(workspace,verify,servers,args.allow_commands,args.allow_web,args.read_only,getattr(args,'allow_desktop',False))
         can_resume=active.get('permissions')==signature
         hub.recovery={**active,'can_resume':can_resume}
         if auto and active['status']=='running' and can_resume:
@@ -477,7 +560,9 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                         result=execute(api,workspace,state,job.text,history,commands=args.allow_commands,
                             web=args.allow_web,servers=servers,read_only=args.read_only,verify=verify,
                             budget=args.budget_min*60,steps=args.steps,rounds=args.rounds,on_event=hub.progress,
-                            cancel=job.cancel,resume_checkpoint=job.checkpoint)
+                            cancel=job.cancel,resume_checkpoint=job.checkpoint,
+                            desktop=getattr(args,'allow_desktop',False),
+                            external_approval=lambda server,tool,arguments:hub.approve_external(server,tool,arguments,job.cancel))
                     except TaskRetry as exc:
                         job.checkpoint=exc.checkpoint
                         raise
@@ -532,6 +617,8 @@ def serve(args,prepare,execute,server_factory,spoken):
     hub.neural=installed(assets);speaker=NeuralSpeaker(assets) if hub.neural else None
     if hub.neural and enhanced(assets):
         hub.speech=SpeechOutput(assets,speaker)
+        hub.barge_enabled=bool(getattr(args,'hands_free_barge_in',False))
+        hub.speech.on_play=lambda:voice.arm_barge() if hub.barge_enabled else None
         hub.speak_replies=True
     def switch_workspace(value):
         if not isinstance(value,str) or not value.strip():raise ValueError('Enter an absolute directory path')
@@ -548,6 +635,7 @@ def serve(args,prepare,execute,server_factory,spoken):
             monitor=ResourceMonitor(result[0]);monitor.start()
             previous=hub.monitor
             hub.prepared=result;hub.workspace=result[0];hub.monitor=monitor;hub.preview=None;hub.draft=''
+            hub.source_view=None;hub.desktop_frame=None
             load_recovery(hub,result,updated,auto=True)
             hub.event('workspace',{'path':str(hub.workspace)})
         threading.Thread(target=previous.close,daemon=True).start()

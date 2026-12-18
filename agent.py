@@ -201,8 +201,12 @@ class Workspace:
             if not self.verify_argv: raise ValueError('No verification command authorized')
             # User supplies exact argv, never model-generated shell text. NOT a sandbox.
             print('Running authorized verification:',self.verify_argv,flush=True)
-            with tempfile.TemporaryFile(dir=self.state) as f:
-                r=subprocess.run(self.verify_argv,cwd=self.root,stdout=f,stderr=subprocess.STDOUT,timeout=120,shell=False)
+            with tempfile.TemporaryDirectory(dir=self.state,prefix='verify-cache-') as cache, tempfile.TemporaryFile(dir=self.state) as f:
+                argv=list(self.verify_argv)
+                # Same-size edits within one timestamp tick can reuse stale Python bytecode.
+                if Path(argv[0]).name.lower() in ('python','python.exe','python3','python3.exe') or argv[0]==sys.executable:
+                    argv[1:1]=['-B','-X','pycache_prefix='+cache]
+                r=subprocess.run(argv,cwd=self.root,stdout=f,stderr=subprocess.STDOUT,timeout=120,shell=False)
                 f.seek(0,2); f.seek(max(0,f.tell()-6000)); output=f.read().decode('utf8','replace')
             self.verified={'exit':r.returncode,'hashes':self.snapshot(),'output':clip(output,2800)}; self.failure_count+=int(r.returncode!=0); self.index_dirty=True;self.epoch+=1; return f'exit={r.returncode}\n'+output
         if n=='calculate': return calculate(a['expression'])

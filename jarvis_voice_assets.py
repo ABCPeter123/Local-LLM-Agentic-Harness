@@ -76,3 +76,4 @@ def prepare(assets):
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--assets',required=True,type=Path)
     prepare(p.parse_args().assets)
+

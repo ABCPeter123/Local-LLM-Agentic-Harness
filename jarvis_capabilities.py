@@ -16,10 +16,10 @@ WORKFLOWS=[
 ]
 
 
-def capability_report(write,verify,commands,web,servers):
+def capability_report(write,verify,commands,web,servers,desktop=False):
     from jarvis_tools import tools_for
     ws=SimpleNamespace(allow_write=write,verify_argv=verify,mcp={})
-    definitions=core_tools(ws)+tools_for(commands,web,servers)
+    definitions=core_tools(ws)+tools_for(commands,web,servers,desktop)
     tools=[{'name':t['function']['name'],'description':t['function']['description']}
            for t in definitions]
     return {'tools':tools,'mcp_servers':sorted(servers),'skills':[],

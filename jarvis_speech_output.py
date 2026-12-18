@@ -3,7 +3,7 @@ import base64
 import random
 import re
 import threading
-from collections import deque
+from collections import deque, OrderedDict
 from pathlib import Path
 
 from jarvis_voice_v2 import ACKS, DEFAULT_VOICE, VOICE_NAMES
@@ -21,22 +21,18 @@ def speech_chunks(text, limit=160):
             if cut<limit//2:cut=limit
             chunks.append(sentence[:cut].strip());sentence=sentence[cut:].strip()
         if not sentence:continue
-        if chunks and len(chunks[-1])+len(sentence)+1<=limit:
-            chunks[-1]+=' '+sentence
-        else:chunks.append(sentence)
+        chunks.append(sentence)
     return chunks
 
 
-def play_wave(data):
-    import winsound
-    winsound.PlaySound(data,winsound.SND_MEMORY|winsound.SND_NODEFAULT)
+def play_wave(data,cancel=None):
+    from jarvis_waveout import output
+    output.play(data,cancel)
 
 
 def stop_wave():
-    try:
-        import winsound
-        winsound.PlaySound(None,0)
-    except (ImportError,OSError,RuntimeError):pass
+    from jarvis_waveout import output
+    output.stop()
 
 
 class SpeechOutput:
@@ -45,6 +41,8 @@ class SpeechOutput:
         self.play=play;self.stop=stop;self.voice=DEFAULT_VOICE
         self.lock=threading.RLock();self.generation=0;self.closed=False
         self.pending=deque();self.texts=deque();self.ready=threading.Condition(self.lock)
+        self.synth_active=False;self.play_active=False;self.play_cancel=threading.Event()
+        self.warm_texts=deque();self.cache=OrderedDict();self.preview_key=None;self.on_play=None
         self.bags={};self.last={};self.thread=threading.Thread(target=self._loop,name='jarvis-speech',daemon=True)
         self.thread.start()
         self.synthesis=threading.Thread(target=self._synthesize,name='jarvis-synthesis',daemon=True)
@@ -62,11 +60,26 @@ class SpeechOutput:
         return self.root/voice/f'{index:02}.wav'
     def begin(self,ack=True):
         with self.ready:
-            self.generation+=1;self.pending.clear();self.texts.clear();self.stop()
+            self.play_cancel.set();self.play_cancel=threading.Event()
+            self.generation+=1;self.pending.clear();self.texts.clear();self.warm_texts.clear();self.preview_key=None;self.stop()
             if ack and not self.closed:
                 self.pending.append((self.generation,'ack',self._ack(self.voice),self.voice))
                 self.ready.notify_all()
             return self.generation
+    def prewarm(self,text,generation):
+        """Synthesize a complete first sentence ahead of a confirmed reply."""
+        if chr(96)*3 in text: return
+        first=re.split(r'(?<=[.!?])\s+|(?<=[.!?])$',str(text).strip(),maxsplit=1)[0]
+        if not first or not re.search(r'[.!?]$',first) or len(first)>160:return
+        chunks=speech_chunks(first)
+        if not chunks:return
+        key=(self.voice,chunks[0])
+        with self.ready:
+            if self.closed or generation!=self.generation or key==self.preview_key:return
+            self.preview_key=key
+            if key not in self.cache:
+                self.warm_texts.clear();self.warm_texts.append((generation,key[1],key[0]))
+                self.ready.notify_all()
     def reply(self,text,generation):
         with self.ready:
             if self.closed or generation!=self.generation:return
@@ -82,28 +95,51 @@ class SpeechOutput:
     def _synthesize(self):
         while True:
             with self.ready:
-                self.ready.wait_for(lambda:self.closed or self.texts)
+                self.ready.wait_for(lambda:self.closed or self.texts or self.warm_texts)
                 if self.closed:return
-                generation,text,voice=self.texts.popleft()
+                warm=not bool(self.texts)
+                generation,text,voice=(self.warm_texts if warm else self.texts).popleft()
+                self.synth_active=True
+                key=(voice,text)
+                data=self.cache.get(key)
             try:
-                data=base64.b64decode(self.speaker.synthesize(text,voice))
+                if data is None:data=base64.b64decode(self.speaker.synthesize(text,voice))
                 with self.ready:
                     if not self.closed and generation==self.generation:
-                        self.pending.append((generation,'wave',data,voice));self.ready.notify_all()
-            except (OSError,RuntimeError,ValueError):continue
+                        self.cache[key]=data;self.cache.move_to_end(key)
+                        while len(self.cache)>32:self.cache.popitem(last=False)
+                        if not warm:self.pending.append((generation,'wave',data,voice))
+                        self.ready.notify_all()
+            except (OSError,RuntimeError,ValueError):pass
+            finally:
+                with self.ready:self.synth_active=False;self.ready.notify_all()
+    def wait_idle(self,generation,cancel):
+        with self.ready:
+            while not self.closed and generation==self.generation and not cancel.is_set():
+                if not (self.pending or self.texts or self.synth_active or self.play_active):return True
+                self.ready.wait(.1)
+            return False
     def _loop(self):
         while True:
             with self.ready:
                 self.ready.wait_for(lambda:self.closed or self.pending)
                 if self.closed:return
                 generation,kind,value,voice=self.pending.popleft()
+                if self.closed or generation!=self.generation:continue
+                self.play_active=True;cancel=self.play_cancel
             try:
                 data=value.read_bytes() if kind=='ack' else value
-                with self.lock:
-                    if self.closed or generation!=self.generation:continue
-                self.play(data)
-            except (OSError,RuntimeError,ValueError):continue
+                if self.on_play and not cancel.is_set():
+                    try:self.on_play()
+                    except (OSError,RuntimeError,ValueError):pass
+                # Playback must not hold the lock needed by begin() to interrupt it.
+                if self.play is play_wave:self.play(data,cancel)
+                elif not cancel.is_set():self.play(data)
+            except (OSError,RuntimeError,ValueError):pass
+            finally:
+                with self.ready:self.play_active=False;self.ready.notify_all()
     def close(self):
         with self.ready:
-            self.closed=True;self.generation+=1;self.pending.clear();self.texts.clear();self.stop();self.ready.notify_all()
+            self.closed=True;self.play_cancel.set();self.play_cancel=threading.Event()
+            self.generation+=1;self.pending.clear();self.texts.clear();self.warm_texts.clear();self.preview_key=None;self.stop();self.ready.notify_all()
         self.thread.join(timeout=3)

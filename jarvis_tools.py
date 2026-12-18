@@ -33,7 +33,7 @@ def broad_test_command(argv):
     return False
 
 
-def tools_for(commands=False, web=False, servers=None):
+def tools_for(commands=False, web=False, servers=None, desktop=False):
     tools=[spec('system_info','Read basic local system and workspace information.',{},[]),
            spec('runtime_inventory','Find installed Python interpreters, pip, PowerShell, Git and Node. Use before installing dependencies.',{},[]),
            spec('inspect_api','Read public Python function signatures and class methods without executing the module.',{'path':'string'},['path']),
@@ -48,6 +48,12 @@ def tools_for(commands=False, web=False, servers=None):
     if web:
         tools.extend([spec('web_search','Search the public web for a query.',{'query':'string'},['query']),
                       spec('web_fetch','Read text from a public HTTP or HTTPS page.',{'url':'string'},['url'])])
+    if desktop:
+        tools.extend([
+            spec('desktop_inspect','Inspect active Windows window and save a local screenshot. Returns accessible controls and screen coordinates.',{},[]),
+            spec('desktop_action','Control the Windows desktop. Inspect first. Operations are click, move, scroll, type, key, hotkey.',
+                 {'op':'string','x':'integer','y':'integer','text':'string','keys':'array','amount':'integer'},['op'])])
+        tools[-1]['function']['parameters']['properties']['keys']['items']={'type':'string'}
     if servers:
         tools.extend([spec('mcp_list','List MCP tools. Use offset for more results or tool for its input schema.',{'server':'string','tool':'string','offset':'integer'},['server']),
                       spec('mcp_call','Call a configured MCP tool. Arguments must be a JSON object.',
@@ -106,21 +112,36 @@ def fetch(url):
 
 def search_links(query):
     if not isinstance(query,str) or not query.strip() or len(query)>300:raise ValueError('Invalid search query')
-    page=Page();page.feed(fetch('https://html.duckduckgo.com/html/?'+urllib.parse.urlencode({'q':query})))
+    params=urllib.parse.urlencode({'q':query})
+    page=Page()
+    try:page.feed(fetch('https://html.duckduckgo.com/html/?'+params))
+    except (OSError,ValueError):pass
     results=[]
     for link in page.links[:8]:
         url=urllib.parse.urljoin('https://duckduckgo.com',link['url'])
         dest=urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('uddg',[url])[0]
-        results.append({'title':link['title'].strip()[:200],'url':dest})
+        if urllib.parse.urlsplit(dest).scheme in ('http','https'):
+            results.append({'title':link['title'].strip()[:200],'url':dest})
+    if not results:
+        # Bing's RSS format is useful when the HTML endpoint blocks requests.
+        import xml.etree.ElementTree as ET
+        try:
+            root=ET.fromstring(fetch('https://www.bing.com/search?'+params+'&format=rss'))
+            for item in root.findall('.//item')[:8]:
+                url=item.findtext('link','')
+                if urllib.parse.urlsplit(url).scheme in ('http','https'):
+                    results.append({'title':item.findtext('title','')[:200],'url':url})
+        except (OSError,ValueError,ET.ParseError):pass
     return results
 
 
 class JarvisWorkspace(Workspace):
-    def __init__(self,*args,commands=False,web=False,servers=None,**kwargs):
+    def __init__(self,*args,commands=False,web=False,servers=None,desktop=False,external_approval=None,**kwargs):
         # Notes are local to the assistant state. Other tools use explicit gates.
         kwargs.setdefault('approval',lambda _:True)
         super().__init__(*args,**kwargs)
         self.commands=commands;self.web=web;self.servers=servers or {};self.command_used=False
+        self.desktop=desktop;self.external_approval=external_approval
         self.failed_commands={}
         self.scoped_verify=bool(self.verify_argv and len(self.verify_argv)>1 and
                                 Path(self.verify_argv[1]).name=='jarvis_verify.py')
@@ -244,12 +265,22 @@ class JarvisWorkspace(Workspace):
             if n=='web_search':return json.dumps(search_links(a['query']),ensure_ascii=False)
             text=fetch(a['url']);page=Page();page.feed(text)
             return clip(' '.join(''.join(page.text).split()),6000)
+        if n in ('desktop_inspect','desktop_action'):
+            if not self.desktop:raise ValueError('Desktop control is disabled')
+            import jarvis_desktop
+            if n=='desktop_inspect':return json.dumps(jarvis_desktop.inspect(self.state),ensure_ascii=False)
+            result=jarvis_desktop.action(**a)
+            return json.dumps(result)
         if n in ('mcp_list','mcp_call'):
             server=a['server']
             if n=='mcp_list':method,params='tools/list',{}
             else:
                 arguments=json.loads(a['arguments_json'])
                 if not isinstance(arguments,dict):raise ValueError('MCP arguments must be an object')
+                from jarvis_connectors import builtin_readonly
+                if not builtin_readonly(self.servers.get(server,{}),a['tool']):
+                    if not self.external_approval or not self.external_approval(server,a['tool'],arguments):
+                        return 'Denied. External action was not approved.'
                 method,params='tools/call',{'name':a['tool'],'arguments':arguments}
                 self.command_used=True
             try:

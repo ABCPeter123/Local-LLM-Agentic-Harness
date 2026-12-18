@@ -20,6 +20,8 @@ class NeuralVoice(WindowsVoice):
         return self._launch([str(python),'-u',str(host),'--assets',str(self.assets),'--wake',wake],120)
     def interrupt(self):
         self._send('cancel')
+    def arm_followup(self):
+        self._send('followup')
 
 
 class NeuralSpeaker:

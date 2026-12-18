@@ -341,3 +341,109 @@ python jarvis_benchmark.py --ssd-cache-dir "E:\JarvisCache" --runs 3 --json
 Use the measured results to select a profile. SSD prompt caching requires
 runtime support. Repository caching and optional model staging still work
 when disk prompt caching is unavailable.
+
+## Voice, live workspace and connections
+
+The enhanced voice path keeps the microphone open through the wake phrase and
+command. It displays provisional text while you speak, then checks the final
+transcription before submitting it. A short follow-up window opens after a
+spoken reply. Say the wake phrase to interrupt a reply. The optional hands-free
+mode also listens for speech during playback. Use headphones in that mode to
+avoid picking up Jarvis's own speaker. Recognition can still make mistakes.
+
+Install or update the enhanced voice pack once on Windows:
+
+```powershell
+python install_jarvis_voice.py --root "E:\LocalAI"
+```
+
+The installer reuses existing model files when possible. Start the browser UI
+from your repository:
+
+```powershell
+python jarvis.py --workspace "E:\LocalAI\Local-LLM-Agentic-Harness" --performance auto --ssd-cache-dir "E:\JarvisCache"
+```
+
+The UI opens on the local machine. Typed requests stay silent. Spoken requests
+use the selected voice. The orb shows microphone activity and the transcript
+appears while you speak. The workspace view shows source changes and the
+execution stream groups repeated reads. Select hands-free interruption in the
+UI or add `--hands-free-barge-in` when using headphones.
+
+### Desktop and web
+
+Web search and page reads are enabled by default. Use `--no-allow-web` to
+disable them. Windows desktop control requires an explicit launch option:
+
+```powershell
+python install_jarvis_desktop.py
+python jarvis.py --workspace "E:\LocalAI\Local-LLM-Agentic-Harness" --allow-desktop --allow-commands --performance auto --ssd-cache-dir "E:\JarvisCache"
+```
+
+Desktop actions use your Windows session and can click, type, scroll and press
+keys. Move the pointer to a screen corner to trigger PyAutoGUI's fail-safe.
+Desktop inspection captures the current window and exposes accessible controls.
+`--allow-commands` allows commands with your Windows user permissions. Omit it
+when you only want the built-in file and verification tools.
+
+### Account connections
+
+```powershell
+python install_jarvis_connections.py
+python jarvis_connectors.py login gmail --client-secrets "E:\Secrets\google-desktop-client.json"
+python jarvis_connectors.py login google --client-secrets "E:\Secrets\google-desktop-client.json"
+python jarvis_connectors.py login youtube --client-secrets "E:\Secrets\google-desktop-client.json"
+python jarvis_connectors.py login outlook --client-id "YOUR_MICROSOFT_APP_CLIENT_ID"
+python jarvis_connectors.py status
+```
+
+Create a Google OAuth desktop client and enable the Gmail, Drive, Calendar and
+YouTube Data APIs for the providers you use. Register a Microsoft public client
+with delegated Microsoft Graph Mail.Read permission and enable device code
+flow for Outlook. Logins store tokens in the OS keyring. Add `--allow-send`
+to the Gmail or Outlook login command to request send permission. Sending
+requires approval in the browser. You can also supply a short-lived access token
+through `JARVIS_GMAIL_TOKEN`, `JARVIS_OUTLOOK_TOKEN`, `JARVIS_GOOGLE_TOKEN`
+or `JARVIS_YOUTUBE_TOKEN`. YouTube public search accepts
+`JARVIS_YOUTUBE_API_KEY`. Keep credentials outside the workspace.
+
+```powershell
+python jarvis.py --list-tools --list-mcp-tools
+python jarvis_connectors.py disconnect gmail
+```
+
+For other MCP servers, pass `--mcp-config` with a JSON file. The client supports
+local stdio commands and streamable HTTP endpoints. Map secrets to environment
+variable names so the configuration contains no token values.
+
+```json
+{
+  "servers": {
+    "example": {
+      "url": "https://example.com/mcp",
+      "bearer_env": "EXAMPLE_MCP_TOKEN"
+    }
+  }
+}
+```
+
+Third-party tool calls request browser approval. Headless runs deny calls that
+need approval. Use `--no-connections` to disable configured account tools.
+
+### Performance
+
+The `auto` profile selects bounded CPU, batch and RAM cache settings. Use
+`--performance throughput` to try a larger profile. Measure both on your
+machine with `python jarvis_benchmark.py --ssd-cache-dir "E:\JarvisCache" --runs 3`.
+The runtime must advertise disk caching before Jarvis enables it. To copy the
+model to the selected SSD once, add `--stage-model` on startup. GPU utilization
+and decode speed depend on the model, runtime and memory bandwidth.
+
+The repository index builds term postings and local import edges for focused
+retrieval. The accelerated index stores source text and metadata on the
+selected cache disk. It checks file metadata before reusing cached entries.
+The basic index stores derived metadata and checks file hashes.
+
+The desktop and account installers share an isolated CPython environment at
+`E:\\LocalAI\\jarvis-tools\\venv`. Set `JARVIS_TOOLS_ROOT` before installation
+and startup to choose another parent directory for `venv`.

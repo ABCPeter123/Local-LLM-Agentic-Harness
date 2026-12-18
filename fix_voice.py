@@ -1,11 +1,8 @@
-with open('jarvis.py', 'r') as f:
-    lines = f.readlines()
+"""Check the local voice setup without editing source files."""
+import subprocess
+import sys
+from pathlib import Path
 
-# Lines are 0-indexed, so line 182 is index 181
-lines[181] = '        say("You>",command)\n'
-lines[182] = '        print("You>",command,flush=True)\n'
-
-with open('jarvis.py', 'w') as f:
-    f.writelines(lines)
-
-print("File updated successfully")
+if __name__=='__main__':
+    raise SystemExit(subprocess.call([sys.executable,str(Path(__file__).with_name('jarvis.py')),
+                                      '--check-voice']))

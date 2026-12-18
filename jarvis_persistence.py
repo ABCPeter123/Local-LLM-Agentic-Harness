@@ -37,8 +37,9 @@ class TaskAPI:
         return self.api.request(*args,**kwargs)
 
 
-def permissions(workspace,verify,servers,commands,web,read_only):
+def permissions(workspace,verify,servers,commands,web,read_only,desktop=False):
     data=[str(workspace),verify,servers,bool(commands),bool(web),bool(read_only)]
+    if desktop:data.append("desktop")
     return hashlib.sha256(json.dumps(data,sort_keys=True,default=str).encode()).hexdigest()
 
 

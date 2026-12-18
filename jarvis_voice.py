@@ -22,6 +22,7 @@ class WindowsVoice:
         self.threads=[]
         self.options=(wake,culture,voice,confidence)
         self.popen=popen
+        self.send_lock=threading.Lock()
 
     def start(self):
         if os.name != 'nt':
@@ -80,8 +81,9 @@ class WindowsVoice:
     def _send(self, op, **fields):
         if not self.proc or self.proc.poll() is not None:raise VoiceError('Voice host is not running')
         try:
-            self.proc.stdin.write(json.dumps({'op':op,**fields},ensure_ascii=True)+'\n')
-            self.proc.stdin.flush()
+            with self.send_lock:
+                self.proc.stdin.write(json.dumps({'op':op,**fields},ensure_ascii=True)+'\n')
+                self.proc.stdin.flush()
         except (OSError,ValueError) as exc:raise VoiceError(str(exc)) from exc
 
     def say(self, text):
@@ -100,9 +102,7 @@ class WindowsVoice:
         while True:
             event=self._event()
             if on_event:on_event(event)
-            if event.get('event')=='wake':
-                print('Wake word heard. Speak your command.',flush=True)
-            elif event.get('event')=='utterance':return event.get('text','').strip()
+            if event.get('event')=='utterance':return event.get('text','').strip()
             elif event.get('event') in ('timeout','cancelled'):return ''
 
     def close(self):

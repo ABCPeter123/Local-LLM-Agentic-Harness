@@ -60,7 +60,7 @@ class JarvisAgent(Agent):
             re.search(r'\b(optimi[sz]e|improve|repair|reduce|speed up|accelerate)\b',task,re.I) and
             re.search(r'\b(system|agent|jarvis|context|tokens?|latency|performance|speed|model)\b',task,re.I))
         super().__init__(api,ws,task,checkpoint,steps=steps,adaptive=True,smart=coding)
-        self.tools.extend(tools_for(ws.commands,ws.web,ws.servers))
+        self.tools.extend(tools_for(ws.commands,ws.web,ws.servers,getattr(ws,'desktop',False)))
         self.prefix[0]={'role':'system','content':SYSTEM+(
             ' Use the prefetched source and its revision when sufficient. Read missing context. '
             'Make focused edits, run the authorized checks, and use failures to repair the code.' if coding else '')}
@@ -78,7 +78,7 @@ class JarvisAgent(Agent):
 
 def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,read_only,
                  verify,budget,steps,rounds,agent_class=JarvisAgent,on_event=None,
-                 cancel=None,resume_checkpoint=None):
+                 cancel=None,resume_checkpoint=None,desktop=False,external_approval=None):
     if on_event:on_event('phase',{'name':'Preparing context'})
     cancel=cancellation_event(cancel)
     api=TaskAPI(raw_api,time.monotonic()+budget,cancel,cooling_factory=CoolingAPI)
@@ -89,12 +89,14 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                      **(metrics or {})})
             if getattr(api,'show_draft',False) and text:
                 on_event('draft',{'text':text})
+            elif text:
+                on_event('speech_preview',{'text':text})
         api.on_delta=delta
     if re.fullmatch(r'(?:hi|hello|hey|yo|howdy|thanks|thank you|good morning|good evening)'
                     r'(?:\s+(?:jarvis|there))?[.!\s]*',task.strip(),re.I):
         answer='You are welcome.' if re.match(r'^(?:thanks|thank you)',task.strip(),re.I) else 'Hey. What would you like to work on?'
         return {'status':'completed_unverified','answer':answer}
-    signature=permissions(workspace,verify,servers,commands,web,read_only)
+    signature=permissions(workspace,verify,servers,commands,web,read_only,desktop)
     active=read_active(state)
     if active and not resume_checkpoint:
         if active['task']!=task:
@@ -108,7 +110,8 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
     else:
         checkpoint=state/'tasks'/(uuid.uuid4().hex+'.json')
     checkpoint.parent.mkdir(parents=True,exist_ok=True)
-    ws=JarvisWorkspace(workspace,state,not read_only,verify,commands=commands,web=web,servers=servers)
+    ws=JarvisWorkspace(workspace,state,not read_only,verify,commands=commands,web=web,servers=servers,
+                       desktop=desktop,external_approval=external_approval)
     ws.task=task
     profile=getattr(raw_api,'profile',{}) or {}
     options=profile.get('acceleration')
@@ -215,6 +218,9 @@ def prepare_workspace(a):
             raise ValueError('Cache directory must be outside the workspace')
     state.mkdir(parents=True,exist_ok=True)
     servers=validate_config(json.loads(a.mcp_config.read_text(encoding='utf8'))) if a.mcp_config else {}
+    if getattr(a,'connections',False) and not a.read_only:
+        from jarvis_connectors import connection_config
+        servers={**connection_config(),**servers}
     verify=None
     if a.verify_json:
         verify=json.loads(a.verify_json)
@@ -248,7 +254,10 @@ def main(argv=None):
     p.add_argument('--voice-name',default='');p.add_argument('--confidence',type=float,default=0.55)
     p.add_argument('--read-only',action='store_true',help='Disable file edits and automatic verification')
     p.add_argument('--allow-commands',action='store_true',help='Allow arbitrary local argv commands with your OS privileges')
-    p.add_argument('--allow-web',action='store_true',help='Allow public web searches and page reads')
+    p.add_argument('--allow-web',action=argparse.BooleanOptionalAction,default=True,help='Enable public web searches and page reads')
+    p.add_argument('--allow-desktop',action='store_true',help='Enable Windows desktop control with user privileges')
+    p.add_argument('--hands-free-barge-in',action='store_true',help='Allow speech interruption without a wake phrase. Use headphones.')
+    p.add_argument('--connections',action=argparse.BooleanOptionalAction,default=True,help='Enable locally connected account tools')
     p.add_argument('--mcp-config',type=Path,help='Trust and enable configured stdio MCP tools')
     p.add_argument('--verify-python',type=Path);p.add_argument('--verify-json')
     p.add_argument('--no-auto-verify',action='store_true')
@@ -275,7 +284,7 @@ def main(argv=None):
     if a.resume and (a.task is not None or a.check_voice or a.check_microphone or a.list_microphones):
         p.error('--resume cannot be combined with another task or voice check')
     if a.no_voice and a.voice_required:p.error('--no-voice and --voice-required cannot be combined')
-    if a.read_only and (a.allow_commands or a.verify_python or a.verify_json or a.mcp_config):
+    if a.read_only and (a.allow_commands or a.allow_desktop or a.verify_python or a.verify_json or a.mcp_config):
         p.error('Read-only mode cannot execute commands, verifiers or MCP tools')
     if not 1<=a.ui_port<=65535:p.error('UI port must be between 1 and 65535')
     if (a.list_mcp_tools or a.tools_json) and not a.list_tools:
@@ -284,8 +293,11 @@ def main(argv=None):
         from jarvis_capabilities import capability_report,discover_mcp,format_report
         try:
             servers=validate_config(json.loads(a.mcp_config.read_text(encoding='utf8'))) if a.mcp_config else {}
+            if a.connections and not a.read_only:
+                from jarvis_connectors import connection_config
+                servers={**connection_config(),**servers}
             verify=not a.read_only and bool(a.verify_json or a.verify_python or not a.no_auto_verify)
-            report=capability_report(not a.read_only,verify,a.allow_commands,a.allow_web,servers)
+            report=capability_report(not a.read_only,verify,a.allow_commands,a.allow_web,servers,a.allow_desktop)
             if a.list_mcp_tools:report['mcp_tools']=discover_mcp(servers,a.workspace.resolve(strict=True))
             print(json.dumps(report,ensure_ascii=False,indent=2) if a.tools_json else format_report(report))
             return 0
@@ -348,7 +360,8 @@ def main(argv=None):
                     try:
                         return execute_task(api,workspace,state,task,history,commands=a.allow_commands,
                             web=a.allow_web,servers=servers,read_only=a.read_only,verify=verify,
-                            budget=a.budget_min*60,steps=a.steps,rounds=a.rounds,resume_checkpoint=checkpoint)
+                            budget=a.budget_min*60,steps=a.steps,rounds=a.rounds,resume_checkpoint=checkpoint,
+                            desktop=a.allow_desktop)
                     except TaskRetry as exc:
                         checkpoint=exc.checkpoint
                         try:stack.close()

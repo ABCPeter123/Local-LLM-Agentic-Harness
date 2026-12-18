@@ -27,10 +27,10 @@ const paths={
   search:'M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12 M15 15l5 5',
 };
 function Icon({name,size=18}){return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] || paths.pulse}/></svg>}
-const Orb=React.memo(function Orb({active=false}){
+const Orb=React.memo(function Orb({active=false,level=0}){
   const lat=Array.from({length:13},(_,i)=>-65+i*10);
   const lon=Array.from({length:12},(_,i)=>i*15);
-  return <div className={'orb-wrap '+(active?'active':'')} aria-hidden="true">
+  return <div className={'orb-wrap '+(active?'active':'')} style={{'--voice-level':Math.min(1,level||0)}} aria-hidden="true">
     <svg viewBox="0 0 280 280" className="orb">
       <defs>
         <radialGradient id="halo"><stop stopColor="#55e9ff" stopOpacity=".32"/><stop offset=".55" stopColor="#2779ff" stopOpacity=".15"/><stop offset="1" stopColor="#143eab" stopOpacity="0"/></radialGradient>
@@ -100,17 +100,48 @@ function LivePreview({url,live}){
   useEffect(()=>{if(!live)return;const timer=setInterval(()=>setRevision(n=>n+1),4000);return()=>clearInterval(timer);},[live]);
   return <iframe key={revision} title="Generated project preview" src={url} sandbox="allow-scripts"/>;
 }
-const Trace=React.memo(function Trace({task,preview,draftUrl,draft,stage}){
+function SourcePane({view}){
+  const ref=useRef(null);
+  useEffect(()=>{ref.current?.querySelector('.changed')?.scrollIntoView({block:'nearest'});},[view.revision]);
+  return <section className="source-live" aria-label="Live source">
+    <div className="source-head"><span className="live-mark"/> <b>Source view</b><code>{view.path}</code></div>
+    <div className="source-lines" ref={ref}>{view.lines.map((line,i)=>
+      <div className={line.changed?'changed':''} key={i}><span>{view.start+i}</span><code>{line.text||' '}</code></div>)}</div>
+  </section>
+}
+function DesktopFrame({revision}){
+  const [url,setUrl]=useState('');
+  useEffect(()=>{let active=true,objectUrl;
+    fetch('/api/desktop-frame',{headers:{'X-Jarvis-Token':token}}).then(r=>r.ok?r.blob():null).then(blob=>{
+      if(active&&blob){objectUrl=URL.createObjectURL(blob);setUrl(objectUrl);}
+    }).catch(()=>{});
+    return()=>{active=false;if(objectUrl)URL.revokeObjectURL(objectUrl);};
+  },[revision]);
+  return url?<section className="source-live"><div className="source-head"><span className="live-mark"/> Desktop view</div>
+    <img className="desktop-frame" src={url} alt="Latest desktop inspection"/></section>:null;
+}
+function Approval({request,act}){
+  if(!request)return null;
+  return <div className="modal-backdrop"><section className="picker approval" role="dialog" aria-modal="true" aria-label="Approve external action">
+    <div className="eyebrow">EXTERNAL ACTION</div><h2>Approve {request.tool}</h2>
+    <p>Server: {request.server}</p><pre>{JSON.stringify(request.arguments,null,2)}</pre>
+    <div className="picker-foot"><button className="subtle" onClick={()=>act('/api/approval',{id:request.id,allowed:false})}>Deny</button>
+    <button className="send" onClick={()=>act('/api/approval',{id:request.id,allowed:true})}>Approve</button></div>
+  </section></div>
+}
+const Trace=React.memo(function Trace({task,preview,draftUrl,draft,stage,sourceView,desktopFrame}){
   const [open,setOpen]=useState(true),[source,setSource]=useState(false);
-  if(task.done&&!task.steps.length&&!preview&&!draftUrl&&!draft)return null;
+  if(task.done&&!task.steps.length&&!preview&&!draftUrl&&!draft&&!sourceView&&!desktopFrame)return null;
   return <article className="trace">
-    <button className="trace-head" onClick={()=>setOpen(!open)}><span className={'trace-indicator '+(task.done?'done':'running')}/><span className="trace-title">{task.done?'Execution record':'Live execution'}</span><span className="trace-count">{task.steps.length} events</span><Icon name="arrow" size={15}/></button>
+    <button className="trace-head" onClick={()=>setOpen(!open)}><span className={'trace-indicator '+(task.done?'done':'running')}/><span className="trace-title">{task.done?'Execution record':'Live execution'}</span><span className="trace-count">{task.steps.filter(s=>!s.hidden).length} events</span><Icon name="arrow" size={15}/></button>
     {open&&<div className="trace-body">
       {!task.done&&<div className="trace-stage"><span className="live-mark"/> {stage||'Preparing context'}</div>}
-      {task.steps.length?task.steps.slice(-14).map((s,i)=><details className="trace-step" key={i}>
+      {task.steps.length?task.steps.filter(s=>!s.hidden).slice(-14).map((s,i)=><details className="trace-step" key={i}>
         <summary><span className={'step-dot '+(s.error?'bad':s.finished?'ok':'')}/><span>{s.label}</span>{s.target&&<code>{s.target}</code>}</summary>
         {s.result&&<pre>{s.result}</pre>}
       </details>):<p className="muted">{stage==='Request received'?'Request received. Preparing the workspace.':stage||'Preparing context'}</p>}
+      {sourceView&&<SourcePane view={sourceView}/>}
+      {desktopFrame&&<DesktopFrame revision={desktopFrame}/>}
       {(preview||draftUrl)&&<div className="preview"><div className="mini-label">LIVE PREVIEW</div><LivePreview url={preview?.url||draftUrl} live={!preview&&!!draftUrl}/></div>}
       {draft&&<><button className="subtle" onClick={()=>setSource(!source)}>{source?'Hide':'Show'} generated source</button>{source&&<pre className="source">{draft}</pre>}</>}
     </div>}
@@ -143,7 +174,7 @@ function Hero({state,act}){
   return <section className="hud hero">
     <div className="hero-grid"/>
     <VoicePanel state={state} act={act}/>
-    <div className="core-area"><Orb active={state.busy||state.voice==='hearing'}/><div className="core-caption"><i/> {state.busy?'CORE ACTIVE':'SYSTEM CORE'} <i/></div></div>
+    <div className="core-area"><Orb active={state.busy||state.voice==='hearing'||state.speaking||(state.level||0)>.08} level={state.level}/><div className="core-caption"><i/> {state.busy?'CORE ACTIVE':'SYSTEM CORE'} <i/></div></div>
     <SpeedPanel state={state}/>
   </section>
 }
@@ -173,6 +204,7 @@ function VoiceControls({state,act}){
       <button className="subtle" onClick={sample} title="Preview selected voice"><Icon name="volume" size={15}/> Preview</button>
       <label className="speech-toggle"><input type="checkbox" checked={!!state.ack_enabled} onChange={e=>act('/api/ack',{enabled:e.target.checked})}/> Acknowledge</label>
     </>}
+    <label className="speech-toggle"><input type="checkbox" checked={!!state.barge_enabled} onChange={e=>act('/api/barge',{enabled:e.target.checked})}/> Interrupt with headphones</label>
     <label className="speech-toggle"><input type="checkbox" checked={!!state.speak_replies} onChange={e=>act('/api/speech',{enabled:e.target.checked})}/><Icon name="volume" size={15}/> Voice replies</label>
     {sampleError&&<span role="alert">{sampleError}</span>}
   </div>
@@ -209,12 +241,15 @@ function Command({state,tasks,notices,act,submit}){
               <div className="message user-message"><Identity user/><div className="message-content"><div className="message-meta"><b>You</b><span>REQUEST</span></div><p>{t.text}</p></div></div>
               <div className="message assistant-message"><Identity/><div className="message-content">
                 <div className="message-meta"><b>Jarvis</b><span>{t.done?(t.status||'complete').replace(/_/g,' '):'LIVE SESSION'}</span></div>
-                <Trace task={t} stage={i===tasks.length-1?state.stage:''} preview={i===tasks.length-1?state.preview:null} draftUrl={i===tasks.length-1?state.draft_url:''} draft={i===tasks.length-1?state.draft:''}/>
+                <Trace task={t} stage={i===tasks.length-1?state.stage:''} preview={i===tasks.length-1?state.preview:null} draftUrl={i===tasks.length-1?state.draft_url:''} draft={i===tasks.length-1?state.draft:''} sourceView={i===tasks.length-1?state.source_view:null}
+                  desktopFrame={i===tasks.length-1?state.desktop_frame:null}/>
                 {t.answer&&<div className="answer"><RichText text={t.answer}/></div>}
               </div></div>
             </div>)}
             {notices.map((n,i)=><div className="notice" key={i}>{n}</div>)}<div ref={end}/>
           </div>
+          {state.voice==='hearing'&&<div className="live-transcript"><span className="live-mark"/>
+            <div><small>Live transcription</small><p>{state.transcript||'Listening'}</p></div></div>}
           <Composer busy={state.busy||!!state.recovery} submit={submit} suggestion={suggestion}/>
           {state.busy&&<div className="stop-row"><span>Task persists until completed or stopped.</span><button className="subtle" onClick={()=>act('/api/stop',{})}>Stop and save</button></div>}
         </div>
@@ -302,6 +337,7 @@ function Monitor({state,monitor,refresh}){
 const labels={
   list_files:'Listed files',search:'Searched source',locate:'Located relevant source',read_file:'Read source',
   edit_file:'Edited file',write_file:'Created file',verify:'Checked changes',run_command:'Ran command',
+  desktop_inspect:'Inspected desktop',desktop_action:'Controlled desktop',mcp_call:'Called account tool',mcp_list:'Listed account tools',
   run_powershell:'Ran PowerShell',runtime_inventory:'Detected runtimes',inspect_api:'Inspected API',system_info:'Inspected system',
   web_search:'Searched web',web_fetch:'Read web page',set_plan:'Updated plan',inspect_source:'Inspected source'
 };
@@ -311,14 +347,23 @@ function reduceEvents(previous,events){
     const d=e.data||{},last=()=>tasks[tasks.length-1];
     if(e.kind==='workspace'){tasks=[];notices=[];}
     else if(e.kind==='user')tasks.push({id:e.id,text:d.text,steps:[],done:false});
-    else if(e.kind==='tool_start'&&last())last().steps.push({name:d.name,label:labels[d.name]||d.name,target:d.target,finished:false});
+    else if(e.kind==='tool_start'&&last()){
+      const steps=last().steps;
+      const repeatable=['read_file','search','list_files','locate','inspect_api','system_info','runtime_inventory'];
+      const hidden=repeatable.includes(d.name)&&steps.some(s=>s.finished&&!s.error&&s.name===d.name&&s.target===d.target);
+      steps.push({name:d.name,label:labels[d.name]||d.name,target:d.target,finished:false,hidden});
+    }
     else if(e.kind==='tool_result'&&last()){
       const steps=last().steps,idx=steps.findLastIndex(s=>!s.finished&&s.name===d.name);
       const row={name:d.name,label:labels[d.name]||d.name,target:d.target,result:d.result,finished:true,error:/^(ERROR|exit=(?!0\b)|Patch rejected)/.test(d.result||'')};
-      if(idx>=0)steps[idx]=row;else steps.push(row);
+      if(idx>=0){
+        const previous=steps.slice(0,idx).find(s=>s.finished&&!s.error&&s.name===row.name&&s.target===row.target&&s.result===row.result);
+        if(steps[idx].hidden&&previous&&!row.error)steps.splice(idx,1);
+        else steps[idx]=row;
+      }else steps.push(row);
     } else if(e.kind==='answer'&&last()){last().answer=d.text;last().status=d.status;last().done=true;}
-    else if(e.kind==='notice'&&d.text)notices.push(d.text);
-    else if(e.kind==='wake')notices.push('Wake phrase confirmed. Listening for your command.');
+    else if(e.kind==='notice'&&d.text&&!notices.includes(d.text))notices.push(d.text);
+
   }
   return {tasks,notices:notices.slice(-5)};
 }
@@ -343,7 +388,7 @@ function App(){
     }}
   },[stopAudio]);
   useEffect(()=>{
-    let alive=true,timer,first=true;
+    let alive=true,timer,first=true,interval=1000;
     async function poll(){
       try{
         const s=await api('/api/events?after='+cursor.current);
@@ -355,9 +400,9 @@ function App(){
         }
         if(s.events.length)setLog(old=>reduceEvents(old,s.events));
         cursor.current=s.last_id;first=false;voiceReplies.current=!!s.speak_replies;
-        setState(s);setConnected(true);
+        setState(s);setConnected(true);interval=s.voice==='hearing'?180:s.busy?400:1000;
       }catch(_){if(alive)setConnected(false);}
-      if(alive)timer=setTimeout(poll,750);
+      if(alive)timer=setTimeout(poll,interval);
     }
     poll();return()=>{alive=false;clearTimeout(timer);stopAudio();};
   },[speak,stopAudio]);
@@ -385,6 +430,7 @@ function App(){
       {page==='Command'?<Command state={state} tasks={log.tasks} notices={log.notices} act={act} submit={submit}/>:
       page==='Monitor'?<Monitor state={state} monitor={monitor} refresh={refresh}/>:
       <Capabilities api={api} busy={state.busy}/>}</main>
+    <Approval request={state.approval} act={act}/>
     {snapshot&&<SaveSnapshot api={api} close={closeSnapshot}/>}
     {picker&&<WorkspacePicker path={state.workspace} api={api} close={closePicker} select={selectWorkspace}/>}
     {error&&<div className="toast" role="alert">{error}</div>}

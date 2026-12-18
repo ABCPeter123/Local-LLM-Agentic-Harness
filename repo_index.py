@@ -5,7 +5,7 @@ import json
 import sqlite3
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from project_graph import DependencyGraph, import_refs
 
@@ -28,12 +28,14 @@ class RepoIndex:
     def __init__(self,ws,limit=500,byte_limit=6_000_000):
         self.ws=ws;self.limit=limit;self.byte_limit=byte_limit;self.docs={};self.partial=False;self.total=0
         self.graph=DependencyGraph({});self.cache_hits=0;self.cache_misses=0
+        self.postings={};self.idf={};self.path_lookup={}
     def refresh(self):
         acceleration=getattr(self.ws,'index_acceleration',None)
         if acceleration:
             from jarvis_fast_index import refresh as fast_refresh
             try:
                 fast_refresh(self,*acceleration)
+                self.build_lookup()
                 return
             except (OSError,sqlite3.Error):
                 # Keep retrieval available if the selected cache disk disappears.
@@ -74,23 +76,36 @@ class RepoIndex:
                 docs[rel]=(Counter(terms(rel)),Counter(terms(' '.join(n for _,n in syms))),words,syms,content.splitlines())
                 imports[rel]=refs
             except (OSError,ValueError,UnicodeError,RecursionError):continue
-        self.docs=docs;self.graph=DependencyGraph(imports)
+        self.docs=docs;self.graph=DependencyGraph(imports);self.build_lookup()
         try:
             with self.ws.db:
                 self.ws.db.executemany('insert or replace into repo_metadata_v1 values (?,?,?,?)',((root,p,h,j) for p,(h,j) in revisions.items()))
                 self.ws.db.executemany('delete from repo_metadata_v1 where root=? and path=?',((root,p) for p in cached.keys()-docs.keys()))
         except sqlite3.Error:
             pass
+    def build_lookup(self):
+        """Build term postings once per refresh, then score matching files only."""
+        postings=defaultdict(dict)
+        for path,(names,symbols_,words,_,_) in self.docs.items():
+            for term in names.keys()|symbols_.keys()|words.keys():
+                postings[term][path]=(bool(names[term]),bool(symbols_[term]),words[term])
+        self.postings=dict(postings)
+        n=len(self.docs)
+        self.idf={term:math.log(1+(n+1)/(len(rows)+1)) for term,rows in postings.items()}
+        self.path_lookup={path.casefold():path for path in self.docs}
+
     def rank(self,query):
-        q=set(terms(query)); n=len(self.docs);df=Counter()
-        for a,b,c,_,_ in self.docs.values():df.update(q.intersection(a.keys()|b.keys()|c.keys()))
-        ranks=[]
-        for path,(a,b,c,syms,lines) in self.docs.items():
-            score=sum(math.log(1+(n+1)/(df[t]+1))*(4*bool(a[t])+3*bool(b[t])+min(2,math.log1p(c[t]))) for t in q)
-            if path.casefold() in query.casefold():score+=12
-            ranks.append((score,path,syms,lines))
-        expanded=self.graph.expand({path:score for score,path,_,_ in ranks})
-        return sorted(((expanded[path],path,syms,lines) for _,path,syms,lines in ranks),key=lambda x:(-x[0],x[1]))
+        scores=defaultdict(float)
+        for term in set(terms(query)):
+            for path,(name,symbol,count) in self.postings.get(term,{}).items():
+                scores[path]+=self.idf[term]*(4*name+3*symbol+min(2,math.log1p(count)))
+        for token in re.findall(r'[\w./\\-]+',str(query).casefold()):
+            path=self.path_lookup.get(token.replace('\\','/').rstrip('.,'))
+            if path:scores[path]+=12
+        expanded=self.graph.expand(scores)
+        return sorted(((score,path,self.docs[path][3],self.docs[path][4])
+                       for path,score in expanded.items() if score>0 and path in self.docs),
+                      key=lambda row:(-row[0],row[1]))
     def overview(self,query):
         ranks=self.rank(query); heading=f'Repository: {min(self.total,self.limit)} files enumerated; {len(self.docs)} text files indexed'+(' (bounded, incomplete)' if self.partial else '')
         heading+=f'; {self.graph.edge_count} local import edges; {self.cache_hits} metadata cache hits'

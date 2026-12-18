@@ -21,7 +21,7 @@ class WakeDetector:
         text=result.get('text' if final else 'partial','')
         matched,_=split_wake(text,self.wake)
         self.stable=self.stable+1 if matched else 0
-        if matched and (final or self.stable>=2):
+        if matched and (final or self.stable>=6):
             self.rec.Reset();self.stable=0;return True
         return False
     def reset(self):self.rec.Reset();self.stable=0

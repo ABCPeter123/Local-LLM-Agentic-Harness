@@ -209,12 +209,15 @@ def listen(model,voice,wake,device,cancel=None):
         emit('cancelled')
 
 
-def read_requests(requests):
+def read_requests(requests,followup=None):
     """Read cancellation while the audio thread is capturing or transcribing."""
     current=None
     for line in sys.stdin:
         try:
             request=json.loads(line);op=request.get('op')
+            if op=='followup':
+                if followup:followup.set()
+                continue
             if op=='cancel':
                 if current:current.set()
                 continue
@@ -263,19 +266,18 @@ def main():
         voice=None
         # Verify that the selected input device can actually open.
         emit('ready',culture='en-US' if wake_model else 'en-GB',voice='Kokoro Heart' if wake_model else 'Piper Cori',backend='neural',sample_rate=rate)
-        requests=queue.Queue()
-        threading.Thread(target=read_requests,args=(requests,),daemon=True).start()
+        requests=queue.Queue();followup=threading.Event()
+        threading.Thread(target=read_requests,args=(requests,followup),daemon=True).start()
         while True:
             request,cancel=requests.get()
             try:
                 op=request.get('op')
                 if op=='listen':
                     if wake_model:
-                        from jarvis_wake import listen_fast
+                        from jarvis_live_audio import listen_conversation
                         try:
-                            listen_fast(model,wake_model,a.wake,device,cancel,microphone=Microphone,
-                                capture=capture,transcribe=transcribe,emit=emit,
-                                complete_command=complete_command,chime=wake_chime)
+                            listen_conversation(model,wake_model,a.wake,device,cancel,
+                                microphone=Microphone,transcribe=transcribe,emit=emit,followup=followup)
                         except ValueError:
                             listen(model,voice,a.wake,device,cancel)
                     else:listen(model,voice,a.wake,device,cancel)
