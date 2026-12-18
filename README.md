@@ -708,3 +708,32 @@ python repair_curriculum.py --export "E:\LocalAI\repair-training-export-v1"
 Export validates the authored candidates and targets and creates a new
 directory. Training requires a compatible training environment and base
 checkpoint. Keep validation groups out of training.
+
+## V10.12: offline, verifier-guided source search
+
+The V10.11 Windows rebuild run passed 0 of 3. Its report shows the retry
+failures, but the generated source lives in the adjacent `responses` folder.
+Stop repeating the GPU run for these cases. Search the saved candidates locally
+with the original assessment checks
+
+```powershell
+git pull --ff-only
+$report = "E:\LocalAI\coding-assessments\repair-3b7530010d6446b1a2fd6fea2e2c4e1e\result.json"
+python repair_search.py "$report" --budget-sec 45 --allow-execute-generated-code
+```
+
+The search verifies response hashes and tries bounded syntax transformations.
+These include fixed-point integer formatting, recursion-stack checks, iteration
+over columns and index changes. The original checks decide which candidates are
+saved. The search creates a separate `local-search-*` directory beside the
+report, with `search.json` and any verified Python candidates. It leaves the
+original report and project source untouched. It uses zero model calls.
+
+Generated code executes with your OS privileges. The time budget and candidate
+limit bound the search. Use `--tasks` to select cases and `--limit` to change
+the per-task candidate limit. A passing candidate meets the existing checks.
+Review it for behavior outside those checks. This is an offline assessment tool;
+the production coding routes do not yet run this search automatically.
+
+Local tests cover the transformations and independent verification using
+authored examples. The saved Windows responses have not been searched here.
