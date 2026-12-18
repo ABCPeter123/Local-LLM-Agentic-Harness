@@ -26,8 +26,8 @@ try {
     if (!$selected) { throw "No installed Windows speech recognizer matches the requested language." }
     $recognizer = [System.Speech.Recognition.SpeechRecognitionEngine]::new($selected)
     $recognizer.SetInputToDefaultAudioDevice()
-    $recognizer.InitialSilenceTimeout = [TimeSpan]::FromSeconds(8)
-    $recognizer.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(400)
+    $recognizer.InitialSilenceTimeout = [TimeSpan]::FromMilliseconds(500)
+    $recognizer.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(200)
     $wakeGrammars = @()
     $phrases = @($WakeWord)
     if ($WakeWord -notmatch '^hey\s') { $phrases += "hey $WakeWord" }
