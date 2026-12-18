@@ -43,6 +43,24 @@ class Tests(unittest.TestCase):
         self.assertIn('right=3',result['message'])
         self.assertIn('second',result['message'])
 
+    def test_collects_multiple_independent_failures(self):
+        candidate=b'def f(x): return x\n'
+        checks='for x,want in [(1,2),(2,3),(3,3)]:\n    assert f(x)==want, (x,want)\nassert f(4)==5'
+        result=diagnose(candidate,checks,5,collect=True)
+        failures=result['failures']
+        self.assertEqual(len(failures),3)
+        self.assertEqual(failures[0]['left'],'1')
+        self.assertEqual(failures[0]['right'],'2')
+        self.assertEqual(failures[1]['context']['x'],'2')
+        self.assertEqual(failures[2]['left'],'4')
+        self.assertIn('failures',feedback_for(candidate,checks,{'status':'failed','diagnostic':'old'},5,collect=True))
+
+    def test_collection_is_bounded_and_exceptions_reported(self):
+        result=diagnose(b'def f(x): return 0\n','for x in range(20):\n    assert f(x)==99',5,collect=True)
+        self.assertEqual(len(result['failures']),4)
+        result=diagnose(b'def f(): raise ValueError("bad")\n','assert f()==1',5,collect=True)
+        self.assertEqual(result['failures'][0]['exception'],'ValueError')
+
     def test_fallback_and_no_extra_pass(self):
         original={'status':'failed','diagnostic':'original failure'}
         with patch('diagnostic_feedback.diagnose',return_value={'exception':'ValueError','message':'bad'}):

@@ -33,11 +33,11 @@ def repair_prompt(task, original, previous=None, feedback=''):
 
 
 def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_checks, save_response=None,
-          feedback_mode='values'):
+          feedback_mode='cases'):
     """Return attempt evidence. Checks and reference source never enter the first prompt."""
     if type(attempts) is not int or not 1<=attempts<=3:
         raise ValueError('Use 1-3 attempts')
-    if feedback_mode not in ('values','plain'):raise ValueError('Unknown feedback mode')
+    if feedback_mode not in ('cases','values','plain'):raise ValueError('Unknown feedback mode')
     rows=[];previous=None;feedback=''
     for number in range(1,attempts+1):
         if deadline-time.monotonic()<5:break
@@ -73,8 +73,8 @@ def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_ch
         if row['status']=='passed':break
         if row['status']=='error':break
         previous=candidate
-        if feedback_mode=='values' and number<attempts and deadline-time.monotonic()>=2:
-            feedback=feedback_for(candidate.encode('utf8'),checks,row,min(3,max(1,int(deadline-time.monotonic()))))
+        if feedback_mode in ('cases','values') and number<attempts and deadline-time.monotonic()>=2:
+            feedback=feedback_for(candidate.encode('utf8'),checks,row,min(3,max(1,int(deadline-time.monotonic()))),collect=feedback_mode=='cases')
         else:
             feedback=clip(row.get('diagnostic','') or row['status'],1400)
         if number<attempts:row['feedback_for_next_attempt']=feedback
@@ -82,11 +82,11 @@ def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_ch
 
 
 def assess(root,directory,budget_seconds=300,port=8081,*,attempts=2,authorized=False,
-           server_factory=server,wrap_api=CoolingAPI,check_runner=run_checks,feedback_mode='values',task_ids=None):
+           server_factory=server,wrap_api=CoolingAPI,check_runner=run_checks,feedback_mode='cases',task_ids=None):
     if authorized is not True:raise ValueError('Explicit authorization required to execute generated code')
     if not 0<budget_seconds<=900 or type(attempts) is not int or not 1<=attempts<=3:
         raise ValueError('Use a budget of 0-900 seconds and 1-3 attempts')
-    if feedback_mode not in ('values','plain'):raise ValueError('Unknown feedback mode')
+    if feedback_mode not in ('cases','values','plain'):raise ValueError('Unknown feedback mode')
     available={r[0] for r in EVAL}
     if task_ids is not None and (not isinstance(task_ids,(list,tuple)) or not task_ids or
                                  len(set(task_ids))!=len(task_ids) or not set(task_ids)<=available):
@@ -105,13 +105,13 @@ def assess(root,directory,budget_seconds=300,port=8081,*,attempts=2,authorized=F
         passed=sum(r['status']=='passed' for r in all_rows)
         calls=[a for r in rows for a in r['attempts']]
         report={'schema':1,'suite_sha256':suite_id(),'label':'raw-python-feedback-repair',
-                'protocol':'raw-python-feedback-values-v2' if feedback_mode=='values' else 'raw-python-feedback-v1',
+                'protocol':{'cases':'raw-python-feedback-cases-v3','values':'raw-python-feedback-values-v2','plain':'raw-python-feedback-v1'}[feedback_mode],
                 'feedback_mode':feedback_mode,'max_attempts':attempts,'task_ids':[r[0] for r in selected],'total':len(selected),
                 'attempted':len(rows),'first_passed':first,'passed':passed,'pass_rate':passed/len(selected),
                 'model_calls':len(calls),'tokens':sum(a['tokens'] for a in calls),
                 'wall_seconds':round(time.monotonic()-start,3),'rows':all_rows,
                 'measurement':('First pass uses raw Python output. Later attempts receive test diagnostics. '
-                               'Values mode reruns failed checks for diagnostic values. These cases are exposed to repair feedback. Unattempted tasks count against total.')}
+                               'Diagnostic modes rerun failed checks for values or counterexamples. These cases are exposed to repair feedback. Unattempted tasks count against total.')}
         if error:report['error']=error
         atomic(directory/'result.json',json.dumps(report,indent=2,ensure_ascii=False).encode())
         return report
@@ -140,7 +140,7 @@ def main():
     p.add_argument('--port',type=int,default=8081);p.add_argument('--budget-min',type=float,default=5)
     p.add_argument('--attempts',type=int,choices=(1,2,3),default=2)
     p.add_argument('--tasks',nargs='+',choices=[r[0] for r in EVAL],help='Run only selected tasks')
-    p.add_argument('--feedback',choices=('values','plain'),default='values',help='Values reruns failed checks to capture comparison values')
+    p.add_argument('--feedback',choices=('cases','values','plain'),default='values',help='Values reruns failed checks to capture comparison values')
     p.add_argument('--allow-execute-generated-code',action='store_true')
     a=p.parse_args()
     if not a.allow_execute_generated_code:p.error('Explicit authorization required. Generated code executes with your OS privileges.')

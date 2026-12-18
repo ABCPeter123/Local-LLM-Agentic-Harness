@@ -11,7 +11,7 @@ from diagnostic_driver import MARKER
 DRIVER=Path(__file__).with_name('diagnostic_driver.py').resolve()
 
 
-def diagnose(candidate,checks,timeout=5):
+def diagnose(candidate,checks,timeout=5,collect=False):
     """Capture comparison values without changing the authoritative result."""
     with tempfile.TemporaryDirectory(prefix='localai-diagnostic-') as tmp:
         root=Path(tmp)
@@ -19,7 +19,7 @@ def diagnose(candidate,checks,timeout=5):
         (root/'checks.py').write_text(checks,encoding='utf8')
         with tempfile.TemporaryFile() as output:
             try:
-                process=subprocess.run([sys.executable,'-I','-B','-X','utf8',str(DRIVER)],
+                process=subprocess.run([sys.executable,'-I','-B','-X','utf8',str(DRIVER)]+(['--collect'] if collect else []),
                     cwd=root,stdout=output,stderr=subprocess.STDOUT,timeout=timeout,shell=False)
             except (OSError,subprocess.TimeoutExpired):
                 return {}
@@ -35,10 +35,10 @@ def diagnose(candidate,checks,timeout=5):
     return {}
 
 
-def feedback_for(candidate,checks,result,timeout=5):
+def feedback_for(candidate,checks,result,timeout=5,collect=False):
     if result.get('status')=='passed':return ''
     fallback=result.get('diagnostic','') or result.get('status','failed')
     if result.get('status')!='failed':return clip(fallback,1400)
-    detail=diagnose(candidate,checks,timeout)
-    if not detail or 'exception' not in detail:return clip(fallback,1400)
+    detail=diagnose(candidate,checks,timeout,collect)
+    if not detail or not ('exception' in detail or detail.get('failures')):return clip(fallback,1400)
     return clip('Diagnostic rerun: '+json.dumps(detail,ensure_ascii=False),1400)

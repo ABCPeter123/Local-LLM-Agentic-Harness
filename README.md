@@ -621,3 +621,25 @@ python repair_assessment.py --tasks interval rounding topology rolling_totals ma
 ```
 
 Subset scores use only the selected tasks. Compare matching task sets. The suite has already been exposed to repair feedback, so use fresh independent tasks for generalization testing. Model weights are unchanged. Live accuracy with the new feedback remains unmeasured.
+
+## V10.9: inspect saved failures and collect multiple counterexamples
+
+The Windows V10.8 subset passed 3 of 6 after repair, with 2 first-attempt passes. The unresolved tasks were rounding, topology and matrix_product. The summary alone does not establish why the candidates failed.
+
+The default `--feedback cases` diagnostic pass can collect up to four failed assertions, including comparison values and relevant variables. Original checks remain authoritative. The diagnostic pass executes generated code again, under the operator's OS privileges, with a short timeout. Use `--feedback values` for the previous first-failure protocol.
+
+Inspect existing saved responses without loading a model or executing code
+
+```powershell
+git pull --ff-only
+$report = "E:\LocalAI\coding-assessments\repair-92680b46afe94dc38bde3d582aa410aa\result.json"
+python inspect_repair.py "$report" --tasks rounding topology matrix_product
+```
+
+To recheck those saved candidates with the current diagnostic collector, explicitly authorize execution. This uses no model calls.
+
+```powershell
+python inspect_repair.py "$report" --tasks rounding topology matrix_product --diagnose --allow-execute-generated-code
+```
+
+Validation covers multiple failures, bounded collection, exceptions and saved-report inspection in the available Linux environment. Live 4B accuracy with the new feedback remains unmeasured.

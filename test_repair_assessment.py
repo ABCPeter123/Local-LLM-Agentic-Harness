@@ -30,7 +30,8 @@ class Tests(unittest.TestCase):
                    time.monotonic()+30,save_response=lambda n,s:saved.append((n,s)))
         self.assertEqual([r['status'] for r in rows],['failed','passed'])
         self.assertNotIn('assert f(1)==2',str(api.payloads[0]))
-        self.assertIn('AssertionError',str(api.payloads[1]))
+        self.assertIn('left',str(api.payloads[1]))
+        self.assertIn('right',str(api.payloads[1]))
         self.assertIn('Previous candidate',str(api.payloads[1]))
         self.assertEqual(len(saved),2)
 
