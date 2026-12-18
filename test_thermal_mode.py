@@ -30,12 +30,12 @@ class Tests(unittest.TestCase):
         with patch.object(u,'gpu',return_value={'temp':85}):guard.loop()
         self.assertIn('Temperature reached',guard.reason);proc.terminate.assert_called_once()
 
-    def test_manual_does_not_disable_telemetry_failure(self):
+    def test_manual_telemetry_failure_does_not_stop(self):
         proc=Mock();proc.poll.return_value=None
         guard=u.ThermalGuard(proc,None)
-        with patch.object(u,'gpu',side_effect=RuntimeError('unavailable')),patch.object(guard.done,'wait'):
+        with patch.object(u,'gpu',side_effect=RuntimeError('unavailable')),patch.object(guard.done,'wait',side_effect=lambda _:guard.done.set()):
             guard.loop()
-        self.assertIn('GPU monitoring failed',guard.reason);proc.terminate.assert_called_once()
+        self.assertEqual(guard.reason,'');proc.terminate.assert_not_called()
 
     def test_manual_skips_interturn_cooling_but_preserves_deadline(self):
         api=Mock();api.thermal_guard=None;api.manual_thermal=True;api.request.return_value='ok'
@@ -43,8 +43,9 @@ class Tests(unittest.TestCase):
             self.assertEqual(CoolingAPI(api,10,clock=lambda:0).request('/v1/chat/completions',{},timeout=50),'ok')
             cool.assert_not_called();api.request.assert_called_once_with('/v1/chat/completions',{},timeout=10)
             with self.assertRaises(TimeoutError):CoolingAPI(api,0,clock=lambda:1).request('/v1/chat/completions',{})
-        with patch.object(u,'gpu',return_value={'temp':None}):
-            with self.assertRaisesRegex(RuntimeError,'temperature unavailable'):CoolingAPI(api,10,clock=lambda:0).request('/v1/chat/completions',{})
+        with patch.object(u,'gpu',side_effect=RuntimeError('unavailable')) as gpu:
+            self.assertEqual(CoolingAPI(api,10,clock=lambda:0).request('/v1/chat/completions',{}),'ok')
+            gpu.assert_not_called()
 
     def test_server_manual_startup_and_guard(self):
         with tempfile.TemporaryDirectory() as directory:

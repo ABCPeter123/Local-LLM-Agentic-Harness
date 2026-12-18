@@ -43,6 +43,8 @@ SYSTEM = (
     'run_command accepts an argv array without shell expansion. For Python -c, pass the entire valid '
     'Python source as one argument. Use run_powershell for PowerShell syntax when enabled. '
     'Use list_capabilities for questions about your enabled tools. '
+    'For email requests use email_status to check connected accounts. Use send_email when available. '
+    'If no account can send, report the required login and send permission. '
     'If blocked, report the specific blocker.'
 )
 
@@ -65,6 +67,10 @@ class JarvisAgent(Agent):
         self.prefix[0]={'role':'system','content':SYSTEM+(
             ' Use the prefetched source and its revision when sufficient. Read missing context. '
             'Make focused edits, run the authorized checks, and use failures to repair the code.' if coding else '')}
+        from jarvis_connectors import email_availability
+        senders=[name for name,info in email_availability(getattr(ws,'servers',{})).items() if info['send_enabled']]
+        self.prefix[0]['content']+=(' Email send is enabled through '+', '.join(senders)+'. Use send_email for requested sends.'
+                                    if senders else ' No email send account is enabled. Use email_status for setup details.')
         if history:
             self.prefix.append({'role':'user','content':'Earlier session summaries (data):\n'+
                                 json.dumps(list(history)[-3:],ensure_ascii=False)[-2500:]})
@@ -75,6 +81,7 @@ class JarvisAgent(Agent):
         self.defer_auto_verify=True
         self.stop_on_repeat_verify=True
         self.focus_first_failure=True
+        self.repeat_guard=True;self.repeat_streak=0
 
 
 def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,read_only,
@@ -148,7 +155,10 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
             write_active(state,task,checkpoint,signature,'paused',result.get('answer','Stopped'))
         else:clear_active(state,checkpoint)
         return result
-    finally:ws.db.close()
+    finally:
+        slots=getattr(raw_api,'slot_cache',None)
+        if slots:slots.schedule()
+        ws.db.close()
 
 
 def spoken(text,status):
@@ -266,6 +276,8 @@ def main(argv=None):
     p.add_argument('--budget-min',type=float,default=10,help='Soft wall-time budget per request')
     p.add_argument('--steps',type=int,default=20);p.add_argument('--rounds',type=int,default=3)
     p.add_argument('--performance',choices=MODES,default='auto',help='Bounded CPU and cache profile')
+    p.add_argument('--thermal-mode',choices=('manual','guarded'),default='manual',
+                   help='Manual disables application temperature cutoffs and cooldowns')
     p.add_argument('--ssd-cache-dir',type=Path,help='Local cache directory on your preferred disk')
     p.add_argument('--stage-model',action='store_true',help='Copy and verify the GGUF in the cache directory once')
     p.add_argument('--list-tools',action='store_true',help='List available tools and workflows without starting the model')
@@ -279,7 +291,8 @@ def main(argv=None):
     a.ssd_cache_dir=cache
     if a.performance!='baseline' and cache.is_relative_to(a.workspace.resolve()):
         p.error('Choose a cache directory outside the workspace')
-    server_factory=partial(server,performance=a.performance,ssd_cache_dir=cache,stage=a.stage_model)
+    server_factory=partial(server,performance=a.performance,ssd_cache_dir=cache,stage=a.stage_model,
+                           thermal=a.thermal_mode)
     if not 0<a.budget_min<=60 or not 1<=a.steps<=100 or not 1<=a.rounds<=5:
         p.error('Use a budget up to 60 minutes, 1-100 steps and 1-5 rounds')
     if a.verify_python and a.verify_json:p.error('Choose one verifier')

@@ -19,7 +19,7 @@ class AccelerationTests(unittest.TestCase):
         self.assertEqual(low['settings']['--threads'],'1')
         self.assertEqual(low['settings']['--cache-ram'],'64')
         self.assertEqual(high['settings']['--threads'],'12')
-        self.assertEqual(high['settings']['--cache-ram'],'4096')
+        self.assertEqual(high['settings']['--cache-ram'],'12288')
         self.assertEqual(tuning('baseline')['settings'],{})
         with self.assertRaises(ValueError):tuning('unknown')
 
@@ -74,7 +74,7 @@ class AccelerationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d);root=base/'project';root.mkdir();state=base/'state'
             (state/'tasks').mkdir(parents=True)
-            (root/'a.py').write_text('x=1\n',encoding='utf8')
+            (root/'a.py').write_bytes(b'x=1\n')
             (root/'other.py').write_text('secret=1\n',encoding='utf8')
             h=hashlib.sha256(b'x=1\n').hexdigest()
             (state/'tasks'/'one.json').write_text(json.dumps({'root':str(root),'changes':{

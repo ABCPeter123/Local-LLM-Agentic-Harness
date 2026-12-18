@@ -38,7 +38,10 @@ class TaskAPI:
 
 
 def permissions(workspace,verify,servers,commands,web,read_only,desktop=False):
-    data=[str(workspace),verify,servers,bool(commands),bool(web),bool(read_only)]
+    # Keep existing checkpoints compatible with the derived email capability flag.
+    stable_servers={name:{k:v for k,v in config.items() if not (config.get('jarvis_builtin') and k=='jarvis_send')}
+                    for name,config in servers.items()}
+    data=[str(workspace),verify,stable_servers,bool(commands),bool(web),bool(read_only)]
     if desktop:data.append("desktop")
     return hashlib.sha256(json.dumps(data,sort_keys=True,default=str).encode()).hexdigest()
 

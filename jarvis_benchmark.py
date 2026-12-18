@@ -55,6 +55,7 @@ def main(argv=None):
     p.add_argument('--runs',type=int,default=3)
     p.add_argument('--port',type=int,default=8081)
     p.add_argument('--stage-model',action='store_true')
+    p.add_argument('--thermal-mode',choices=('manual','guarded'),default='manual')
     p.add_argument('--json',action='store_true',help='Print full machine-readable results')
     a=p.parse_args(argv)
     if not 1<=a.runs<=10:p.error('--runs must be between 1 and 10')
@@ -62,7 +63,8 @@ def main(argv=None):
     for mode in dict.fromkeys(a.modes):
         start=time.monotonic()
         with contextlib.redirect_stdout(sys.stderr):
-            with server(a.root,a.port,performance=mode,ssd_cache_dir=a.ssd_cache_dir,stage=a.stage_model) as api:
+            with server(a.root,a.port,performance=mode,ssd_cache_dir=a.ssd_cache_dir,stage=a.stage_model,
+                        thermal=a.thermal_mode) as api:
                 ready=round(time.monotonic()-start,2)
                 rows=measure(api,a.runs);reuse=measure_reuse(api,a.runs)
                 results[mode]={'startup_seconds':ready,'median':summarize(rows),'runs':rows,

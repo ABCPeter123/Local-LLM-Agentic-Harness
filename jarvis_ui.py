@@ -50,7 +50,7 @@ class Hub:
         self.source_views=SourceViews();self.source_view=None;self.desktop_frame=None
         self.approval_request=None;self.barge_enabled=False
         self.neural=False
-        self.voice_mode='wake';self.transcript=''
+        self.voice_mode='wake';self.transcript='';self.transcript_status='';self.operation_log=None
         self.token=secrets.token_urlsafe(32)
         self.preview_token=secrets.token_urlsafe(32);self.workspace=None
         self.metrics={'tokens':0,'seconds':0};self.total_tokens=0;self.draft=''
@@ -58,7 +58,13 @@ class Hub:
     def event(self,kind,data=None):
         with self.lock:
             self.seq+=1
-            self.events.append({'id':self.seq,'kind':kind,'data':data or {},'time':time.time()})
+            row={'id':self.seq,'kind':kind,'data':data or {},'time':time.time()}
+            self.events.append(row)
+            if self.operation_log and kind in ('user','answer','tool_start','tool_result','phase','notice'):
+                try:
+                    with self.operation_log.open('a',encoding='utf8') as log:
+                        log.write(json.dumps(row,ensure_ascii=False)+'\n')
+                except OSError:pass
     def state(self,**changes):
         with self.lock:
             for key,value in changes.items():setattr(self,key,value)
@@ -74,7 +80,7 @@ class Hub:
                     'neural':self.neural,'session_tokens':self.session_tokens,'profile':self.profile,
                     'speed_history':list(self.speed_history)[-80:],
                     'voice_mode':self.voice_mode,'metrics':self.metrics,'draft':self.draft,'preview':self.preview,
-                    'transcript':self.transcript,'source_view':self.source_view,
+                    'transcript':self.transcript,'transcript_status':self.transcript_status,'source_view':self.source_view,
                     'desktop_frame':self.desktop_frame,
                     'speaking':bool(self.speech and self.speech.play_active),'barge_enabled':self.barge_enabled,
                     'approval':self.approval_request['public'] if self.approval_request else None,
@@ -94,7 +100,7 @@ class Hub:
             if self.speech and source!='recovery':job.speech_generation=self.speech.begin(self.ack_enabled and source!='text')
             self.session_total+=self.turn_tokens;self.turn_tokens=0
             self.metrics={'tokens':0,'seconds':0};self.total_tokens=0
-            self.draft='';self.preview=None;self.transcript='';self.source_view=None;self.desktop_frame=None
+            self.draft='';self.preview=None;self.transcript='';self.transcript_status='';self.source_view=None;self.desktop_frame=None
             self.event('user',{'text':text,'source':source})
             self.state();self.jobs.put(job)
             return job
@@ -153,12 +159,16 @@ class Hub:
                        'web_fetch':'Reading web page'}.get(data.get('name'),'Running '+str(data.get('name','tool')))
                 self.stage=(label+' '+str(data.get('target',''))).strip()
                 if data.get('name') in ('read_file','edit_file') and self.workspace:
-                    try:self.source_view=self.source_views.update(self.workspace,data.get('target',''))
+                    try:
+                        view=self.source_views.update(self.workspace,data.get('target',''))
+                        if data.get('name')=='edit_file':self.source_view=view
                     except (OSError,ValueError):pass
             elif kind=='verify_start':self.stage='Checking changes'
             if kind=='tool_result' and data.get('name') in ('read_file','edit_file','write_file'):
                 if self.workspace and not str(data.get('result','')).startswith('ERROR'):
-                    try:self.source_view=self.source_views.update(self.workspace,data.get('target',''))
+                    try:
+                        view=self.source_views.update(self.workspace,data.get('target',''))
+                        if data.get('name')!='read_file':self.source_view=view
                     except (OSError,ValueError):pass
             if kind=='tool_result' and data.get('name')=='desktop_inspect':
                 if not str(data.get('result','')).startswith('ERROR'):self.desktop_frame=self.seq+1
@@ -261,6 +271,8 @@ class NativeVoice:
                 kind=event.get('event')
                 if kind=='level':self.hub.audio_level(event.get('level',0))
                 elif kind=='transcript':self.hub.live_transcript(event.get('text',''))
+                elif kind=='transcript_status':
+                    with self.hub.lock:self.hub.transcript_status=event.get('status','')
                 elif kind=='wake_detected':
                     # Interrupt speech as soon as the wake candidate is stable.
                     if self.hub.speech:self.hub.speech.begin(False)
@@ -611,7 +623,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
 def serve(args,prepare,execute,server_factory,spoken):
     prepared=prepare(args)
     hub=Hub();hub.wake=args.wake_word;hub.workspace=prepared[0];voice=NativeVoice(hub,args)
-    hub.prepared=prepared;hub.capability_options=args
+    hub.prepared=prepared;hub.capability_options=args;hub.operation_log=prepared[2]/'operations.jsonl'
     load_recovery(hub,prepared,args,auto=True)
     hub.monitor=ResourceMonitor(hub.workspace);hub.monitor.start()
     assets=Path(args.root).resolve()/'jarvis-voice'
@@ -636,6 +648,7 @@ def serve(args,prepare,execute,server_factory,spoken):
             monitor=ResourceMonitor(result[0]);monitor.start()
             previous=hub.monitor
             hub.prepared=result;hub.workspace=result[0];hub.monitor=monitor;hub.preview=None;hub.draft=''
+            hub.operation_log=result[2]/'operations.jsonl'
             hub.source_view=None;hub.desktop_frame=None
             load_recovery(hub,result,updated,auto=True)
             hub.event('workspace',{'path':str(hub.workspace)})

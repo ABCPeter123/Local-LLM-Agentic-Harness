@@ -66,7 +66,7 @@ class ThermalGuard:
                     self.reason=f'Temperature reached {g["temp"]} C (benchmark cutoff {self.limit} C)'
             except Exception as e:
                 failures+=1
-                if failures>=3: self.reason=f'GPU monitoring failed: {e}'
+                if self.limit is not None and failures>=3: self.reason=f'GPU monitoring failed: {e}'
             if self.reason:
                 if self.proc.poll() is None: self.proc.terminate()
                 return

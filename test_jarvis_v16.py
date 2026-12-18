@@ -40,20 +40,15 @@ class LiveAudioTests(unittest.TestCase):
                 return mode!='followup' and self.count==5
             def reset(self):pass
         class Live:
-            count=0
-            def __init__(self,*args):
-                self.index=Live.count;Live.count+=1
-            def push(self,f):return None
-            def finish(self):
-                if mode=='followup':return 'build a site'
-                if mode=='paused' and self.index==0:return 'hey jarvis'
-                return 'hey jarvis build a site'
+            def __init__(self,*args):pass
+            def push(self,*args):pass
+            def close(self):pass
         events=[];audio=[]
         def transcribe(model,data,wake):
             audio.append((len(data),wake,float(data[0])))
-            if wake:return 'hey jarvis' if confirmed else 'hello there'
+            if mode=='paused' and len(audio)==1:return 'hey jarvis' if confirmed else 'hello there'
             return 'hey jarvis build a site' if mode=='inline' else 'build a site'
-        with patch('jarvis_wake.WakeDetector',Detector),patch('jarvis_live_audio.LiveText',Live):
+        with patch('jarvis_wake.WakeDetector',Detector),patch('jarvis_live_audio.LiveWhisper',Live):
             listen_conversation(None,None,'Hey Jarvis',None,cancel,microphone=Mic,
                 transcribe=transcribe,emit=lambda event,**data:events.append((event,data)),followup=followup)
         return events,audio
@@ -67,7 +62,7 @@ class LiveAudioTests(unittest.TestCase):
     def test_wake_pause_command_without_reopening_mic(self):
         events,audio=self.exercise('paused')
         self.assertIn(('utterance',{'text':'build a site'}),events)
-        self.assertTrue(audio[0][1])
+        self.assertFalse(audio[0][1])
         self.assertFalse(audio[1][1])
         self.assertIn(('wake',{'text':'Hey Jarvis'}),events)
 
@@ -83,16 +78,21 @@ class LiveAudioTests(unittest.TestCase):
 
     def test_live_partial_is_throttled(self):
         import numpy as np
-        from jarvis_live_audio import LiveText
-        class Recognizer:
-            def AcceptWaveform(self,data):return False
-            def PartialResult(self):return '{"partial":"hello"}'
-            def FinalResult(self):return '{"text":"hello"}'
-        live=LiveText(None,Recognizer(),clock=lambda:1)
-        frame=np.ones(480,dtype='float32')*.01
-        self.assertEqual(live.push(frame),'hello')
-        self.assertIsNone(live.push(frame))
-        self.assertEqual(live.finish(),'hello')
+        from jarvis_live_audio import LiveWhisper
+        seen=[];ready=threading.Event();calls=[]
+        def transcribe(model,audio,wake):
+            calls.append((len(audio),wake));return 'hello'
+        def display(text):seen.append(text);ready.set()
+        live=LiveWhisper(None,transcribe,display)
+        frames=[np.ones(480,dtype='float32')*.01]*30
+        try:
+            live.push(frames[:10],.03)
+            live.push(frames[:25],.03)
+            self.assertTrue(ready.wait(3))
+            live.push(frames[:30],.03)
+        finally:live.close()
+        self.assertEqual(seen,['hello'])
+        self.assertEqual(calls,[(480*25,False)])
 
 
 class IntegrationTests(unittest.TestCase):
@@ -155,7 +155,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(builtin_readonly(cfg,'gmail_search'))
         self.assertFalse(builtin_readonly(cfg,'gmail_send'))
         self.assertFalse(builtin_readonly({},'gmail_search'))
-        with patch.dict(os.environ,{},clear=True):
+        with patch.dict(os.environ,{},clear=True),patch('jarvis_connectors.settings',return_value={}):
             self.assertNotIn('gmail_send',[x['name'] for x in definitions('gmail')])
         self.assertGreater(len(scopes_for('gmail',True)),len(scopes_for('gmail')))
 

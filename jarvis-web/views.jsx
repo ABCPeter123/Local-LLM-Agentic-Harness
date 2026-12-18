@@ -138,7 +138,7 @@ export function GitGraph({git,selected,inspect}){
 }
 
 export function MissionRail({state,task,Icon,Spark}){
-  const steps=task?.steps||[],recent=steps.slice(-4),m=state.metrics||{};
+  const steps=task?.steps||[],recent=steps.slice(-2),m=state.metrics||{};
   return <aside className="mission-rail">
     <div className="rail-head"><span className="eyebrow">LIVE TELEMETRY</span><i className={state.busy?'rail-live active':'rail-live'}/></div>
     <div className="rail-stage"><span className="rail-icon"><Icon name="pulse" size={18}/></span>

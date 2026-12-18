@@ -383,8 +383,14 @@ class Agent:
         try:
             while self.turn<self.steps or (policy is not None and policy.reserve_if_failed()):
                 if getattr(self,'on_event',None):self.on_event('model_start',{'turn':self.turn+1})
-                self.maybe_escalate();p=self.compact(); self.turn+=1; self.api_calls+=1; self.save()
-                before_epoch=self.ws.epoch; useful=False
+                self.maybe_escalate();p=self.compact()
+                if getattr(self,'repeat_guard',False) and getattr(self,'repeat_streak',0)>=2:
+                    p['tools']=[t for t in p['tools'] if t['function']['name'] not in
+                                ('read_file','search','locate','list_files','inspect_api')]
+                    p['messages']=p['messages']+[{'role':'user','content':
+                        'Repeated unchanged reads produced no progress. Use the source already provided to make the next edit or answer.'}]
+                self.turn+=1; self.api_calls+=1; self.save()
+                before_epoch=self.ws.epoch; useful=False;repeated=False
                 r=self.api.request('/v1/chat/completions',p,timeout=300); c=r['choices'][0]; m=c['message']; calls=(m.get('tool_calls') or []) if c.get('finish_reason')!='length' else []
                 if self.think_turns:self.think_turns-=1
                 self.tokens+=int(r.get('usage',{}).get('completion_tokens',0)); self.cached+=int(r.get('timings',{}).get('cache_n',0)); self.answer=m.get('content') or ''
@@ -439,12 +445,16 @@ class Agent:
                             # Normalize equivalent default paths without allowing additional path access.
                             key_args={**args,'path':str(self.ws.path(args.get('path','.')).relative_to(self.ws.root))}
                             if n=='search' and isinstance(args.get('query'),str):key_args['query']=args['query'].casefold()
+                        if getattr(self,'repeat_guard',False) and n=='read_file':
+                            start=max(1,int(args.get('start',1)))
+                            key_args={**args,'path':str(self.ws.path(args['path']).relative_to(self.ws.root)),
+                                      'start':start,'end':int(args.get('end',start+79))}
                         key=digest(json.dumps([n,key_args,self.ws.epoch],sort_keys=True).encode()); self.seen[key]=self.seen.get(key,0)+1
                         if n not in [t['function']['name'] for t in p['tools']]: raise ValueError('Tool unavailable')
                         if self.seen[key]>1 and self.adaptive and n in ('list_files','search','locate'):
-                            result='Repeated unchanged query. Use earlier results or read a specific file.';self.ws.reused_reads+=1
+                            result='Repeated unchanged query. Use earlier results or read a specific file.';self.ws.reused_reads+=1;repeated=True
                         elif self.seen[key]>1 and n=='read_file':
-                            result='Repeated unchanged file window. Use the earlier result or read a different range.'
+                            result='Repeated unchanged file window. Use the earlier result or read a different range.';repeated=True
                         elif self.seen[key]>2 and n!='verify': result='Repeated call. Use a different approach.'
                         else:
                             self.pending={'tool':n,'args':args}; self.save()
@@ -462,6 +472,9 @@ class Agent:
                     # Store successful receipts after each call. A crash before saving is marked pending.
                     self.save()
                 self.stalls=0 if useful or self.ws.epoch!=before_epoch else self.stalls+1
+                if getattr(self,'repeat_guard',False):
+                    self.repeat_streak=(getattr(self,'repeat_streak',0)+1 if repeated and not useful
+                                        and self.ws.epoch==before_epoch else 0)
                 self.groups.append(group); self.pending=None; self.save()
                 if policy is not None: policy.after_batch()
                 if getattr(self,'accept_test_pass',False) and self.ws.verify_argv and self.ws.changed and not self.pending:

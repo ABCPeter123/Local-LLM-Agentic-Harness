@@ -37,7 +37,14 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
     tools=[spec('system_info','Read basic local system and workspace information.',{},[]),
            spec('runtime_inventory','Find installed Python interpreters, pip, PowerShell, Git and Node. Use before installing dependencies.',{},[]),
            spec('inspect_api','Read public Python function signatures and class methods without executing the module.',{'path':'string'},['path']),
-           spec('list_capabilities','List enabled tools, configured MCP servers and built-in workflows.',{},[])]
+           spec('list_capabilities','List enabled tools, configured MCP servers and built-in workflows.',{},[]),
+           spec('email_status','Check which email accounts are configured and can send.',{},[])]
+    from jarvis_connectors import email_availability
+    email=email_availability(servers or {})
+    if any(p['send_enabled'] for p in email.values()):
+        tools.append(spec('send_email','Send an email using a connected account. The user approves the send in the browser.',
+                          {'to':'string','subject':'string','body':'string','provider':'string'},
+                          ['to','subject','body']))
     if commands:
         command=spec('run_command','Run an argv command in the workspace without a shell. Runs with your OS privileges.',
                      {'argv':'array','cwd':'string','timeout':'integer'},['argv'])
@@ -147,6 +154,21 @@ class JarvisWorkspace(Workspace):
                                 Path(self.verify_argv[1]).name=='jarvis_verify.py')
 
     def _call(self,n,a):
+        if n=='email_status':
+            from jarvis_connectors import email_availability
+            return json.dumps({'accounts':email_availability(self.servers),
+                'setup':'Run jarvis_connectors.py login gmail or outlook with --allow-send to enable sending.'})
+        if n=='send_email':
+            from jarvis_connectors import email_availability
+            accounts=email_availability(self.servers)
+            enabled=[p for p,v in accounts.items() if v['send_enabled']]
+            provider=a.get('provider') or (enabled[0] if len(enabled)==1 else '')
+            if provider not in enabled:raise ValueError('Select a send-enabled email provider from email_status')
+            if not self.external_approval or not self.external_approval(provider,provider+'_send',a):
+                return 'Denied. External action was not approved.'
+            arguments={k:a[k] for k in ('to','subject','body')}
+            return clip(json.dumps(mcp_request(self.servers,provider,'tools/call',
+                {'name':provider+'_send','arguments':arguments},self.root),ensure_ascii=False),6000)
         if n in ('read_file','inspect_api'):
             path=self.path(a['path'])
             if not path.is_file():

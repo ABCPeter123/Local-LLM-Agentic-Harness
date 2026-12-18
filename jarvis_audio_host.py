@@ -17,8 +17,12 @@ from jarvis_voice_assets import voice_path
 from jarvis_voice_v2 import enhanced, DEFAULT_VOICE, VOICE_NAMES, VOSK_DIR
 
 
+_output_lock=threading.Lock()
+
+
 def emit(event,**data):
-    print(json.dumps({'event':event,**data},ensure_ascii=True),flush=True)
+    with _output_lock:
+        print(json.dumps({'event':event,**data},ensure_ascii=True),flush=True)
 
 
 def input_rate(sd,device=None):
@@ -282,14 +286,9 @@ def main():
                             listen(model,voice,a.wake,device,cancel)
                     else:listen(model,voice,a.wake,device,cancel)
                 elif op=='listen_once':
-                    level=lambda value:emit('level',level=value)
-                    with Microphone(device) as mic:
-                        command=transcribe(model,capture(device,wait=8,mic=mic,cancel=cancel,
-                                                         on_level=level))
-                        if command:command=complete_command(model,command,device,mic,cancel,level)
-                    if cancel and cancel.is_set():emit('cancelled')
-                    elif command:emit('utterance',text=command)
-                    else:emit('timeout')
+                    from jarvis_live_audio import listen_once_live
+                    listen_once_live(model,device,cancel,microphone=Microphone,
+                                     transcribe=transcribe,emit=emit)
                 elif op=='say':
                     if voice is None:
                         from piper_tts import PiperVoice

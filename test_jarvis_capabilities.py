@@ -27,7 +27,7 @@ class CapabilityTests(unittest.TestCase):
         self.assertIn('revision',ws.call('read_file',{'path':'x.py'}))
         result=ws.call('run_command',{'argv':[sys.executable,'-c','print(42)'],'timeout':5})
         self.assertIn('exit=0',result);self.assertIn('42',result)
-        self.assertIn(str(path),ws.read_hash)
+        self.assertIn(str(path.resolve()),ws.read_hash)
         self.assertIn('Written',ws.call('edit_file',{'path':'x.py','old':'value=1','new':'value=2'}))
 
     def test_command_invalidates_changed_receipts(self):

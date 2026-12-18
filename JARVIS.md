@@ -447,3 +447,31 @@ The basic index stores derived metadata and checks file hashes.
 The desktop and account installers share an isolated CPython environment at
 `E:\LocalAI\jarvis-tools\venv`. Set `JARVIS_TOOLS_ROOT` before installation
 and startup to choose another parent directory for `venv`.
+
+## V17 live text, cache and email
+
+Wake detection still uses Vosk. Command previews and final text now use the
+same Whisper model and decoding settings. Preview updates run in a background
+worker and replace older pending audio. The final pass transcribes the whole
+utterance before submission. Talk once uses the same path. Live text can change
+as more speech arrives, and preview speed depends on the CPU.
+
+Command shows the latest request, recent edits and checks. The full tool history
+is appended to `operations.jsonl` in the workspace's Jarvis state directory.
+The log can contain project data.
+
+The auto profile budgets up to 75 percent of currently available RAM after a
+1 GiB reserve, capped at 8192 MiB. The throughput profile caps it at 12288 MiB.
+This is a maximum host prompt cache size. On runtimes with slot saving,
+Jarvis saves the single inference slot to the selected cache disk after tasks
+and restores it on startup. Each model and launch configuration has its own
+slot file. Slot files can contain private prompt data. A runtime without either
+disk cache flags or slot saving still reports disk caching as unavailable.
+
+Jarvis and its benchmark default to manual thermal mode. Application temperature
+cutoffs and cooldown waits are disabled. Use `--thermal-mode guarded` to opt
+back into them. GPU driver protection remains active.
+
+The `email_status` tool reports configured accounts. `send_email` is available
+when Gmail or Outlook has send permission. A send requires browser approval.
+The existing login commands can enable sending with `--allow-send`.

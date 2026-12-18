@@ -2,7 +2,7 @@
 import contextlib, os, secrets, socket, subprocess, time
 from pathlib import Path
 import unified_local_ai as u
-from jarvis_acceleration import tuning, disk_options, stage_model
+from jarvis_acceleration import tuning, disk_options, slot_options, SlotCache, stage_model
 ROOT=Path(r'E:\LocalAI')
 EXE=Path('runtimes/pascalforge-v013-b13171/llama-server.exe')
 MODEL=Path('models/tournament/unsloth--Qwen3.5-4B-MTP-GGUF/Qwen3.5-4B-Q4_0.gguf')
@@ -51,12 +51,14 @@ def check_guard(guard):
 
 @contextlib.contextmanager
 def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cooldown_limit=300,
-           performance=None,ssd_cache_dir=None,stage=False):
+           performance=None,ssd_cache_dir=None,stage=False,thermal=None):
     root=Path(root).resolve(); ensure_port(port)
     exe=root/EXE
     helptext=u.inspect(exe,'--help')
     if '--api-key' not in helptext: raise RuntimeError('Authenticated server support required')
-    manual=thermal_mode()=='manual'
+    mode=thermal or thermal_mode()
+    if mode not in ('manual','guarded'):raise ValueError('Invalid thermal mode')
+    manual=mode=='manual'
     if manual:
         print('Manual thermal mode: application temperature cutoff and cooldown disabled; native GPU protection unchanged.',flush=True)
     else:
@@ -74,6 +76,14 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
     if profile and performance!='baseline':
         extra,storage=disk_options(helptext,cache,source,performance)
     else:extra=[]
+    slot_path=None
+    if profile and performance!='baseline' and not storage['enabled']:
+        slot_flags,slot_path=slot_options(helptext,cache,staged or source,performance,
+                                         {**BASE,**settings},exe,layers,depth)
+        if slot_path:
+            extra+=slot_flags
+            storage.update(enabled=True,kind='slot',path=str(slot_path),
+                           reason='Single slot saved to disk after tasks',state='ready')
     key=secrets.token_hex(24)
     cmd=command(root,port,helptext,depth=depth,model=model,layers=layers,config=settings,
                 staged_model=staged)+extra+['--api-key',key]
@@ -88,6 +98,9 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
                              'acceleration':profile,'disk_cache':storage,'cache_dir':str(cache),'model_staged':bool(staged)}
                 try:
                     api.ready(proc)
+                    if slot_path:
+                        api.slot_cache=SlotCache(api,slot_path,storage)
+                        storage['restored']=api.slot_cache.restore()
                     print('Fallback inference server ready.' if model else 'Winning inference server ready.',flush=True)
                     yield api
                 except Exception:
@@ -95,6 +108,8 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
                     raise
                 check_guard(guard)
         finally:
+            slots=getattr(locals().get('api'),'slot_cache',None)
+            if slots:slots.close()
             if proc.poll() is None:
                 proc.terminate()
                 try: proc.wait(timeout=15)

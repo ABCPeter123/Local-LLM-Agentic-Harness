@@ -133,10 +133,10 @@ const Trace=React.memo(function Trace({task,preview,draftUrl,draft,stage,sourceV
   const [open,setOpen]=useState(true),[source,setSource]=useState(false);
   if(task.done&&!task.steps.length&&!preview&&!draftUrl&&!draft&&!sourceView&&!desktopFrame)return null;
   return <article className="trace">
-    <button className="trace-head" onClick={()=>setOpen(!open)}><span className={'trace-indicator '+(task.done?'done':'running')}/><span className="trace-title">{task.done?'Execution record':'Live execution'}</span><span className="trace-count">{task.steps.filter(s=>!s.hidden).length} events</span><Icon name="arrow" size={15}/></button>
+    <button className="trace-head" onClick={()=>setOpen(!open)}><span className={'trace-indicator '+(task.done?'done':'running')}/><span className="trace-title">Recent changes and checks</span><span className="trace-count">Latest {Math.min(3,task.steps.length)}</span><Icon name="arrow" size={15}/></button>
     {open&&<div className="trace-body">
       {!task.done&&<div className="trace-stage"><span className="live-mark"/> {stage||'Preparing context'}</div>}
-      {task.steps.length?task.steps.filter(s=>!s.hidden).slice(-14).map((s,i)=><details className="trace-step" key={i}>
+      {task.steps.length?task.steps.slice(-3).map((s,i)=><details className="trace-step" key={i}>
         <summary><span className={'step-dot '+(s.error?'bad':s.finished?'ok':'')}/><span>{s.label}</span>{s.target&&<code>{s.target}</code>}</summary>
         {s.result&&<pre>{s.result}</pre>}
       </details>):<p className="muted">{stage==='Request received'?'Request received. Preparing the workspace.':stage||'Preparing context'}</p>}
@@ -249,7 +249,7 @@ function Command({state,tasks,notices,act,submit}){
             {notices.map((n,i)=><div className="notice" key={i}>{n}</div>)}<div ref={end}/>
           </div>
           {state.voice==='hearing'&&<div className="live-transcript"><span className="live-mark"/>
-            <div><small>Live transcription</small><p>{state.transcript||'Listening'}</p></div></div>}
+            <div><small>Live transcription</small><p>{state.transcript||({warming:'Preparing live text',finalizing:'Finishing transcription',unavailable:'Live text unavailable, final transcription will continue'}[state.transcript_status]||'Listening')}</p></div></div>}
           <Composer busy={state.busy||!!state.recovery} submit={submit} suggestion={suggestion}/>
           {state.busy&&<div className="stop-row"><span>Task persists until completed or stopped.</span><button className="subtle" onClick={()=>act('/api/stop',{})}>Stop and save</button></div>}
         </div>
@@ -304,7 +304,7 @@ function Monitor({state,monitor,refresh}){
           <span>Profile <b>{profile.acceleration.mode}</b></span>
           <span>CPU threads <b>{profile.settings?.['--threads']} / {profile.settings?.['--threads-batch']} batch</b></span>
           <span>RAM cache <b>{profile.settings?.['--cache-ram']} MiB</b></span>
-          <span>Disk cache <b>{profile.disk_cache?.enabled?profile.disk_cache.limit_mib+' MiB':'Unavailable'}</b></span>
+          <span>Disk cache <b>{profile.disk_cache?.enabled?(profile.disk_cache.kind==='slot'?'Slot snapshots, '+(profile.disk_cache.state||'ready'):profile.disk_cache.limit_mib+' MiB'):'Unavailable'}</b></span>
         </div>}
         {profile.disk_cache&&<div className="resource-detail">{profile.disk_cache.reason} · {profile.cache_dir}</div>}
         <Spark values={(monitor.speed_history||[]).map(x=>x.decode)} color="cyan" height={65}/>
@@ -339,33 +339,33 @@ const labels={
   edit_file:'Edited file',write_file:'Created file',verify:'Checked changes',run_command:'Ran command',
   desktop_inspect:'Inspected desktop',desktop_action:'Controlled desktop',mcp_call:'Called account tool',mcp_list:'Listed account tools',
   run_powershell:'Ran PowerShell',runtime_inventory:'Detected runtimes',inspect_api:'Inspected API',system_info:'Inspected system',
-  web_search:'Searched web',web_fetch:'Read web page',set_plan:'Updated plan',inspect_source:'Inspected source'
+  web_search:'Searched web',web_fetch:'Read web page',set_plan:'Updated plan',inspect_source:'Inspected source',send_email:'Sent email'
 };
+const majorActions=new Set(['edit_file','write_file','verify','send_email','set_plan']);
 function reduceEvents(previous,events){
   let tasks=previous.tasks.map(t=>({...t,steps:[...t.steps]})),notices=[...previous.notices];
   for(const e of events){
     const d=e.data||{},last=()=>tasks[tasks.length-1];
     if(e.kind==='workspace'){tasks=[];notices=[];}
-    else if(e.kind==='user')tasks.push({id:e.id,text:d.text,steps:[],done:false});
-    else if(e.kind==='tool_start'&&last()){
+    else if(e.kind==='user'){tasks=[{id:e.id,text:d.text,steps:[],done:false}];notices=[];}
+    else if(e.kind==='tool_start'&&last()&&majorActions.has(d.name)){
       const steps=last().steps;
-      const repeatable=['read_file','search','list_files','locate','inspect_api','system_info','runtime_inventory'];
-      const hidden=repeatable.includes(d.name)&&steps.some(s=>s.finished&&!s.error&&s.name===d.name&&s.target===d.target);
-      steps.push({name:d.name,label:labels[d.name]||d.name,target:d.target,finished:false,hidden});
+      steps.push({name:d.name,label:labels[d.name]||d.name,target:d.target,finished:false});
+      if(steps.length>3)steps.shift();
     }
-    else if(e.kind==='tool_result'&&last()){
+    else if(e.kind==='tool_result'&&last()&&majorActions.has(d.name)){
       const steps=last().steps,idx=steps.findLastIndex(s=>!s.finished&&s.name===d.name);
       const row={name:d.name,label:labels[d.name]||d.name,target:d.target,result:d.result,finished:true,error:/^(ERROR|exit=(?!0\b)|Patch rejected)/.test(d.result||'')};
       if(idx>=0){
         const previous=steps.slice(0,idx).find(s=>s.finished&&!s.error&&s.name===row.name&&s.target===row.target&&s.result===row.result);
-        if(steps[idx].hidden&&previous&&!row.error)steps.splice(idx,1);
+        if(previous&&!row.error)steps.splice(idx,1);
         else steps[idx]=row;
-      }else steps.push(row);
+      }else {steps.push(row);if(steps.length>3)steps.shift();}
     } else if(e.kind==='answer'&&last()){last().answer=d.text;last().status=d.status;last().done=true;}
     else if(e.kind==='notice'&&d.text&&!notices.includes(d.text))notices.push(d.text);
 
   }
-  return {tasks,notices:notices.slice(-5)};
+  return {tasks,notices:notices.slice(-1)};
 }
 function App(){
   const [picker,setPicker]=useState(false),[snapshot,setSnapshot]=useState(false);

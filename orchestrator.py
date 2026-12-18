@@ -25,13 +25,12 @@ class CoolingAPI:
                 raise TimeoutError('Task wall-time budget reached')
             guard = getattr(self.api, 'thermal_guard', None)
             if guard is not None: check_guard(guard)
-            sample_at=getattr(guard,'last_sample_at',0) if guard else 0
-            sample=(guard.samples[-1] if sample_at and time.monotonic()-sample_at<5 and guard.samples else u.gpu())
-            temp=sample['temp']
-            if temp is None:
-                raise RuntimeError('GPU temperature unavailable')
-            if getattr(self.api,'manual_thermal',False) is not True and temp >= self.trigger:
-                u.wait_cool(self.target, min(60, left), guard)
+            if getattr(self.api,'manual_thermal',False) is not True:
+                sample_at=getattr(guard,'last_sample_at',0) if guard else 0
+                sample=(guard.samples[-1] if sample_at and time.monotonic()-sample_at<5 and guard.samples else u.gpu())
+                temp=sample['temp']
+                if temp is None:raise RuntimeError('GPU temperature unavailable')
+                if temp >= self.trigger:u.wait_cool(self.target, min(60, left), guard)
             if guard is not None: check_guard(guard)
             left = self.deadline - self.clock()
             if left <= 0:

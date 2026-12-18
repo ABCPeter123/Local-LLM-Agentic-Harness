@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 
 MIB=1024**2
@@ -41,7 +42,7 @@ def tuning(mode,available=None,cpus=None):
     # Keep some logical processors and memory available for the OS and GPU runtime.
     threads=max(1,min(12 if fast else 8,cpus-(1 if fast else 2)))
     batch=max(1,min(16 if fast else 12,cpus))
-    ram=max(0,min(4096 if fast else 2048,(available-2*GIB)//MIB//4))
+    ram=max(0,min(12288 if fast else 8192,max(0,available-GIB)*3//4//MIB))
     # Some builds interpret zero as unlimited, so retain a small bounded cache.
     ram=max(64,ram)
     return {'mode':mode,'settings':{'--threads':str(threads),'--threads-batch':str(batch),'--cache-ram':str(ram)},
@@ -74,6 +75,74 @@ def disk_options(helptext,cache,model,mode):
         return ['--cache-disk',str(path),'--cache-disk-max-size',str(limit)],info
     except OSError as exc:
         info['reason']='cache unavailable: '+str(exc);return [],info
+
+
+def slot_options(helptext,cache,model,mode,settings,executable,layers,depth):
+    """Configure llama-server's explicit slot persistence when disk cache flags are absent."""
+    if mode=='baseline' or not flag_supported(helptext,'--slot-save-path'):
+        return [],None
+    try:
+        root=Path(cache).resolve();root.mkdir(parents=True,exist_ok=True)
+        if shutil.disk_usage(root).free < 2*GIB:
+            return [],None
+        def fingerprint(path):
+            p=Path(path).resolve();s=p.stat()
+            return (str(p).casefold(),s.st_size,s.st_mtime_ns)
+        identity=json.dumps([fingerprint(model),fingerprint(executable),settings,layers,depth],sort_keys=True)
+        key=hashlib.sha256(identity.encode()).hexdigest()[:24]
+        path=root/'slot-cache'/key;path.mkdir(parents=True,exist_ok=True)
+        return ['--slot-save-path',str(path)],path
+    except (OSError,ValueError):
+        return [],None
+
+
+class SlotCache:
+    """Best-effort persistence for the single server slot, keyed by model and launch settings."""
+    def __init__(self,api,path,info=None):
+        self.api=api;self.path=Path(path);self.last_saved=0;self.restored=False
+        self.info=info if info is not None else {}
+        self.lock=threading.Lock();self.worker=None;self.again=False
+
+    def restore(self):
+        if not (self.path/'slot.bin').is_file():return False
+        try:
+            result=self.api.request('/slots/0?action=restore',{'filename':'slot.bin'},timeout=30)
+            self.restored=bool(result.get('n_restored',0))
+            self.info['state']='restored' if self.restored else 'ready'
+        except (OSError,ValueError,RuntimeError):self.info['state']='restore failed'
+        return self.restored
+
+    def save(self):
+        import time
+        try:
+            result=self.api.request('/slots/0?action=save',{'filename':'slot-next.bin'},timeout=30)
+            if result.get('n_saved',0) and (self.path/'slot-next.bin').is_file():
+                os.replace(self.path/'slot-next.bin',self.path/'slot.bin')
+                self.last_saved=time.monotonic()
+                self.info['state']='saved'
+                return True
+        except (OSError,ValueError,RuntimeError):pass
+        self.info['state']='save failed'
+        return False
+
+    def schedule(self):
+        with self.lock:
+            self.again=True
+            if self.worker and self.worker.is_alive():return
+            self.worker=threading.Thread(target=self._save_loop,daemon=True)
+            self.worker.start()
+
+    def _save_loop(self):
+        while True:
+            with self.lock:
+                if not self.again:
+                    self.worker=None;return
+                self.again=False
+            self.save()
+
+    def close(self):
+        with self.lock:worker=self.worker
+        if worker:worker.join(timeout=35)
 
 
 def stage_model(source,cache):

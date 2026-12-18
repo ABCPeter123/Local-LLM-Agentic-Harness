@@ -53,7 +53,14 @@ def connection_config():
     python=tool_python()
     executable=str(python) if python.is_file() else sys.executable
     return {p:{'command':executable,'args':[str(Path(__file__).resolve()),'serve',p],
-               'jarvis_builtin':True} for p in sorted(names)}
+               'jarvis_builtin':True,'jarvis_send':p in SEND_SCOPES and bool(
+                   config.get(p,{}).get('send',False) or os.environ.get('JARVIS_'+p.upper()+'_ALLOW_SEND')=='1')}
+            for p in sorted(names)}
+
+
+def email_availability(servers):
+    return {p:{'configured':True,'send_enabled':bool(cfg.get('jarvis_send'))}
+            for p,cfg in servers.items() if p in SEND_SCOPES and cfg.get('jarvis_builtin')}
 
 
 def builtin_readonly(config,tool):
