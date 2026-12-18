@@ -62,9 +62,9 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
     if on_event:on_event('phase',{'name':'Preparing context'})
     api=CoolingAPI(raw_api,time.monotonic()+budget)
     if on_event:
-        def delta(count,elapsed,text):
+        def delta(count,elapsed,text,metrics=None):
             on_event('model_metrics',{'tokens':count,'seconds':round(elapsed,2),
-                     'tps':round(count/max(.001,elapsed),1)})
+                     **(metrics or {})})
             if getattr(api,'show_draft',False) and text:
                 on_event('draft',{'text':text})
         api.on_delta=delta

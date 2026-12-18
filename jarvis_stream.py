@@ -5,17 +5,32 @@ import urllib.error
 import urllib.request
 
 
+def speed_metrics(count,elapsed,timings=None,first_output=None):
+    """Keep server decode speed separate from client request throughput."""
+    timings=timings or {}
+    reported=timings.get('predicted_per_second')
+    estimate=((count-1)/(elapsed-first_output) if first_output is not None and
+              elapsed-first_output>=.5 and count>1 else None)
+    return {'decode_tps':reported if reported is not None else estimate,
+            'decode_estimated':reported is None,
+            'prefill_tps':timings.get('prompt_per_second'),
+            'request_tps':count/max(.001,elapsed)}
+
+
 def stream_chat(port, key, path, data, timeout=300, on_delta=None):
     payload={**data,'stream':True,'stream_options':{'include_usage':True}}
     req=urllib.request.Request(f'http://127.0.0.1:{port}{path}',data=json.dumps(payload).encode(),
         headers={'Content-Type':'application/json','Authorization':'Bearer '+key,'Accept':'text/event-stream'})
-    started=time.monotonic(); last=started; count=0; content=[]; calls={}; finish=None; usage={}; timings={}
+    started=time.monotonic(); last=started; first_output=None
+    count=0; content=[]; calls={}; finish=None; usage={}; timings={}
     with urllib.request.urlopen(req,timeout=timeout) as response:
         if 'application/json' in response.headers.get('Content-Type',''):
             result=json.load(response)
-            if on_delta:on_delta(int(result.get('usage',{}).get('completion_tokens',0)),
-                                 max(.001,time.monotonic()-started),
-                                 result['choices'][0]['message'].get('content') or '')
+            if on_delta:
+                n=int(result.get('usage',{}).get('completion_tokens',0))
+                elapsed=max(.001,time.monotonic()-started)
+                on_delta(n,elapsed,result['choices'][0]['message'].get('content') or '',
+                         speed_metrics(n,elapsed,result.get('timings')))
             return result
         for raw in response:
             if time.monotonic()-started>timeout:raise TimeoutError('Model request exceeded its time budget')
@@ -43,13 +58,18 @@ def stream_chat(port, key, path, data, timeout=300, on_delta=None):
                 # A streamed delta is a token estimate, not the server's token count.
                 if text or parts or delta.get('reasoning_content') or delta.get('reasoning'):
                     count+=1
+                    if first_output is None:first_output=time.monotonic()-started
                 if choice.get('finish_reason'):finish=choice['finish_reason']
             now=time.monotonic()
             if on_delta and now-last>=.3:
-                on_delta(count,max(0.001,now-started),''.join(content)[-16000:])
+                elapsed=max(.001,now-started)
+                on_delta(count,elapsed,''.join(content)[-16000:],
+                         speed_metrics(count,elapsed,first_output=first_output))
                 last=now
     elapsed=max(.001,time.monotonic()-started)
-    if on_delta:on_delta(int(usage.get('completion_tokens') or timings.get('predicted_n') or count),elapsed,''.join(content)[-16000:])
+    if on_delta:
+        n=int(usage.get('completion_tokens') or timings.get('predicted_n') or count)
+        on_delta(n,elapsed,''.join(content)[-16000:],speed_metrics(n,elapsed,timings,first_output))
     if finish is None:raise RuntimeError('Local model stream ended before a finish reason')
     message={'role':'assistant','content':''.join(content)}
     if calls:message['tool_calls']=[calls[i] for i in sorted(calls)]

@@ -189,7 +189,10 @@ function render(s) {
   $("core-label").textContent=s.busy?"PROCESSING":s.voice==="hearing"?"AUDIO INPUT":"SYSTEM CORE";
   const m=s.metrics || {};
   $("token-count").textContent=String(m.tokens || 0);
-  $("token-speed").textContent=String(m.tps || 0);
+  const speed=v=>typeof v==="number" && Number.isFinite(v)?v.toFixed(1):"-";
+  $("token-speed").textContent=(m.decode_estimated && m.decode_tps!=null?"~":"")+speed(m.decode_tps);
+  $("prefill-speed").textContent=speed(m.prefill_tps);
+  $("request-speed").textContent=speed(m.request_tps);
   if(card && s.busy) {
     card.stage.textContent=s.stage || "Working";
     if(s.draft){card.draft.hidden=false;card.pre.textContent=s.draft;}

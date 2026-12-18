@@ -38,7 +38,7 @@ class Hub:
         self.voice_mode='wake'
         self.token=secrets.token_urlsafe(32)
         self.preview_token=secrets.token_urlsafe(32);self.workspace=None
-        self.metrics={'tokens':0,'tps':0,'seconds':0};self.total_tokens=0;self.draft=''
+        self.metrics={'tokens':0,'seconds':0};self.total_tokens=0;self.draft=''
         self.preview=None;self.turn_tokens=0
     def event(self,kind,data=None):
         with self.lock:
@@ -65,7 +65,7 @@ class Hub:
             if self.engine=='error':raise ValueError('Model unavailable. Check the terminal and restart Jarvis.')
             if self.busy:raise ValueError('Jarvis is working on another request.')
             job=Job(text,source);self.busy=True;self.started=time.time();self.stage='Request received'
-            self.metrics={'tokens':0,'tps':0,'seconds':0};self.total_tokens=0;self.turn_tokens=0
+            self.metrics={'tokens':0,'seconds':0};self.total_tokens=0;self.turn_tokens=0
             self.draft='';self.preview=None
             self.event('user',{'text':text,'source':source})
             self.state();self.jobs.put(job)
@@ -81,8 +81,8 @@ class Hub:
         with self.lock:
             if kind=='model_metrics':
                 self.turn_tokens=int(data.get('tokens',0))
-                self.metrics={'tokens':self.total_tokens+self.turn_tokens,'tps':data.get('tps',0),
-                              'seconds':data.get('seconds',0)}
+                self.metrics={'tokens':self.total_tokens+self.turn_tokens,
+                    **{k:data.get(k) for k in ('decode_tps','decode_estimated','prefill_tps','request_tps','seconds')}}
                 return
             if kind=='draft':
                 self.draft=str(data.get('text',''))[-16000:];return
@@ -90,6 +90,7 @@ class Hub:
             elif kind=='model_start':
                 self.stage='Generating response'
                 self.total_tokens+=self.turn_tokens;self.turn_tokens=0
+                self.metrics={'tokens':self.total_tokens,'seconds':0}
                 self.draft=''
             elif kind=='tool_start':self.stage='Running '+str(data.get('name','tool'))
             elif kind=='verify_start':self.stage='Checking changes'

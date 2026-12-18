@@ -48,7 +48,10 @@ Starting a new request cancels pending browser playback. Browser speech is avail
 missing, and may send audio or text to the browser provider.
 
 The task view shows the actual file or query for each operation, expandable
-results, elapsed time, estimated streaming token speed and output tokens.
+results, elapsed time and output tokens. Decode speed uses the server's
+generation timing when available. A tilde marks a live estimate from streamed
+chunks. Prefill speed is reported separately. Request speed includes prompt
+processing and other request latency.
 Standalone website requests can produce a live draft and a sandboxed preview.
 New standalone sites are saved under `jarvis-sites/site-<id>/index.html`.
 Existing application requests use the normal workspace tools. Preview support

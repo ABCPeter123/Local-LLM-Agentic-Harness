@@ -40,10 +40,10 @@ class CoolingAPI:
             # A server without streaming support can still complete the request.
             # Never retry after receiving any generated output.
             received=False
-            def delta(count,elapsed,text):
+            def delta(count,elapsed,text,metrics=None):
                 nonlocal received
                 received=received or count>0
-                callback(count,elapsed,text)
+                callback(count,elapsed,text,metrics)
             try:
                 return self.api.stream_chat(path,data,timeout=timeout,on_delta=delta)
             except urllib.error.HTTPError as exc:
@@ -51,9 +51,11 @@ class CoolingAPI:
         started=time.monotonic()
         result=self.api.request(path, data, timeout=timeout)
         if path=='/v1/chat/completions' and callback:
-            callback(int(result.get('usage',{}).get('completion_tokens',0)),
-                     max(.001,time.monotonic()-started),
-                     result.get('choices',[{}])[0].get('message',{}).get('content') or '')
+            from jarvis_stream import speed_metrics
+            count=int(result.get('usage',{}).get('completion_tokens',0))
+            elapsed=max(.001,time.monotonic()-started)
+            callback(count,elapsed,result.get('choices',[{}])[0].get('message',{}).get('content') or '',
+                     speed_metrics(count,elapsed,result.get('timings')))
         return result
 
 

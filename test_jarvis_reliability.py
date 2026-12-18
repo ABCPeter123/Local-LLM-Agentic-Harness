@@ -16,7 +16,7 @@ from jarvis_site import eligible, run
 from jarvis_tools import JarvisWorkspace, broad_test_command
 from jarvis_ui import Hub, LocalServer, NativeVoice, handler_for
 from jarvis_verify import check
-from jarvis_stream import stream_chat
+from jarvis_stream import stream_chat, speed_metrics
 
 
 class Response(io.BytesIO):
@@ -38,7 +38,8 @@ class Reliability(unittest.TestCase):
         data=(event({'reasoning_content':'private'})+
               event({'tool_calls':[{'index':0,'id':'call_a','function':{'name':'read_file','arguments':'{"pa'}}]})+
               event({'tool_calls':[{'index':0,'function':{'arguments':'th":"a.py"}'}}]})+
-              event({},'tool_calls',usage={'completion_tokens':12})+b'data: [DONE]\n')
+              event({},'tool_calls',usage={'completion_tokens':12},
+                    timings={'predicted_per_second':22,'prompt_per_second':77})+b'data: [DONE]\n')
         metrics=[]
         with patch('jarvis_stream.urllib.request.urlopen',return_value=Response(data)):
             result=stream_chat(1,'key','/v1/chat/completions',{},on_delta=lambda *a:metrics.append(a))
@@ -46,11 +47,23 @@ class Reliability(unittest.TestCase):
         self.assertEqual(msg['content'],'')
         self.assertEqual(msg['tool_calls'][0]['function'],{'name':'read_file','arguments':'{"path":"a.py"}'})
         self.assertEqual(metrics[-1][0],12);self.assertNotIn('private',str(metrics))
+        self.assertEqual(metrics[-1][3]['decode_tps'],22)
+        self.assertEqual(metrics[-1][3]['prefill_tps'],77)
 
     def test_incomplete_stream_is_not_success(self):
         with patch('jarvis_stream.urllib.request.urlopen',return_value=Response(event({'content':'partial'}))):
             with self.assertRaisesRegex(RuntimeError,'finish reason'):
                 stream_chat(1,'key','/v1/chat/completions',{})
+
+    def test_decode_speed_is_separate_from_request_latency(self):
+        m=speed_metrics(100,10,{'predicted_per_second':25,'prompt_per_second':80})
+        self.assertEqual(m['decode_tps'],25)
+        self.assertEqual(m['request_tps'],10)
+        self.assertEqual(m['prefill_tps'],80)
+        self.assertFalse(m['decode_estimated'])
+        live=speed_metrics(11,6,first_output=1)
+        self.assertEqual(live['decode_tps'],2)
+        self.assertTrue(live['decode_estimated'])
 
     def test_scoped_checks_do_not_discover_unrelated_tests(self):
         (self.root/'a.py').write_text('value=1\n')
