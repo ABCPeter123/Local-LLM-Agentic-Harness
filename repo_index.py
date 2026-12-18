@@ -29,6 +29,15 @@ class RepoIndex:
         self.ws=ws;self.limit=limit;self.byte_limit=byte_limit;self.docs={};self.partial=False;self.total=0
         self.graph=DependencyGraph({});self.cache_hits=0;self.cache_misses=0
     def refresh(self):
+        acceleration=getattr(self.ws,'index_acceleration',None)
+        if acceleration:
+            from jarvis_fast_index import refresh as fast_refresh
+            try:
+                fast_refresh(self,*acceleration)
+                return
+            except (OSError,sqlite3.Error):
+                # Keep retrieval available if the selected cache disk disappears.
+                pass
         docs={}; imports={}; revisions={}; budget=self.byte_limit; self.partial=False;self.total=0
         self.cache_hits=self.cache_misses=0
         root=str(self.ws.root)
@@ -104,3 +113,4 @@ class RepoIndex:
             out.extend(f'  {i}: {line[:140]}' for _,i,line in hits)
             if len(out)>=16:break
         return '\n'.join(out)[:2200] or 'No ranked match; use list_files or literal search.'
+

@@ -9,9 +9,11 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from functools import partial
 
 from agent import Agent, digest
 from engine import ROOT, server
+from jarvis_acceleration import MODES
 from jarvis_mcp import validate_config
 from jarvis_tools import JarvisWorkspace, tools_for
 from jarvis_voice import VoiceError, WindowsVoice
@@ -101,6 +103,13 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
     checkpoint.parent.mkdir(parents=True,exist_ok=True)
     ws=JarvisWorkspace(workspace,state,not read_only,verify,commands=commands,web=web,servers=servers)
     ws.task=task
+    profile=getattr(raw_api,'profile',{}) or {}
+    options=profile.get('acceleration')
+    cache=profile.get('cache_dir')
+    if options and options['mode']!='baseline' and cache:
+        folder=Path(cache).resolve()/'repository-index'
+        if not folder.is_relative_to(ws.root):
+            ws.index_acceleration=(options,folder)
     try:
         agent=agent_class(api,ws,task,checkpoint,steps,history)
         if on_event:agent.on_event=on_event
@@ -192,6 +201,9 @@ def prepare_workspace(a):
         if a.state:raise ValueError('State must be outside the workspace')
         state=(Path.home()/'.jarvis-local'/key).resolve()
     if state.is_relative_to(workspace):raise ValueError('Choose a state directory outside the workspace')
+    if getattr(a,'performance','baseline')!='baseline' and getattr(a,'ssd_cache_dir',None):
+        if a.ssd_cache_dir.resolve().is_relative_to(workspace):
+            raise ValueError('Cache directory must be outside the workspace')
     state.mkdir(parents=True,exist_ok=True)
     servers=validate_config(json.loads(a.mcp_config.read_text(encoding='utf8'))) if a.mcp_config else {}
     verify=None
@@ -233,8 +245,18 @@ def main(argv=None):
     p.add_argument('--no-auto-verify',action='store_true')
     p.add_argument('--budget-min',type=float,default=10,help='Soft wall-time budget per request')
     p.add_argument('--steps',type=int,default=20);p.add_argument('--rounds',type=int,default=3)
+    p.add_argument('--performance',choices=MODES,default='auto',help='Bounded CPU and cache profile')
+    p.add_argument('--ssd-cache-dir',type=Path,help='Local cache directory on your preferred disk')
+    p.add_argument('--stage-model',action='store_true',help='Copy and verify the GGUF in the cache directory once')
     p.add_argument('--port',type=int,default=8081)
     a=p.parse_args(argv)
+    cache=(a.ssd_cache_dir or a.root/'jarvis-cache').resolve()
+    if not a.ssd_cache_dir and cache.is_relative_to(a.workspace.resolve()):
+        cache=((a.state or Path.home()/'.jarvis-local')/'acceleration').resolve()
+    a.ssd_cache_dir=cache
+    if a.performance!='baseline' and cache.is_relative_to(a.workspace.resolve()):
+        p.error('Choose a cache directory outside the workspace')
+    server_factory=partial(server,performance=a.performance,ssd_cache_dir=cache,stage=a.stage_model)
     if not 0<a.budget_min<=60 or not 1<=a.steps<=100 or not 1<=a.rounds<=5:
         p.error('Use a budget up to 60 minutes, 1-100 steps and 1-5 rounds')
     if a.verify_python and a.verify_json:p.error('Choose one verifier')
@@ -263,7 +285,7 @@ def main(argv=None):
             print('Voice installation failed:',exc,file=sys.stderr);return 2
     if not (a.text or a.console or a.check_voice or a.task is not None or a.resume):
         from jarvis_ui import serve
-        try:return serve(a,prepare_workspace,execute_task,server,spoken)
+        try:return serve(a,prepare_workspace,execute_task,server_factory,spoken)
         except KeyboardInterrupt:
             print('\nStopped.',flush=True);return 130
         except (OSError,ValueError,RuntimeError) as exc:
@@ -293,7 +315,7 @@ def main(argv=None):
               (', web' if a.allow_web else '')+(', MCP' if servers else ''),flush=True)
         if verify:print('Authorized verifier:',verify,flush=True)
         with contextlib.ExitStack() as stack:
-            api=stack.enter_context(server(root,a.port))
+            api=stack.enter_context(server_factory(root,a.port))
             def run_task(task,history):
                 nonlocal api
                 checkpoint=None;delay=1
@@ -310,7 +332,7 @@ def main(argv=None):
                             print(f'Inference interrupted. Reconnecting in {delay}s.',flush=True)
                             time.sleep(delay)
                             try:
-                                api=stack.enter_context(server(root,a.port));break
+                                api=stack.enter_context(server_factory(root,a.port));break
                             except (OSError,RuntimeError):
                                 delay=min(60,delay*2)
                         delay=min(60,delay*2)

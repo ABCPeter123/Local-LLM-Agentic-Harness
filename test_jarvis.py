@@ -145,7 +145,7 @@ for line in sys.stdin:
         api=FakeAPI([completion(calls=[tool('system_info',{})]),completion('Ready.')])
         starts=[]
         @contextlib.contextmanager
-        def server(*args):
+        def server(*args,**kwargs):
             starts.append(args)
             yield api
         with patch('jarvis.server',server),patch('jarvis.CoolingAPI',lambda raw,deadline:raw), \

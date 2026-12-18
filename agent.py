@@ -91,7 +91,8 @@ class Workspace:
         self.db=sqlite3.connect(self.state/'memory.sqlite'); self.db.execute('create table if not exists notes (fact text primary key)'); self.db.commit()
         self.index=None;self.index_dirty=True;self.plan=[];self.plan_completed=0;self.epoch=0;self.reused_reads=0;self.failure_count=0
     def repo_index(self):
-        if self.index is None: self.index=RepoIndex(self)
+        if self.index is None:
+            self.index=RepoIndex(self,limit=3500 if getattr(self,'index_acceleration',None) else 500)
         if self.index_dirty: self.index.refresh();self.index_dirty=False
         return self.index
     def path(self,value):

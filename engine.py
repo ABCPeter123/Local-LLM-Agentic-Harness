@@ -2,6 +2,7 @@
 import contextlib, os, secrets, socket, subprocess, time
 from pathlib import Path
 import unified_local_ai as u
+from jarvis_acceleration import tuning, disk_options, stage_model
 ROOT=Path(r'E:\LocalAI')
 EXE=Path('runtimes/pascalforge-v013-b13171/llama-server.exe')
 MODEL=Path('models/tournament/unsloth--Qwen3.5-4B-MTP-GGUF/Qwen3.5-4B-Q4_0.gguf')
@@ -26,8 +27,9 @@ def validate_model(root,model):
         if f.read(4)!=b'GGUF':raise ValueError('Invalid GGUF signature')
     return p
 
-def command(root,port,helptext,depth=2,config=None,model=None,layers=99):
+def command(root,port,helptext,depth=2,config=None,model=None,layers=99,staged_model=None):
     exe=root/EXE; model=validate_model(root,model) if model is not None else root/MODEL
+    if staged_model is not None: model=Path(staged_model)
     if not exe.is_file() or not model.is_file(): raise RuntimeError('Winning runtime or model is missing: '+str(exe)+' / '+str(model))
     params={**BASE,**(config or {})}
     flags=u.spec_flags(helptext,'mtp',depth) if depth else u.spec_flags(helptext,'none',0)
@@ -48,7 +50,8 @@ def check_guard(guard):
 
 
 @contextlib.contextmanager
-def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cooldown_limit=300):
+def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cooldown_limit=300,
+           performance=None,ssd_cache_dir=None,stage=False):
     root=Path(root).resolve(); ensure_port(port)
     exe=root/EXE
     helptext=u.inspect(exe,'--help')
@@ -60,7 +63,20 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
         u.wait_cool(75,cooldown_limit)
     idle=u.gpu()['vram_mib']
     if idle is None or idle>1200: raise RuntimeError('GPU memory telemetry missing or other model servers are active')
-    key=secrets.token_hex(24); cmd=command(root,port,helptext,depth=depth,model=model,layers=layers,config=config)+['--api-key',key]
+    profile=tuning(performance) if performance else None
+    cache=Path(ssd_cache_dir).resolve() if ssd_cache_dir else root/'jarvis-cache'
+    settings={**(profile['settings'] if profile else {}),**(config or {})}
+    source=validate_model(root,model) if model is not None else root/MODEL
+    staged=None;storage={'enabled':False,'reason':'performance profile disabled'}
+    if stage:
+        try:staged=stage_model(source,cache)
+        except (OSError,ValueError) as exc:print('Model staging skipped:',exc,flush=True)
+    if profile and performance!='baseline':
+        extra,storage=disk_options(helptext,cache,source,performance)
+    else:extra=[]
+    key=secrets.token_hex(24)
+    cmd=command(root,port,helptext,depth=depth,model=model,layers=layers,config=settings,
+                staged_model=staged)+extra+['--api-key',key]
     logs=root/'agent-logs'; logs.mkdir(parents=True,exist_ok=True)
     with (logs/(time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'-server.log')).open('w',encoding='utf8') as log:
         proc=subprocess.Popen(cmd,cwd=str(exe.parent),stdout=log,stderr=subprocess.STDOUT)
@@ -68,7 +84,8 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
             with u.ThermalGuard(proc,None if manual else limit) as guard:
                 api=u.API(port,key); api.thermal_guard=guard; api.manual_thermal=manual
                 api.profile={'model':str(model or MODEL),'runtime':str(EXE),'gpu_layers_requested':layers,
-                             'mtp_depth':depth,'settings':{**BASE,**(config or {})}}
+                             'mtp_depth':depth,'settings':{**BASE,**settings},
+                             'acceleration':profile,'disk_cache':storage,'cache_dir':str(cache),'model_staged':bool(staged)}
                 try:
                     api.ready(proc)
                     print('Fallback inference server ready.' if model else 'Winning inference server ready.',flush=True)
