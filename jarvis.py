@@ -64,13 +64,14 @@ class JarvisAgent(Agent):
 
 
 def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,read_only,
-                 verify,budget,steps,rounds,agent_class=JarvisAgent):
+                 verify,budget,steps,rounds,agent_class=JarvisAgent,on_event=None):
     checkpoint=state/'tasks'/(uuid.uuid4().hex+'.json')
     checkpoint.parent.mkdir(parents=True,exist_ok=True)
     ws=JarvisWorkspace(workspace,state,not read_only,verify,commands=commands,web=web,servers=servers)
     try:
         api=CoolingAPI(raw_api,time.monotonic()+budget)
         agent=agent_class(api,ws,task,checkpoint,steps,history)
+        if on_event:agent.on_event=on_event
         result={}
         for index in range(rounds):
             if index:
@@ -139,12 +140,39 @@ def session_loop(run_task,voice=None,task=None,read=input):
         if task is not None:return 2 if status=='incomplete' else 0
 
 
+def prepare_workspace(a):
+    workspace=a.workspace.resolve(strict=True);root=a.root.resolve()
+    if not workspace.is_dir():raise ValueError('Workspace must be a directory')
+    key=digest(str(workspace).casefold().encode())[:20]
+    state=(a.state or root/'jarvis-state'/key).resolve()
+    if state.is_relative_to(workspace):
+        if a.state:raise ValueError('State must be outside the workspace')
+        state=(Path.home()/'.jarvis-local'/key).resolve()
+    if state.is_relative_to(workspace):raise ValueError('Choose a state directory outside the workspace')
+    state.mkdir(parents=True,exist_ok=True)
+    servers=validate_config(json.loads(a.mcp_config.read_text(encoding='utf8'))) if a.mcp_config else {}
+    verify=None
+    if a.verify_json:
+        verify=json.loads(a.verify_json)
+        if not isinstance(verify,list) or not verify or not all(isinstance(x,str) and x for x in verify):
+            raise ValueError('verify-json must be a nonempty argv array')
+    elif a.verify_python:
+        verify=[sys.executable,str((workspace/a.verify_python).resolve(strict=True))]
+    elif not a.read_only and not a.no_auto_verify:
+        verify=detect_verifier(workspace)
+    return workspace,root,state,servers,verify
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--workspace',type=Path,default=Path.cwd(),help='Project directory, defaults to current directory')
     p.add_argument('--root',type=Path,default=ROOT,help='LocalAI runtime and model root')
     p.add_argument('--state',type=Path,help='State directory outside the workspace')
     p.add_argument('--text',action='store_true',help='Use typed input and text replies')
+    p.add_argument('--console',action='store_true',help='Use the original console voice interface')
+    p.add_argument('--no-open',action='store_true',help='Do not open the browser automatically')
+    p.add_argument('--no-voice',action='store_true',help='Disable automatic Windows wake-word listening in the browser UI')
+    p.add_argument('--ui-port',type=int,default=8765,help='Local browser interface port')
     p.add_argument('--task',help='Run one task immediately and exit')
     p.add_argument('--check-voice',action='store_true',help='Check Windows speech without loading the model')
     p.add_argument('--voice-required',action='store_true',help='Exit if Windows speech cannot start')
@@ -163,10 +191,19 @@ def main(argv=None):
     if not 0<a.budget_min<=60 or not 1<=a.steps<=100 or not 1<=a.rounds<=5:
         p.error('Use a budget up to 60 minutes, 1-100 steps and 1-5 rounds')
     if a.verify_python and a.verify_json:p.error('Choose one verifier')
+    if a.no_voice and a.voice_required:p.error('--no-voice and --voice-required cannot be combined')
     if a.read_only and (a.allow_commands or a.verify_python or a.verify_json or a.mcp_config):
         p.error('Read-only mode cannot execute commands, verifiers or MCP tools')
+    if not 1<=a.ui_port<=65535:p.error('UI port must be between 1 and 65535')
+    if not (a.text or a.console or a.check_voice or a.task is not None):
+        from jarvis_ui import serve
+        try:return serve(a,prepare_workspace,execute_task,server,spoken)
+        except KeyboardInterrupt:
+            print('\nStopped.',flush=True);return 130
+        except (OSError,ValueError,RuntimeError) as exc:
+            print('Jarvis error:',exc,file=sys.stderr,flush=True);return 2
     voice=None
-    if a.check_voice or (not a.text and a.task is None):
+    if a.check_voice or (not a.no_voice and not a.text and a.task is None):
         try:
             voice=WindowsVoice(a.wake_word,a.culture,a.voice_name,a.confidence)
             info=voice.start()
@@ -180,25 +217,7 @@ def main(argv=None):
             if a.check_voice or a.voice_required:return 2
             print('Continuing in text mode. Run --check-voice for speech setup.',flush=True)
     try:
-        workspace=a.workspace.resolve(strict=True);root=a.root.resolve()
-        if not workspace.is_dir():raise ValueError('Workspace must be a directory')
-        key=digest(str(workspace).casefold().encode())[:20]
-        state=(a.state or root/'jarvis-state'/key).resolve()
-        if state.is_relative_to(workspace):
-            if a.state:raise ValueError('State must be outside the workspace')
-            state=(Path.home()/'.jarvis-local'/key).resolve()
-        if state.is_relative_to(workspace):raise ValueError('Choose a state directory outside the workspace')
-        state.mkdir(parents=True,exist_ok=True)
-        servers=validate_config(json.loads(a.mcp_config.read_text(encoding='utf8'))) if a.mcp_config else {}
-        verify=None
-        if a.verify_json:
-            verify=json.loads(a.verify_json)
-            if not isinstance(verify,list) or not verify or not all(isinstance(x,str) and x for x in verify):
-                raise ValueError('verify-json must be a nonempty argv array')
-        elif a.verify_python:
-            verify=[sys.executable,str((workspace/a.verify_python).resolve(strict=True))]
-        elif not a.read_only and not a.no_auto_verify:
-            verify=detect_verifier(workspace)
+        workspace,root,state,servers,verify=prepare_workspace(a)
         print('Workspace:',workspace,'\nState:',state,flush=True)
         print('Tools: files, arithmetic'+(', commands' if a.allow_commands else '')+
               (', web' if a.allow_web else '')+(', MCP' if servers else ''),flush=True)

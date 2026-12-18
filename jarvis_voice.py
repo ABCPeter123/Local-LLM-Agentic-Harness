@@ -86,12 +86,13 @@ class WindowsVoice:
         event=self._event(120)
         if event.get('event')!='spoken':raise VoiceError('Unexpected voice response')
 
-    def listen(self):
+    def listen(self, on_event=None):
         self._send('listen')
         while True:
             event=self._event()
             if event.get('event')=='wake':
                 print('Wake word heard. Speak your command.',flush=True)
+                if on_event:on_event(event)
             elif event.get('event')=='utterance':return event.get('text','').strip()
             elif event.get('event')=='timeout':return ''
 

@@ -61,6 +61,7 @@ try {
                     }
                     Send-Event @{ event = "wake"; text = $heard.Text; confidence = $heard.Confidence }
                     foreach ($g in $wakeGrammars) { $g.Enabled = $false }
+                    $synth.Speak("Yes?")
                     $dictation.Enabled = $true
                     $command = $recognizer.Recognize([TimeSpan]::FromSeconds(15))
                     $dictation.Enabled = $false

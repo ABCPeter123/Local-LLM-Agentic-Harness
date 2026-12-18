@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="jarvis-token" content="__JARVIS_TOKEN__">
+  <title>Jarvis Local</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="top">
+      <div class="brand"><div class="mark" aria-hidden="true"><span></span></div><div><strong>JARVIS</strong><small>LOCAL ASSISTANT</small></div></div>
+      <div class="connection"><i id="engine-dot"></i><span id="engine-label">Connecting</span></div>
+    </header>
+    <main class="layout">
+      <section class="chat" aria-label="Conversation">
+        <div class="chat-head"><div><span class="eyebrow">WORKSPACE ASSISTANT</span><h1>Conversation</h1></div>
+          <label class="speak"><input type="checkbox" id="speak" checked> Speak replies</label></div>
+        <div id="messages" class="messages" aria-live="polite">
+          <div id="welcome" class="welcome">
+            <div class="orb" aria-hidden="true"></div>
+            <h2>Ready when you are</h2>
+            <p>Say the wake word if Windows listening is active, use Talk, or type a request below.</p>
+            <div class="suggestions">
+              <button data-prompt="Summarize this workspace and explain how to run it.">Explore workspace</button>
+              <button data-prompt="Inspect the project and identify failing tests.">Check project</button>
+            </div>
+          </div>
+        </div>
+        <form id="composer" class="composer">
+          <label for="prompt" class="sr">Your request</label>
+          <textarea id="prompt" rows="2" maxlength="12000" placeholder="Ask Jarvis to do something..."></textarea>
+          <div class="compose-actions">
+            <button type="button" id="talk" class="talk">◉ &nbsp; Talk</button>
+            <span id="mic-hint">Browser microphone</span>
+            <button type="submit" id="send" class="send">Send ↑</button>
+          </div>
+        </form>
+      </section>
+      <aside class="side">
+        <section class="panel">
+          <span class="eyebrow">VOICE CONTROL</span>
+          <h2>Listening</h2>
+          <div class="voice-state"><i id="voice-dot"></i><strong id="voice-label">Starting</strong></div>
+          <p id="voice-help">Windows wake-word listening starts automatically.</p>
+          <button id="native" class="secondary">Turn off wake word</button>
+          <p class="privacy">Browser speech may send audio or reply text to your browser's speech provider. Windows wake-word speech runs locally.</p>
+        </section>
+        <section class="panel activity">
+          <span class="eyebrow">LIVE STATUS</span>
+          <h2>Activity</h2>
+          <div id="activity" aria-live="polite"><p class="empty">Waiting for events.</p></div>
+        </section>
+      </aside>
+    </main>
+    <div id="error" class="error" role="alert" hidden></div>
+  </div>
+</body>
+</html>

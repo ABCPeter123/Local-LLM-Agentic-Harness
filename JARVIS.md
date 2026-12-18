@@ -4,53 +4,73 @@ Jarvis keeps the installed winning model loaded across requests. It uses the
 existing LocalAI runtime and requires no new Python packages. The Windows
 voice host uses installed System.Speech recognition and synthesis.
 
-## Start
+## Start in your browser
 
-From the harness checkout in PowerShell
+Stop any previous Jarvis session with Ctrl+C. From the harness checkout in PowerShell
 
 ~~~powershell
 git pull --ff-only
 python jarvis.py --workspace . --allow-commands --allow-web
 ~~~
 
-Replace the dot with the project directory you want Jarvis to work in. The
-runtime root defaults to E:\LocalAI. Set --root if yours differs.
+Jarvis opens the local browser interface at http://127.0.0.1:8765/ . The terminal
+prints the URL if the browser does not open. The page stays available while the
+model loads. Replace the dot with the project directory Jarvis should work on.
+The runtime root defaults to E:\LocalAI. Set --root if yours differs.
 
-Say “Jarvis,” pause, then speak your request. Jarvis reads its reply aloud.
-Say “Jarvis,” pause, then “stop listening” to exit. Ctrl+C also stops the
-session. While a task is running or Jarvis is speaking, the microphone is not
-listening for wake words.
+The interface shows model status, voice status, recognized requests, answers,
+and tool activity. Type a request and press Enter, or click Talk and allow
+microphone access. Browser speech may send audio or reply text to the browser
+provider. Chrome and Edge support varies by installation and settings.
 
-The PowerShell launcher offers the same full-tool mode
+Windows wake-word listening starts automatically when available. Say
+"Jarvis," wait for "Yes?", then speak your request. Jarvis confirms the
+recognized command, runs the task, and speaks the answer. The interface
+shows the recognized words. Click Turn off wake word to stop Windows
+listening. Talk switches off Windows listening before starting the browser
+microphone. Speak replies controls spoken answers.
+
+The UI binds only to the local computer. To choose another port or skip
+automatic browser opening
+
+~~~powershell
+python jarvis.py --workspace . --allow-commands --allow-web --ui-port 8766 --no-open
+~~~
+
+Use --no-voice to start without Windows wake-word listening. Use --console
+for the older console voice interface, or --text for typed console input.
+Press Ctrl+C in PowerShell to stop Jarvis.
+
+The earlier project planning and approval interface remains available with
+python jarvis_projects.py. It uses the separate project workflow.
+
+The PowerShell launcher opens the same browser interface
 
 ~~~powershell
 .\start_jarvis.ps1 -Workspace .
 ~~~
 
-The launcher enables terminal commands and public web access. These commands
-run with your account privileges. Choose a project directory you trust.
-Commands can access paths outside the workspace. Configured MCP tools can
-also perform external actions.
+The launcher enables terminal commands and public web access. Commands run
+with your account privileges and can access paths outside the workspace.
+Configured MCP tools can also perform external actions.
 
 ## Voice setup
 
-Check the speech host without loading the model
+Check the Windows speech host without loading the model
 
 ~~~powershell
 python jarvis.py --check-voice
 ~~~
 
-If speech is unavailable, install the Windows Speech language feature for your
-language in Windows Settings. Check that desktop apps have microphone access
-and that the default microphone and speaker work. Try an installed culture
-with --culture en-US. Use --voice-name to select an installed speech voice.
+If Windows listening is unavailable, check the Activity panel for the error.
+Install the Windows Speech language feature for your language in Windows
+Settings. Check desktop microphone access and the default microphone and
+speaker. Try an installed culture with --culture en-US. Use --voice-name
+to select an installed speech voice.
 
-Jarvis switches to typed input if speech cannot start. To require speech,
-add --voice-required. For a typed session
-
-~~~powershell
-python jarvis.py --workspace . --allow-commands --allow-web --text
-~~~
+The Talk button uses browser speech recognition and requires microphone
+permission. If recognition is unavailable, use Windows wake-word listening
+or type your request. Use --voice-required to exit when Windows voice fails.
 
 ## Tools and verification
 

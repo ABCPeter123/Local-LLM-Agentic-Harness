@@ -1,20 +1,250 @@
-"""JARVIS command center. No external assets, scripts or services."""
-PAGE = r'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JARVIS // Local Intelligence</title><style>
-:root{color-scheme:dark;--bg:#050b13;--panel:#0b1724;--line:#193b4e;--cyan:#70e5ff;--muted:#8da7ba;--text:#e5f3ff;--green:#65e5bb;--amber:#ffd190}*{box-sizing:border-box}body{margin:0;color:var(--text);background:radial-gradient(ellipse at 50% 10%,#102537 0,transparent 52%),var(--bg);font:14px/1.5 system-ui,sans-serif;min-height:100vh}body:before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.16;background-image:linear-gradient(#305064 1px,transparent 1px),linear-gradient(90deg,#305064 1px,transparent 1px);background-size:48px 48px;mask-image:linear-gradient(black,transparent 80%)}header,main{max-width:1600px;margin:auto;position:relative}header{display:flex;align-items:center;justify-content:space-between;padding:21px 28px;border-bottom:1px solid var(--line);gap:12px}h1{font:700 23px/1.1 system-ui;letter-spacing:.28em;margin:0;color:var(--cyan)}.micro{font:11px/1.5 ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}#connection{color:var(--green)}main{padding:22px 28px;display:grid;grid-template-columns:minmax(250px,1fr) minmax(360px,1.6fr) minmax(250px,1fr);gap:16px;align-items:start}.panel{background:linear-gradient(145deg,#0e1d2bdb,#08131fe8);border:1px solid var(--line);border-radius:12px;padding:17px;margin-bottom:16px;min-width:0;box-shadow:0 10px 25px #0003}h2{font-size:12px;text-transform:uppercase;letter-spacing:.15em;font-weight:600;color:var(--cyan);margin:0 0 13px}h3{font-size:14px;margin:9px 0}p{margin:7px 0}label,small{color:var(--muted);display:block}input,select,textarea,button{font:inherit;color:var(--text);border:1px solid #274b5e;background:#07121e;border-radius:7px;padding:9px 11px;max-width:100%}input:not([type=checkbox]),select,textarea{width:100%}textarea{resize:vertical;min-height:86px;outline-color:var(--cyan)}button{cursor:pointer;background:#10384b;color:#bbf3ff;font-weight:600}button:hover:not(:disabled){border-color:var(--cyan);background:#164f62}button:disabled{opacity:.35;cursor:not-allowed}.secondary{background:#0b1b29}.stack{display:grid;gap:9px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.check{display:flex;align-items:flex-start;gap:7px;color:var(--muted);font-size:12px}.check input{accent-color:var(--cyan);margin-top:3px}details summary{cursor:pointer;color:var(--cyan);font-size:12px}.divider{border-top:1px solid var(--line);margin:13px 0}.hud{position:relative;min-height:300px;overflow:hidden;text-align:center;background:radial-gradient(circle at 50% 46%,#12364a80,transparent 56%),#071320b8;padding:12px}.hudtop{display:flex;justify-content:space-between;gap:10px}.orb{position:relative;width:min(240px,68vw);aspect-ratio:1;margin:12px auto 3px;display:grid;place-items:center;filter:drop-shadow(0 0 14px #35bbff40)}.ring{position:absolute;border-radius:50%;inset:0;border:1px solid #419fc176}.ring.r1{border:2px dashed #3cb7dfaa;animation:spin 28s linear infinite}.ring.r2{inset:9%;border:2px solid transparent;border-top-color:#8defff;border-bottom-color:#8defff;animation:spin 14s linear infinite reverse}.ring.r3{inset:17%;background:repeating-conic-gradient(from 0deg,#57cced99 0deg 1deg,transparent 1deg 10deg);mask:radial-gradient(transparent 66%,black 67% 73%,transparent 74%);animation:spin 36s linear infinite}.ring.r4{inset:24%;border:1px solid #5ac3dd70;box-shadow:inset 0 0 30px #23c8ff20}.core{width:42%;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,#b1faff 0%,#51dbff 10%,#197eaa 30%,#0b324b 48%,#061622 68%);border:1px solid #8bf5ff66;box-shadow:0 0 35px #21bbff46;display:grid;place-items:center;color:#e6fcff;font-size:20px;font-weight:700;letter-spacing:.16em}.orb.active .core{animation:pulse 1.3s ease-in-out infinite alternate}.orb.active .r2{animation-duration:4s}.orb.active .r1{animation-duration:8s}@keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{to{box-shadow:0 0 60px #42d9ffb0;filter:brightness(1.4)}}.wave{height:24px;display:flex;align-items:center;justify-content:center;gap:4px;margin:3px auto}.wave i{width:3px;border-radius:2px;background:#63d9ff;height:4px;opacity:.6}.orb.active+.wave i{animation:wave .8s ease-in-out infinite alternate;animation-delay:calc(var(--i)*-.11s)}@keyframes wave{to{height:22px;opacity:1}}#activity{color:var(--cyan);font:12px ui-monospace,monospace;letter-spacing:.15em}.chat{height:350px;overflow:auto;display:flex;flex-direction:column;gap:13px;padding:5px 3px 10px}.bubble{max-width:91%;padding:10px 12px;background:#0d2331;border:1px solid #1b465b;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}.bubble.user{align-self:flex-end;background:#152337;border-color:#29405a}.bubble .micro{display:block;margin-bottom:5px}.composer{display:grid;gap:8px}.composer .row button:first-child{flex:1}.metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:13px}.metric{padding:10px;background:#07121e;border:1px solid var(--line);border-radius:8px;color:var(--muted);font-size:11px}.metric strong{display:block;color:var(--text);font-size:21px;font-variant-numeric:tabular-nums}.task{border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}.task:first-child{border-top:0}.task .row{justify-content:space-between}.task strong{font-size:13px}.verified{color:var(--green)}.ready,.running{color:var(--cyan)}.incomplete,.interrupted,.failed{color:var(--amber)}.status{font:11px ui-monospace,monospace;text-transform:uppercase}.log{background:#040b12;border:1px solid var(--line);border-radius:7px;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;font:11px/1.5 ui-monospace,monospace;color:#b4d8e8}.case{font:11px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:#c7e2ed;background:#07121e;padding:7px;border-radius:5px;margin-top:4px}#message{color:var(--amber);overflow-wrap:anywhere;min-height:20px;font-size:12px}#location{overflow-wrap:anywhere}.foot{padding:0 28px 20px;color:var(--muted);font-size:11px;text-align:center} @media(max-width:1150px){main{grid-template-columns:minmax(240px,1fr) minmax(340px,1.5fr)}.right{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:16px}}@media(max-width:720px){header{padding:16px}main{padding:12px;display:flex;flex-direction:column}.left,.center,.right{width:100%}.center{order:-1}.right{display:block}.chat{height:300px}.hud{min-height:0}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
-</style></head><body><header><div><h1>J.A.R.V.I.S.</h1><span class="micro">Local intelligence // Command center</span></div><span id="connection" class="micro">Connecting</span></header><main>
-<aside class="left"><section class="panel stack"><h2>01 / Project registry</h2><select id="project" aria-label="Select project"></select><small id="location"></small><details><summary>Register approved project</summary><div class="stack"><label for="workspace">Workspace</label><input id="workspace"><label for="manifest">Approved manifest</label><input id="manifest"><button id="register">Register</button></div></details></section><section class="panel stack"><h2>02 / Execution</h2><div class="row"><label>Tasks <input id="max" type="number" min="1" max="10" value="4"></label><label>Minutes/task <input id="budget" type="number" min="1" max="15" value="2"></label></div><label class="check"><input id="accept" type="checkbox">Accept passing approved tests</label><label class="check"><input id="reuse" type="checkbox">Reuse existing passing code</label><label class="check"><input id="memory" type="checkbox" checked>Verified memory</label><label class="check"><input id="regression" type="checkbox" checked>Regression audit</label><div class="divider"></div><label class="check"><input id="authorize" type="checkbox">Authorize generated-code execution and source edits for this operation</label><small>Code runs with your OS permissions.</small><div class="row"><button data-run="run">Run</button><button data-run="audit" class="secondary">Audit</button><button data-run="repair" class="secondary">Repair</button></div><select id="retry" aria-label="Retry task"></select><button data-run="retry" class="secondary">Retry selected task</button></section><section class="panel"><h2>03 / Project metrics</h2><div class="metrics"><div class="metric">VERIFIED<strong id="verified">-</strong></div><div class="metric">READY<strong id="ready">-</strong></div><div class="metric">MODEL CALLS<strong id="calls">-</strong></div><div class="metric">AUDIT<strong id="auditStatus">-</strong></div></div><div id="tasks"></div></section></aside>
-<div class="center"><section class="panel hud"><div class="hudtop micro"><span>Core // Online</span><span id="modeLabel">4B · FAST</span></div><div id="orb" class="orb"><div class="ring r1"></div><div class="ring r2"></div><div class="ring r3"></div><div class="ring r4"></div><div class="core">J</div></div><div class="wave" aria-hidden="true"><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i><i style="--i:6"></i><i style="--i:7"></i><i style="--i:8"></i><i style="--i:9"></i><i style="--i:10"></i><i style="--i:11"></i></div><div id="activity">STANDBY</div><small>Activity visualizer · sequential local inference</small></section><section class="panel"><div class="row" style="justify-content:space-between"><h2>Neural interface</h2><button id="clear" class="secondary">Clear chat</button></div><div id="chat" class="chat" aria-live="polite"></div><div class="composer"><textarea id="prompt" placeholder="Ask a question or describe a project…" aria-label="Message"></textarea><div class="row"><button id="send">Send to JARVIS</button><button id="listen" class="secondary">Mic</button><button id="draft">Draft project</button></div><div class="row"><label class="check"><input id="advanced" type="checkbox">9B analysis</label><label class="check"><input id="speak" type="checkbox">Local voice replies</label></div><small id="voiceStatus">Mic uses installed Windows speech recognition. Transcripts are reviewed before sending.</small><div id="message" role="status"></div></div></section></div>
-<aside class="right"><section class="panel stack"><h2>04 / Mission design</h2><select id="drafts" aria-label="Select draft"></select><div id="draftDetail"></div><button id="review" class="secondary">Independent AI review</button><label class="check"><input id="approved" type="checkbox">I reviewed the exact tasks and test expectations</label><button id="approve">Approve contract</button><small>Drafts support small Python function projects. Approval creates a manifest, not an execution job.</small></section><section class="panel"><h2>05 / Activity stream</h2><small id="job">No jobs yet.</small><pre class="log" id="log">Awaiting command.</pre></section><section class="panel"><h2>06 / Verification</h2><pre class="log" id="reports">No reports yet.</pre></section></aside></main><div class="foot">LOCAL SESSION · No remote model APIs · No unattended microphone · Keep the terminal open during jobs</div>
-<script nonce="__NONCE__">
-'use strict';const $=id=>document.getElementById(id);const token=location.hash.slice(1)||sessionStorage.getItem('localai-token')||'';if(location.hash){sessionStorage.setItem('localai-token',token);history.replaceState(null,'',location.pathname)}let selected=sessionStorage.getItem('localai-project')||'',draftKey='',snap=null,pending=false,fetching=false,lastChat='',lastVoice='',lastListen='',shownRevision='',speaking=false;
-function text(id,v){$(id).textContent=String(v)}function node(tag,value,cls){const e=document.createElement(tag);e.textContent=value;if(cls)e.className=cls;return e}function choices(id,rows,value){const e=$(id);e.replaceChildren();for(const [key,label] of rows){const o=node('option',label);o.value=key;e.append(o)}if(rows.some(r=>r[0]===value))e.value=value}
-async function api(path,data){const options={headers:{'X-LocalAI-Token':token},cache:'no-store'};if(data!==undefined){options.method='POST';options.headers['Content-Type']='application/json';options.body=JSON.stringify(data)}const r=await fetch(path,options),v=await r.json();if(!r.ok)throw Error(v.error||r.statusText);return v}
-function setProject(key){selected=key;sessionStorage.setItem('localai-project',key);$('authorize').checked=false}
-function localVoice(){if(!('speechSynthesis' in window))return null;const voices=speechSynthesis.getVoices().filter(v=>v.localService);return voices.find(v=>v.lang.toLowerCase().startsWith('en'))||voices[0]||null}
-function say(value){const voice=localVoice();if(!voice){text('voiceStatus','No local synthesis voice available. Text remains available.');return}speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(value);u.voice=voice;u.lang=voice.lang;u.rate=1.04;u.pitch=.87;u.onstart=()=>{speaking=true;buttons()};u.onend=u.onerror=()=>{speaking=false;buttons()};speechSynthesis.speak(u)}
-function buttons(){const p=snap?.selected,d=snap?.drafts?.[draftKey],busy=pending||snap?.job?.status==='running',ok=!!p&&p.id===selected&&!busy&&!p.locked&&$('authorize').checked;for(const b of document.querySelectorAll('[data-run]'))b.disabled=!ok||(b.dataset.run==='run'&&!p?.ready.length)||(b.dataset.run==='retry'&&!$('retry').value);for(const id of ['send','draft','clear','register'])$(id).disabled=!!busy||!snap;$('listen').disabled=!!busy||speaking||!snap?.microphone_available;$('advanced').disabled=!!busy||!snap?.advanced_available;if(!snap?.advanced_available)$('advanced').checked=false;$('review').disabled=!!busy||!d?.revision||!!d.approved;$('approve').disabled=!!busy||!d?.revision||!!d.approved||!$('approved').checked;$('reuse').disabled=!$('accept').checked;if(!$('accept').checked)$('reuse').checked=false;text('modeLabel',$('advanced').checked?'9B · ANALYSIS':'4B · FAST');$('orb').classList.toggle('active',!!busy||speaking);text('activity',busy?(snap?.job?.action||'INITIALIZING').toUpperCase():speaking?'SPEAKING':'STANDBY')}
-function render(data){snap=data;const entries=Object.entries(data.projects);if(!selected&&entries.length===1)setProject(entries[0][0]);choices('project',[['','No project selected'],...entries.map(([k,p])=>[k,p.workspace])],selected);const p=data.selected,rows=p?.tasks||[];text('location',p?p.state:'Select or register a project.');text('verified',p?rows.filter(r=>r.status==='verified').length+'/'+rows.length:'-');text('ready',p?p.ready.length:'-');text('calls',p?rows.reduce((n,r)=>n+(r.model_calls||0),0):'-');text('auditStatus',p?(p.audit.status||'none'):'-');choices('retry',[['','Select incomplete task'],...rows.filter(r=>['incomplete','interrupted'].includes(r.status)).map(r=>[r.id,r.id])],$('retry').value);$('tasks').replaceChildren();for(const r of rows){const el=node('div','','task'),line=node('div','','row'),status=r.status==='pending'?(p.ready.includes(r.id)?'ready':'blocked'):r.status;line.append(node('strong',r.id),node('span',status,'status '+status));el.append(line,node('small',r.depends.length?'After '+r.depends.join(', '):'No prerequisites'),node('small',r.objective));$('tasks').append(el)}const chat=data.chat||[],key=JSON.stringify(chat.map(r=>[r.job,r.role]));if(key!==lastChat){const box=$('chat');box.replaceChildren();if(!chat.length)box.append(node('div','Systems ready. Ask me a question or describe a Python project.','bubble'));for(const r of chat){const el=node('div','','bubble '+r.role);el.append(node('span',r.role==='assistant'?'JARVIS':'YOU','micro'),node('div',r.text+(r.truncated?'\n[Response reached output limit]':'')));box.append(el)}box.scrollTop=box.scrollHeight;const r=chat.at(-1);if(r?.role==='assistant'&&r.job!==lastVoice&&lastChat&&$('speak').checked)say(r.text);lastVoice=r?.job||'';lastChat=key}const drafts=Object.entries(data.drafts||{});if(!draftKey&&drafts.length)draftKey=drafts.at(-1)[0];if(data.job.action==='draft'&&data.job.project&&data.job.status==='running')draftKey=data.job.project;choices('drafts',[['','Choose draft'],...drafts.map(([k,d])=>[k,(d.approved?'✓ ':'')+d.objective.slice(0,65)])],draftKey);const d=data.drafts?.[draftKey];const revision=d?.revision||'';if(revision!==shownRevision){$('approved').checked=false;shownRevision=revision}const detail=$('draftDetail');detail.replaceChildren();if(d){detail.append(node('small',d.objective));for(const t of d.plan?.tasks||[]){detail.append(node('h3',t.id+' / '+t.module+'.'+t.function),node('small',t.objective),node('small','Depends: '+(t.depends.join(', ')||'none')));for(const c of t.cases)detail.append(node('div',c.args_json+' → '+(c.raises||c.expect_json),'case'))}if(d.review)detail.append(node('p',d.review.verdict.toUpperCase()+': '+d.review.finding));if(!d.plan)detail.append(node('small','Draft not ready or rejected. Inspect activity log.'));if(d.approved)detail.append(node('p','Approved and registered.','verified'))}const j=data.job||{};text('job',j.id?j.action+' / '+j.status+(j.exit===undefined?'':' / exit '+j.exit):'No jobs yet.');const log=$('log'),bottom=log.scrollHeight-log.scrollTop-log.clientHeight<35;log.textContent=data.log||'Awaiting command.';if(bottom)log.scrollTop=log.scrollHeight;text('reports',p?JSON.stringify({audit:p.audit,repair:p.repair},null,2):'No reports yet.');if(j.action==='listen'&&j.status==='finished'&&j.exit===0&&j.id!==lastListen&&j.result?.text){$('prompt').value=j.result.text;lastListen=j.id;text('voiceStatus','Transcript ready. Review it before sending.')}if(data.selection_error)text('message',data.selection_error);buttons()}
-async function refresh(){if(fetching)return;fetching=true;try{const key=selected;const data=await api('/api/state?project='+encodeURIComponent(key));if(key!==selected)return;text('connection','LOCAL / CONNECTED');render(data)}catch(e){snap=null;text('connection','DISCONNECTED');text('message',e.message);buttons()}finally{fetching=false}}
-async function operation(path,data,onSuccess){if(pending)return;pending=true;buttons();text('message','');try{const r=await api(path,data);if(onSuccess)onSuccess(r);else text('message','Operation accepted.')}catch(e){text('message',e.message)}finally{pending=false;await refresh();buttons()}}
-function assistant(action,extra={},done){operation('/api/assistant',{action,advanced:$('advanced').checked,...extra},done)}$('send').onclick=()=>assistant('chat',{prompt:$('prompt').value,project:selected},()=>{$('prompt').value=''});$('draft').onclick=()=>assistant('draft',{prompt:$('prompt').value},r=>{draftKey=r.project;$('prompt').value=''});$('listen').onclick=()=>assistant('listen',{microphone:true});$('review').onclick=()=>assistant('review',{draft:draftKey});$('approve').onclick=()=>assistant('approve',{draft:draftKey,revision:shownRevision,approved:$('approved').checked},r=>{setProject(r.project);$('approved').checked=false});$('clear').onclick=()=>{if(confirm('Clear conversation history shown to JARVIS? Local job receipts remain.'))assistant('clear_chat')};$('project').onchange=()=>{setProject($('project').value);snap=null;refresh()};$('drafts').onchange=()=>{draftKey=$('drafts').value;shownRevision='';$('approved').checked=false;if(snap)render(snap)};$('register').onclick=()=>operation('/api/register',{workspace:$('workspace').value,manifest:$('manifest').value},r=>setProject(r.id));for(const b of document.querySelectorAll('[data-run]'))b.onclick=()=>operation('/api/start',{project:selected,action:b.dataset.run,retry:$('retry').value,max_tasks:Number($('max').value),budget:Number($('budget').value),accept:$('accept').checked,reuse:$('reuse').checked,memory:$('memory').checked,regression:$('regression').checked,authorized:$('authorize').checked},()=>{$('authorize').checked=false});for(const id of ['accept','authorize','retry','approved','advanced'])$(id).onchange=buttons;$('speak').onchange=()=>{if(!$('speak').checked&&'speechSynthesis' in window)speechSynthesis.cancel();else if(!localVoice())text('voiceStatus','No local speech synthesis voice available.')};$('prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!$('send').disabled){e.preventDefault();$('send').click()}};buttons();refresh();setInterval(refresh,1600);
-</script></body></html>'''
+"""Loopback browser interface and voice controller for Jarvis."""
+import hmac
+import json
+import queue
+import secrets
+import threading
+import time
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from jarvis_voice import VoiceError, WindowsVoice
+
+ASSETS=Path(__file__).resolve().parent
+FILES={'/':('jarvis_ui.html','text/html; charset=utf-8'),
+       '/app.js':('jarvis_ui.js','text/javascript; charset=utf-8'),
+       '/app.css':('jarvis_ui.css','text/css; charset=utf-8')}
+
+
+class Job:
+    def __init__(self,text,source):
+        self.text=text;self.source=source;self.done=threading.Event();self.result={}
+
+
+class Hub:
+    def __init__(self):
+        self.lock=threading.RLock();self.events=deque(maxlen=500);self.seq=0
+        self.jobs=queue.Queue();self.stop=threading.Event()
+        self.engine='loading';self.voice='off';self.busy=False;self.speak_replies=True
+        self.token=secrets.token_urlsafe(32)
+    def event(self,kind,data=None):
+        with self.lock:
+            self.seq+=1
+            self.events.append({'id':self.seq,'kind':kind,'data':data or {},'time':time.time()})
+    def state(self,**changes):
+        with self.lock:
+            for key,value in changes.items():setattr(self,key,value)
+            self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
+    def snapshot(self,after):
+        with self.lock:
+            return {'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
+                    'events':[e for e in self.events if e['id']>after]}
+    def submit(self,text,source='text'):
+        if not isinstance(text,str) or not text.strip() or len(text)>12000:
+            raise ValueError('Enter a request of up to 12000 characters.')
+        text=text.strip()
+        with self.lock:
+            if self.engine=='error':raise ValueError('Model unavailable. Check the terminal and restart Jarvis.')
+            if self.busy:raise ValueError('Jarvis is working on another request.')
+            job=Job(text,source);self.busy=True
+            self.event('user',{'text':text,'source':source})
+            self.state();self.jobs.put(job)
+            return job
+    def finish(self,job,result):
+        with self.lock:
+            job.result=result
+            self.event('answer',{'text':str(result.get('answer','')),'status':result.get('status','incomplete'),
+                                 'source':job.source,'checkpoint':result.get('checkpoint','')})
+            self.busy=False;self.state();job.done.set()
+
+
+class NativeVoice:
+    def __init__(self,hub,args,factory=WindowsVoice):
+        self.hub=hub;self.args=args;self.factory=factory
+        self.lock=threading.Lock();self.cancel=None;self.voice=None
+    def mode(self,enabled):
+        with self.lock:
+            if self.cancel:self.cancel.set()
+            previous=self.voice;self.voice=None
+            cancel=threading.Event() if enabled else None
+            self.cancel=cancel
+            self.hub.state(voice='starting' if enabled else 'off')
+        if previous:
+            try:previous.close()
+            except (OSError,ValueError):pass
+        if cancel:
+            threading.Thread(target=self._run,args=(cancel,),daemon=True).start()
+    def _state(self,cancel,state):
+        with self.lock:
+            if self.cancel is cancel and not cancel.is_set():self.hub.state(voice=state)
+    def _run(self,cancel):
+        voice=None
+        try:
+            a=self.args
+            voice=self.factory(a.wake_word,a.culture,a.voice_name,a.confidence)
+            with self.lock:
+                if cancel.is_set():return
+                self.voice=voice
+            info=voice.start()
+            if cancel.is_set():return
+            self.hub.event('notice',{'text':'Windows voice ready. Say '+a.wake_word+'.'})
+            self._state(cancel,'listening')
+            def on_event(event):
+                if event.get('event')=='wake':
+                    self.hub.event('wake',{'text':event.get('text','')})
+                    self._state(cancel,'hearing')
+            while not cancel.is_set() and not self.hub.stop.is_set():
+                command=voice.listen(on_event=on_event)
+                if cancel.is_set():break
+                if not command:
+                    self._state(cancel,'listening');continue
+                if command.lower().strip(' .!?') in ('stop listening','quit','exit','goodbye'):
+                    voice.say('Voice listening stopped.')
+                    self._state(cancel,'off');break
+                try:job=self.hub.submit(command,'native')
+                except ValueError as exc:
+                    voice.say(str(exc));self._state(cancel,'listening');continue
+                voice.say('I heard you. Working on it.')
+                self._state(cancel,'working')
+                while not job.done.wait(.2):
+                    if cancel.is_set() or self.hub.stop.is_set():return
+                if cancel.is_set():return
+                from jarvis import spoken
+                if self.hub.speak_replies:
+                    voice.say(spoken(job.result.get('answer',''),job.result.get('status','incomplete')))
+                self._state(cancel,'listening')
+        except (VoiceError,OSError,ValueError) as exc:
+            if not cancel.is_set():
+                self.hub.event('notice',{'text':'Windows voice unavailable: '+str(exc)+
+                    '. Use Talk in your browser or check Windows speech settings.'})
+                self._state(cancel,'error')
+                if self.args.voice_required:
+                    print('Required voice failed:',exc,flush=True)
+                    self.hub.stop.set()
+        finally:
+            if voice:
+                try:voice.close()
+                except (OSError,ValueError):pass
+            with self.lock:
+                if self.voice is voice:self.voice=None
+
+
+class LocalServer(ThreadingHTTPServer):
+    daemon_threads=True
+    allow_reuse_address=True
+
+
+def handler_for(hub,voice):
+    class Handler(BaseHTTPRequestHandler):
+        server_version='JarvisLocal/1'
+        def log_message(self,*args):pass
+        def valid_host(self):
+            port=self.server.server_address[1]
+            return self.headers.get('Host','') in (f'127.0.0.1:{port}',f'localhost:{port}')
+        def send(self,status,body,content_type='application/json; charset=utf-8'):
+            if not isinstance(body,bytes):body=json.dumps(body,ensure_ascii=False).encode('utf8')
+            self.send_response(status)
+            self.send_header('Content-Type',content_type)
+            self.send_header('Content-Length',str(len(body)))
+            self.send_header('Cache-Control','no-store')
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('X-Frame-Options','DENY')
+            self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header('Permissions-Policy','microphone=(self)')
+            self.end_headers()
+            try:self.wfile.write(body)
+            except (BrokenPipeError,ConnectionResetError):pass
+        def authorized(self):
+            origin=self.headers.get('Origin')
+            expected='http://'+self.headers.get('Host','')
+            return (self.valid_host() and (not origin or origin==expected)
+                    and hmac.compare_digest(self.headers.get('X-Jarvis-Token',''),hub.token))
+        def do_GET(self):
+            if not self.valid_host():return self.send(403,{'error':'Invalid host'})
+            url=urlsplit(self.path)
+            if url.path in FILES:
+                filename,ctype=FILES[url.path]
+                content=(ASSETS/filename).read_bytes()
+                if url.path=='/':content=content.replace(b'__JARVIS_TOKEN__',hub.token.encode('ascii'))
+                return self.send(200,content,ctype)
+            if not self.authorized():return self.send(403,{'error':'Forbidden'})
+            if url.path=='/api/events':
+                try:after=max(0,int(parse_qs(url.query).get('after',['0'])[0]))
+                except ValueError:return self.send(400,{'error':'Invalid cursor'})
+                return self.send(200,hub.snapshot(after))
+            return self.send(404,{'error':'Not found'})
+        def do_POST(self):
+            if not self.authorized():return self.send(403,{'error':'Forbidden'})
+            try:
+                length=int(self.headers.get('Content-Length','0'))
+                if not 0<length<=50000:raise ValueError('Invalid request size')
+                data=json.loads(self.rfile.read(length))
+                if not isinstance(data,dict):raise ValueError('Invalid request')
+                if self.path=='/api/task':
+                    # The browser cannot claim to be the native voice controller.
+                    source='browser' if data.get('source')=='browser' else 'text'
+                    hub.submit(data.get('text'),source)
+                    return self.send(202,{'ok':True})
+                if self.path=='/api/voice':
+                    if type(data.get('enabled')) is not bool:raise ValueError('Invalid voice mode')
+                    voice.mode(data['enabled'])
+                    return self.send(200,{'ok':True})
+                if self.path=='/api/speech':
+                    if type(data.get('enabled')) is not bool:raise ValueError('Invalid speech mode')
+                    with hub.lock:hub.speak_replies=data['enabled']
+                    return self.send(200,{'ok':True})
+                return self.send(404,{'error':'Not found'})
+            except (ValueError,UnicodeError) as exc:return self.send(400,{'error':str(exc)})
+    return Handler
+
+
+def run_engine(hub,args,prepared,execute,server_factory,spoken):
+    workspace,root,state,servers,verify=prepared
+    history=[]
+    try:
+        with server_factory(root,args.port) as api:
+            hub.state(engine='ready')
+            while not hub.stop.is_set():
+                try:job=hub.jobs.get(timeout=.25)
+                except queue.Empty:continue
+                try:
+                    result=execute(api,workspace,state,job.text,history,commands=args.allow_commands,
+                        web=args.allow_web,servers=servers,read_only=args.read_only,verify=verify,
+                        budget=args.budget_min*60,steps=args.steps,rounds=args.rounds,on_event=hub.event)
+                except Exception as exc:
+                    result={'status':'incomplete','answer':'Task failed: '+str(exc)}
+                hub.finish(job,result)
+                history.append({'request':job.text[:600],'status':result.get('status'),
+                                'answer':str(result.get('answer',''))[:900]})
+                history=history[-3:]
+    except Exception as exc:
+        hub.event('notice',{'text':'Model failed to start or stopped: '+str(exc)})
+        hub.state(engine='error')
+        while not hub.jobs.empty():
+            try:hub.finish(hub.jobs.get_nowait(),{'status':'incomplete','answer':'Model unavailable.'})
+            except queue.Empty:break
+
+
+def serve(args,prepare,execute,server_factory,spoken):
+    prepared=prepare(args)
+    hub=Hub();voice=NativeVoice(hub,args)
+    http=LocalServer(('127.0.0.1',args.ui_port),handler_for(hub,voice))
+    thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+    url='http://127.0.0.1:'+str(http.server_address[1])+'/'
+    print('Jarvis browser UI:',url,flush=True)
+    print('Workspace:',prepared[0],flush=True)
+    print('Press Ctrl+C to stop.',flush=True)
+    try:
+        if not args.no_open:
+            try:webbrowser.open(url)
+            except Exception:pass
+        if not args.no_voice:voice.mode(True)
+        run_engine(hub,args,prepared,execute,server_factory,spoken)
+        # Keep the error visible until the user stops the process.
+        while not hub.stop.wait(1):pass
+    finally:
+        hub.stop.set();voice.mode(False);http.shutdown();http.server_close();thread.join(timeout=2)
+    return 2 if args.voice_required and hub.voice=='error' else 0

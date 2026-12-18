@@ -361,6 +361,7 @@ class Agent:
                 self.pending={'tool_batch':self.turn}; self.save()
                 for i,call in enumerate(calls):
                     key='';self.tool_calls+=1;fn=call.get('function',{}); n=fn.get('name',''); raw=fn.get('arguments','{}')
+                    if getattr(self,'on_event',None):self.on_event('tool_start',{'name':n,'turn':self.turn})
                     try:
                         args=json.loads(raw) if isinstance(raw,str) else raw
                         if not isinstance(args,dict): raise ValueError('Arguments must be object')
@@ -385,6 +386,7 @@ class Agent:
                     except Exception as e: result='ERROR: '+str(e); self.pending={'tool_batch':self.turn}
                     if not str(result).startswith(('ERROR','Repeated','No matches','No ranked','(empty)')) and self.seen.get(key,0)==1 and (not self.smart or not str(result).startswith(('No matching notes.','Denied.','Plan recorded:'))):useful=True
                     self.receipts.append(f'{n}: {clip(str(result),350)}'); print(f'[{self.turn}] {n}: {preview(str(result))}',flush=True)
+                    if getattr(self,'on_event',None):self.on_event('tool_result',{'name':n,'result':clip(str(result),350)})
                     group.append({'role':'tool','tool_call_id':call.get('id',f'call_{self.turn}_{i}'),'content':clip(str(result))})
                     # Store successful receipts after each call. A crash before saving is marked pending.
                     self.save()
