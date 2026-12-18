@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import './style.css';
-import {WorkspacePicker,FileMap,GitGraph,MissionRail,SaveSnapshot} from './views.jsx';
+import {WorkspacePicker,FileMap,GitGraph,MissionRail,SaveSnapshot,Capabilities} from './views.jsx';
 
 const token = document.querySelector('meta[name="jarvis-token"]').content;
 async function api(path, data, signal) {
@@ -376,14 +376,15 @@ function App(){
   const submit=useCallback(async text=>{stopAudio();try{await api('/api/task',{text,source:'text'});}catch(e){report(e.message);}},[report,stopAudio]);
   return <div className="shell">
     <header className="top"><div className="brand"><div className="brand-mark"><span/></div><div><strong>J.A.R.V.I.S.</strong><small>LOCAL COMMAND CENTER</small></div></div>
-      <nav aria-label="Main navigation">{['Command','Monitor'].map((p,i)=><button key={p} className={page===p?'selected':''} onClick={()=>setPage(p)}><Icon name={i?'monitor':'command'} size={17}/>{p}</button>)}</nav>
-      <div className="connection"><i className={connected&&state.engine==='ready'?'online':''}/><span>{!connected?'Disconnected':state.busy?'Processing':state.engine==='ready'?'System online':state.engine}</span><b>V 14</b></div>
+      <nav aria-label="Main navigation">{['Command','Monitor','Capabilities'].map((p,i)=><button key={p} className={page===p?'selected':''} onClick={()=>setPage(p)}><Icon name={i===0?'command':i===1?'monitor':'chip'} size={17}/>{p}</button>)}</nav>
+      <div className="connection"><i className={connected&&state.engine==='ready'?'online':''}/><span>{!connected?'Disconnected':state.busy?'Processing':state.engine==='ready'?'System online':state.engine}</span><b>V 15</b></div>
     </header>
     <main><div className="workspace-bar"><div className="workspace-path"><Icon name="folder" size={17}/><span>WORKSPACE</span><code title={state.workspace}>{state.workspace||'Loading'}</code></div>
       <div className="workspace-actions"><button className="subtle" disabled={state.busy} onClick={()=>setSnapshot(true)}>Save changes</button>
       <button className="subtle" disabled={state.busy} onClick={()=>setPicker(true)}>Change directory</button></div></div>
       {page==='Command'?<Command state={state} tasks={log.tasks} notices={log.notices} act={act} submit={submit}/>:
-      <Monitor state={state} monitor={monitor} refresh={refresh}/>}</main>
+      page==='Monitor'?<Monitor state={state} monitor={monitor} refresh={refresh}/>:
+      <Capabilities api={api} busy={state.busy}/>}</main>
     {snapshot&&<SaveSnapshot api={api} close={closeSnapshot}/>}
     {picker&&<WorkspacePicker path={state.workspace} api={api} close={closePicker} select={selectWorkspace}/>}
     {error&&<div className="toast" role="alert">{error}</div>}

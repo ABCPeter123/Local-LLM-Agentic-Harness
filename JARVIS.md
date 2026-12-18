@@ -309,3 +309,35 @@ Replace the example path with each intended file. New files appear in
 `git status`. A local commit stays on your computer until you push it.
 To extract a snapshot for inspection, use PowerShell `Expand-Archive` with
 the displayed ZIP path and a separate destination directory.
+
+## V15 capabilities and response style
+
+JARVIS now uses direct, concise responses without decorative emojis. Source
+code in fenced blocks is preserved. Command execution retains or invalidates
+read receipts correctly. For workspace changes, the agent uses exact edit
+tools and receives guidance when Python command syntax is invalid.
+
+Open the Capabilities tab to view enabled tools, built-in workflows and
+configured MCP servers. Select List MCP tools to query those servers. This
+starts each configured local server. No external skills load automatically.
+
+The same inventory is available without starting the model.
+
+~~~powershell
+python jarvis.py --list-tools --allow-commands --allow-web
+python jarvis.py --list-tools --allow-commands --allow-web --mcp-config "C:\path\to\mcp.json" --list-mcp-tools
+~~~
+
+Replace the example path with a trusted MCP configuration. Add
+`--tools-json` for JSON output. Tool exposure can vary with the task and
+permissions.
+
+The benchmark now prints a short table. Use `--json` for the full results.
+
+~~~powershell
+python jarvis_benchmark.py --ssd-cache-dir "E:\JarvisCache" --runs 3 --json
+~~~
+
+Use the measured results to select a profile. SSD prompt caching requires
+runtime support. Repository caching and optional model staging still work
+when disk prompt caching is unavailable.

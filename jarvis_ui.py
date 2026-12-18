@@ -22,6 +22,7 @@ from jarvis_voice_v2 import enhanced, VOICE_NAMES, DEFAULT_VOICE
 from jarvis_speech_output import SpeechOutput
 from jarvis_workspace_picker import directories
 from jarvis_snapshots import latest_changes,save_snapshot
+from jarvis_style import plain_response
 from jarvis_persistence import (TaskRetry,permissions,read_active,write_active,clear_active)
 
 ASSETS=Path(__file__).resolve().parent
@@ -42,7 +43,7 @@ class Hub:
         self.jobs=queue.Queue();self.stop=threading.Event()
         self.engine='loading';self.voice='off';self.busy=False;self.speak_replies=False
         self.ack_enabled=True;self.speech=None;self.prepared=None;self.switch_workspace=None
-        self.current_job=None;self.recovery=None
+        self.current_job=None;self.recovery=None;self.capability_options=None
         self.stage='Idle';self.level=0;self.started=None;self.wake='Hey Jarvis';self.backend=''
         self.neural=False
         self.voice_mode='wake'
@@ -91,6 +92,7 @@ class Hub:
             return job
     def finish(self,job,result):
         with self.lock:
+            result={**result,'answer':plain_response(result.get('answer',''))}
             job.result=result
             self.event('answer',{'text':str(result.get('answer','')),'status':result.get('status','incomplete'),
                                  'source':job.source,'checkpoint':result.get('checkpoint','')})
@@ -121,7 +123,7 @@ class Hub:
                     **{k:data.get(k) for k in ('decode_tps','decode_estimated','prefill_tps','request_tps','seconds')}}
                 return
             if kind=='draft':
-                self.draft=str(data.get('text',''))[-16000:];return
+                self.draft=plain_response(data.get('text',''))[-16000:];return
             if kind=='phase':self.stage=data.get('name','Working')
             elif kind=='model_start':
                 self.stage='Generating response'
@@ -337,6 +339,12 @@ def handler_for(hub,voice,speaker=None):
                 result=monitor.snapshot(details=True,force=parse_qs(url.query).get('refresh')==['1'])
                 with hub.lock:result['speed_history']=list(hub.speed_history)
                 return self.send(200,result)
+            if url.path=='/api/capabilities':
+                from jarvis_capabilities import capability_report
+                with hub.lock:prepared=hub.prepared;options=hub.capability_options
+                if not prepared or not options:return self.send(503,{'error':'Inventory unavailable'})
+                return self.send(200,capability_report(not options.read_only,bool(prepared[4]),
+                    options.allow_commands,options.allow_web,prepared[3]))
             if url.path=='/api/changes':
                 with hub.lock:prepared=hub.prepared
                 if not prepared:return self.send(503,{'error':'Workspace unavailable'})
@@ -363,6 +371,12 @@ def handler_for(hub,voice,speaker=None):
                 if not 0<length<=50000:raise ValueError('Invalid request size')
                 data=json.loads(self.rfile.read(length))
                 if not isinstance(data,dict):raise ValueError('Invalid request')
+                if self.path=='/api/capabilities/mcp':
+                    from jarvis_capabilities import discover_mcp
+                    with hub.lock:
+                        if hub.busy or not hub.prepared:raise ValueError('Wait for the current task to finish')
+                        workspace,_,_,servers,_=hub.prepared
+                    return self.send(200,{'servers':discover_mcp(servers,workspace)})
                 if self.path=='/api/snapshot':
                     with hub.lock:
                         if hub.busy or not hub.prepared:raise ValueError('Wait for the current task to finish')
@@ -511,7 +525,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
 def serve(args,prepare,execute,server_factory,spoken):
     prepared=prepare(args)
     hub=Hub();hub.wake=args.wake_word;hub.workspace=prepared[0];voice=NativeVoice(hub,args)
-    hub.prepared=prepared
+    hub.prepared=prepared;hub.capability_options=args
     load_recovery(hub,prepared,args,auto=True)
     hub.monitor=ResourceMonitor(hub.workspace);hub.monitor.start()
     assets=Path(args.root).resolve()/'jarvis-voice'

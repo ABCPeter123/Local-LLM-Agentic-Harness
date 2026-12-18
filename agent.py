@@ -221,10 +221,17 @@ class Workspace:
             return asyncio.run(invoke(conf,a.get('tool') if n=='mcp_call' else None,json.loads(a.get('arguments_json','{}'))))
         raise ValueError('Unknown tool')
 
+def core_tools(ws,adaptive=True):
+    return [t for t in TOOLS if (t['function']['name']!='verify' or ws.verify_argv)
+            and (ws.allow_write or t['function']['name'] not in ('edit_file','write_file'))]+(
+            ADAPTIVE_TOOLS if adaptive else [])+(MCP if ws.mcp else [])+(
+            REVIEW_TOOLS if getattr(ws,'review_tools',False) and not ws.allow_write else [])
+
+
 class Agent:
     def __init__(self,api,ws,task,checkpoint,steps=30,ctx=8192,think=False,adaptive=True,smart=False):
         self.smart=bool(smart and adaptive); self.prefetched=[]; self.plan_nudges=0; self.api=api; self.ws=ws; self.task=task; self.checkpoint=Path(checkpoint); self.steps=steps; self.ctx=ctx; self.think=think;self.adaptive=adaptive;self.think_turns=0;self.escalations=0;self.stalls=0;self.api_calls=0;self.tool_calls=0
-        self.tools=[t for t in TOOLS if (t['function']['name']!='verify' or ws.verify_argv) and (ws.allow_write or t['function']['name'] not in ('edit_file','write_file'))]+(ADAPTIVE_TOOLS if adaptive else [])+(MCP if ws.mcp else [])+(REVIEW_TOOLS if getattr(ws,'review_tools',False) and not ws.allow_write else [])
+        self.tools=core_tools(ws,adaptive)
         system=(SYSTEM if adaptive else SYSTEM.replace('Use ranked repository hints to avoid blind searches. For multi-part tasks, use set_plan to track 2–5 concrete subgoals; skip planning for simple edits. ',''))+(' Configured MCP server names: '+', '.join(sorted(ws.mcp))+'.' if ws.mcp else '')
         if getattr(ws,'review_tools',False) and (ws.allow_write or ws.verify_argv or ws.mcp):raise ValueError('Review tools require read-only mode without execution or MCP')
         self.prefix=[{'role':'system','content':system},{'role':'user','content':task}];

@@ -189,3 +189,40 @@ export function SaveSnapshot({api,close}) {
     </section>
   </div>;
 }
+
+export function Capabilities({api,busy}) {
+  const [report,setReport]=useState(null),[remote,setRemote]=useState(null),
+    [error,setError]=useState(''),[loading,setLoading]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    api('/api/capabilities').then(r=>{if(active)setReport(r);})
+      .catch(e=>{if(active)setError(e.message);});
+    return()=>{active=false;};
+  },[]);
+  async function discover(){
+    setLoading(true);setError('');
+    try{const r=await api('/api/capabilities/mcp',{});setRemote(r.servers);}
+    catch(e){setError(e.message);}finally{setLoading(false);}
+  }
+  return <section className="capabilities">
+    <div className="section-heading"><div><div className="eyebrow">SYSTEM INVENTORY</div><h1>Capabilities</h1></div></div>
+    {error&&<p role="alert" className="picker-error">{error}</p>}
+    {!report?<p>Loading inventory.</p>:<>
+      <div className="cap-grid"><article className="visual-card"><h2>Enabled tools</h2>
+        <div className="cap-list">{report.tools.map(t=><div key={t.name}><code>{t.name}</code><p>{t.description}</p></div>)}</div>
+      </article><article className="visual-card"><h2>Built-in workflows</h2>
+        <ul>{report.workflows.map(w=><li key={w}>{w}</li>)}</ul>
+        <h2>External skills</h2><p>None automatically loaded.</p>
+        <h2>MCP servers</h2>
+        {report.mcp_servers.length?<><p>{report.mcp_servers.join(', ')}</p>
+          <button className="subtle" disabled={busy||loading} onClick={discover}>{loading?'Connecting':'List MCP tools'}</button></>:
+          <p>No servers configured.</p>}
+        {remote&&Object.entries(remote).map(([server,data])=><div key={server} className="cap-list">
+          <h3>{server}</h3>{data.error?<p>{data.error}</p>:<>
+            {data.tools.map(t=><div key={t.name}><code>{t.name}</code><p>{t.description}</p></div>)}
+            {data.truncated&&<p>Tool list truncated.</p>}</>}</div>)}
+      </article></div>
+      <div className="resource-detail">{report.notes.join(' ')}</div>
+    </>}
+  </section>
+}

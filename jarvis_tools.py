@@ -36,7 +36,8 @@ def broad_test_command(argv):
 def tools_for(commands=False, web=False, servers=None):
     tools=[spec('system_info','Read basic local system and workspace information.',{},[]),
            spec('runtime_inventory','Find installed Python interpreters, pip, PowerShell, Git and Node. Use before installing dependencies.',{},[]),
-           spec('inspect_api','Read public Python function signatures and class methods without executing the module.',{'path':'string'},['path'])]
+           spec('inspect_api','Read public Python function signatures and class methods without executing the module.',{'path':'string'},['path']),
+           spec('list_capabilities','List enabled tools, configured MCP servers and built-in workflows.',{},[])]
     if commands:
         command=spec('run_command','Run an argv command in the workspace without a shell. Runs with your OS privileges.',
                      {'argv':'array','cwd':'string','timeout':'integer'},['argv'])
@@ -48,7 +49,7 @@ def tools_for(commands=False, web=False, servers=None):
         tools.extend([spec('web_search','Search the public web for a query.',{'query':'string'},['query']),
                       spec('web_fetch','Read text from a public HTTP or HTTPS page.',{'url':'string'},['url'])])
     if servers:
-        tools.extend([spec('mcp_list','List tools on a configured MCP server.',{'server':'string'},['server']),
+        tools.extend([spec('mcp_list','List MCP tools. Use offset for more results or tool for its input schema.',{'server':'string','tool':'string','offset':'integer'},['server']),
                       spec('mcp_call','Call a configured MCP tool. Arguments must be a JSON object.',
                            {'server':'string','tool':'string','arguments_json':'string'},
                            ['server','tool','arguments_json'])])
@@ -146,6 +147,12 @@ class JarvisWorkspace(Workspace):
                 self.verify_argv=[*argv,'--changed',*self.changed]
                 try:return super()._call(n,a)
                 finally:self.verify_argv=argv
+        if n=='list_capabilities':
+            from jarvis_capabilities import capability_report
+            report=capability_report(self.allow_write,bool(self.verify_argv),self.commands,self.web,self.servers)
+            return json.dumps({'tools':[t['name'] for t in report['tools']],
+                               'mcp_servers':report['mcp_servers'],'workflows':report['workflows'],
+                               'skills':report['skills']},ensure_ascii=False)
         if n=='system_info':
             return json.dumps({'platform':platform.platform(),'python':sys.version.split()[0],
                                'workspace':str(self.root),'commands':self.commands,'web':self.web,
@@ -203,10 +210,14 @@ class JarvisWorkspace(Workspace):
             cwd=Path(location).resolve() if n=='run_powershell' and Path(location).is_absolute() else self.path(location)
             if not cwd.is_dir():raise ValueError('Working directory not found')
             if n=='run_command':argv=resolve_argv(argv,cwd)
-            if Path(argv[0]).stem.lower().startswith('python') and '-c' in argv and argv.index('-c')+1<len(argv):
+            if Path(argv[0]).stem.lower().startswith('python') and '-c' in argv:
+                if argv.index('-c')+1>=len(argv):
+                    raise ValueError('Python -c requires one source argument. Use edit_file for workspace edits.')
                 source=argv[argv.index('-c')+1]
                 error=check_source(cwd,'_jarvis_probe.py',source)
-                if error:raise ValueError(error)
+                if error:
+                    raise ValueError(error+'. For workspace edits use read_file and edit_file. '
+                                     'For Python -c pass one valid Python source argument, or run a script file.')
             key=json.dumps([str(cwd),argv],ensure_ascii=False)
             if key in self.failed_commands:
                 return 'ERROR: Same command already failed. '+self.failed_commands[key]+' Change the command or environment before retrying.'
@@ -220,7 +231,6 @@ class JarvisWorkspace(Workspace):
                 code,text=run_local(argv,cwd,seconds,python_dir)
             finally:
                 # Retain current read receipts when the command left those files unchanged.
-                from agent import digest
                 for path,revision in list(self.read_hash.items()):
                     try:unchanged=digest(Path(path).read_bytes())==revision
                     except OSError:unchanged=False
@@ -243,7 +253,27 @@ class JarvisWorkspace(Workspace):
                 method,params='tools/call',{'name':a['tool'],'arguments':arguments}
                 self.command_used=True
             try:
-                return clip(json.dumps(mcp_request(self.servers,server,method,params,self.root),ensure_ascii=False),6000)
+                result=mcp_request(self.servers,server,method,params,self.root,**({'paginate':True} if n=='mcp_list' else {}))
+                if n=='mcp_list':
+                    items=result.get('tools',[])
+                    name=a.get('tool')
+                    if name:
+                        matches=[t for t in items if t.get('name')==name]
+                        if not matches:raise ValueError('MCP tool not found: '+str(name))
+                        encoded=json.dumps(matches[0],ensure_ascii=False)
+                        if len(encoded)>5500:raise ValueError('MCP tool schema exceeds the context limit')
+                        return encoded
+                    offset=a.get('offset',0)
+                    if type(offset) is not int or not 0<=offset<=len(items):raise ValueError('Invalid MCP tool offset')
+                    rows=[];i=offset
+                    while i<len(items) and len(rows)<12:
+                        row=items[i]
+                        compact={'name':str(row.get('name','')),'description':str(row.get('description',''))[:250]}
+                        if len(json.dumps(rows+[compact],ensure_ascii=False))>5000:break
+                        rows.append(compact);i+=1
+                    return json.dumps({'tools':rows,'next_offset':i if i<len(items) else None,
+                                       'server_truncated':bool(result.get('nextCursor'))},ensure_ascii=False)
+                return clip(json.dumps(result,ensure_ascii=False),6000)
             finally:
                 if n=='mcp_call':
                     self.read_hash.clear();self.verified=None;self.epoch+=1;self.index_dirty=True

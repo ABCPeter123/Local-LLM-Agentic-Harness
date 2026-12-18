@@ -1,6 +1,8 @@
 """Pinned model locations for the local voice installation."""
 from pathlib import Path
 import argparse
+import os
+from functools import lru_cache
 import json
 import shutil
 
@@ -11,6 +13,24 @@ VOICE_FILE='en_GB-cori-high.onnx'
 WHISPER_REPO='Systran/faster-whisper-base.en'
 WHISPER_REV='fad79c08a643e3aa623adfae1c1861e50438482d'
 READY_VERSION=1
+
+
+def get_model(assets=None):
+    """Load the installed local Whisper model on demand."""
+    if assets is None:
+        assets=os.environ.get('JARVIS_VOICE_ASSETS') or str(
+            Path(os.environ.get('LOCALAI_ROOT',r'E:\LocalAI'))/'jarvis-voice')
+    return _load_model(str(Path(assets).resolve()))
+
+
+@lru_cache(maxsize=2)
+def _load_model(assets):
+    folder=Path(assets)/'whisper'
+    if not (folder/'model.bin').is_file():
+        raise FileNotFoundError('Local Whisper model missing. Install the Jarvis voice pack first: '+str(folder))
+    from faster_whisper import WhisperModel
+    return WhisperModel(str(folder),device='cpu',compute_type='int8',
+                        cpu_threads=min(3,os.cpu_count() or 2),local_files_only=True)
 
 
 def voice_path(assets):

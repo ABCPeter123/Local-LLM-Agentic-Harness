@@ -14,6 +14,7 @@ from functools import partial
 from agent import Agent, digest
 from engine import ROOT, server
 from jarvis_acceleration import MODES
+from jarvis_style import plain_response
 from jarvis_mcp import validate_config
 from jarvis_tools import JarvisWorkspace, tools_for
 from jarvis_voice import VoiceError, WindowsVoice
@@ -35,7 +36,13 @@ SYSTEM = (
     'For Windows shell syntax or paths outside the workspace, use run_powershell when enabled. '
     'Use python -m pip with the selected interpreter. Check actual exit codes. '
     'Use inspect_api or read_file on the defining module before importing local symbols. Do not repeat failed commands unchanged. '
-    'Give a concise final answer suitable for speaking. If blocked, report the specific blocker.'
+    'Use clear, direct language. Lead with the answer or result. Avoid emojis, filler, decorative language, '
+    'and unnecessary follow-up questions. Use short paragraphs or lists when helpful. '
+    'For workspace code edits prefer read_file and edit_file over generated shell or Python scripts. '
+    'run_command accepts an argv array without shell expansion. For Python -c, pass the entire valid '
+    'Python source as one argument. Use run_powershell for PowerShell syntax when enabled. '
+    'Use list_capabilities for questions about your enabled tools. '
+    'If blocked, report the specific blocker.'
 )
 
 
@@ -132,6 +139,7 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
             if on_event:on_event('notice',{'text':'The standalone draft was incomplete. Continuing with workspace tools.'})
         result=supervise(agent,api,steps=steps,budget=budget,cancel=cancel,on_event=on_event)
         result['checkpoint']=str(checkpoint)
+        if 'answer' in result:result['answer']=plain_response(result['answer'])
         if result['status']=='interrupted':
             write_active(state,task,checkpoint,signature,'paused',result.get('answer','Stopped'))
         else:clear_active(state,checkpoint)
@@ -141,6 +149,7 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
 
 def spoken(text,status):
     if status=='interrupted':return 'The task was interrupted.'
+    text=plain_response(text)
     text=re.sub(chr(96)*3+'.*?'+chr(96)*3,' Code is available in the console. ',str(text),flags=re.S)
     text=re.sub(r'[#*_\x60]+','',text)
     text=' '.join(text.split())
@@ -179,11 +188,11 @@ def session_loop(run_task,voice=None,task=None,read=input):
             print('Say Jarvis, pause, then speak. In text mode use /quit to exit.',flush=True)
             say('Say Jarvis, pause, then speak your request.')
             continue
-        say("You>",command)
-        print("You>",command,flush=True)
+        print('You>',command,flush=True)
+        say('Working on it.')
         result=run_task(command,history)
         status=result.get('status','incomplete')
-        answer=result.get('answer','')
+        answer=plain_response(result.get('answer',''))
         print(f'\nJarvis [{status}]> {answer}',flush=True)
         if result.get('checkpoint'):print('Checkpoint:',result['checkpoint'],flush=True)
         say(spoken(answer,status))
@@ -248,6 +257,9 @@ def main(argv=None):
     p.add_argument('--performance',choices=MODES,default='auto',help='Bounded CPU and cache profile')
     p.add_argument('--ssd-cache-dir',type=Path,help='Local cache directory on your preferred disk')
     p.add_argument('--stage-model',action='store_true',help='Copy and verify the GGUF in the cache directory once')
+    p.add_argument('--list-tools',action='store_true',help='List available tools and workflows without starting the model')
+    p.add_argument('--list-mcp-tools',action='store_true',help='Connect to configured MCP servers to list their tools')
+    p.add_argument('--tools-json',action='store_true',help='Print tool inventory as JSON')
     p.add_argument('--port',type=int,default=8081)
     a=p.parse_args(argv)
     cache=(a.ssd_cache_dir or a.root/'jarvis-cache').resolve()
@@ -266,6 +278,19 @@ def main(argv=None):
     if a.read_only and (a.allow_commands or a.verify_python or a.verify_json or a.mcp_config):
         p.error('Read-only mode cannot execute commands, verifiers or MCP tools')
     if not 1<=a.ui_port<=65535:p.error('UI port must be between 1 and 65535')
+    if (a.list_mcp_tools or a.tools_json) and not a.list_tools:
+        p.error('--list-mcp-tools and --tools-json require --list-tools')
+    if a.list_tools:
+        from jarvis_capabilities import capability_report,discover_mcp,format_report
+        try:
+            servers=validate_config(json.loads(a.mcp_config.read_text(encoding='utf8'))) if a.mcp_config else {}
+            verify=not a.read_only and bool(a.verify_json or a.verify_python or not a.no_auto_verify)
+            report=capability_report(not a.read_only,verify,a.allow_commands,a.allow_web,servers)
+            if a.list_mcp_tools:report['mcp_tools']=discover_mcp(servers,a.workspace.resolve(strict=True))
+            print(json.dumps(report,ensure_ascii=False,indent=2) if a.tools_json else format_report(report))
+            return 0
+        except (OSError,ValueError) as exc:
+            print('Tool inventory failed:',exc,file=sys.stderr);return 2
     if a.check_microphone or a.list_microphones:
         from jarvis_voice_assets import installed
         assets=(a.root/'jarvis-voice').resolve()

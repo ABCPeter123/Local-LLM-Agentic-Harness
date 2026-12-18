@@ -19,7 +19,7 @@ def validate_config(data):
     return servers
 
 
-def request(servers, server, method, params, cwd, timeout=60):
+def request(servers, server, method, params, cwd, timeout=60, paginate=False):
     if server not in servers:raise ValueError('Unknown MCP server')
     config=servers[server]
     deadline=time.monotonic()+timeout
@@ -55,7 +55,19 @@ def request(servers, server, method, params, cwd, timeout=60):
             exchange(1,'initialize',{'protocolVersion':'2024-11-05','capabilities':{},
                                     'clientInfo':{'name':'jarvis-local','version':'1'}})
             send({'jsonrpc':'2.0','method':'notifications/initialized'})
-            return exchange(2,method,params)
+            result=exchange(2,method,params)
+            if paginate and method=='tools/list':
+                if not isinstance(result,dict):raise ValueError('Invalid MCP tool list')
+                tools=list(result.get('tools',[]));cursor=result.get('nextCursor');seen=set()
+                for number in range(3,22):
+                    if not cursor:break
+                    if cursor in seen:raise ValueError('Repeated MCP pagination cursor')
+                    seen.add(cursor)
+                    page=exchange(number,method,{'cursor':cursor})
+                    if not isinstance(page,dict):raise ValueError('Invalid MCP tool list')
+                    tools.extend(page.get('tools',[]));cursor=page.get('nextCursor')
+                return {'tools':tools,**({'nextCursor':cursor} if cursor else {})}
+            return result
         finally:
             try:proc.stdin.close()
             except OSError:pass
