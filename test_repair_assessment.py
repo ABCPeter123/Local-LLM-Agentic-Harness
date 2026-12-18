@@ -72,6 +72,19 @@ class Tests(unittest.TestCase):
             self.assertEqual(r['rows'][0]['status'],'inference_error')
             self.assertEqual(r['rows'][1]['status'],'unattempted')
 
+    def test_subset_and_feedback_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);out=root/'coding-assessments'/'subset'
+            api=API([EVAL[0][3]])
+            @contextlib.contextmanager
+            def server(*a,**kw):yield api
+            r=assess(root,out,30,authorized=True,server_factory=server,wrap_api=lambda a,d:a,
+                     task_ids=[EVAL[0][0]],feedback_mode='plain')
+            self.assertEqual(r['total'],1);self.assertEqual(r['passed'],1)
+            self.assertEqual(r['protocol'],'raw-python-feedback-v1')
+            with self.assertRaises(ValueError):
+                assess(root,root/'coding-assessments'/'bad',authorized=True,task_ids=['unknown'])
+
     def test_single_file_json_failure_switches_to_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp);work=base/'work';work.mkdir();(work/'a.py').write_text('def f(): return 1\n')

@@ -602,3 +602,22 @@ The run uses one warm local model and writes its report under LocalAI/coding-ass
 For single-file patch-first jobs, a failed JSON patch or failed verification now uses raw Python for the second attempt. The existing scoped edit and verifier gates remain in place.
 
 Validation: 164 tests ran in the available Linux copy, with 163 passes and one Windows-only skip. Six new tests cover feedback repair, malformed source, timeout handling, one server load, explicit authorization and single-file fallback. The new live assessment has not been run on the Windows model.
+
+## V10.8: comparison values in repair feedback
+
+The Windows V10.7 raw Python run passed 5 of 12 on the first attempt and 6 of 12 after one retry. It used 19 model calls, 3,379 tokens and 122.094 seconds. The earlier JSON run used a different protocol, so its 4 of 12 score does not isolate the effect of feedback.
+
+The default repair assessment now adds comparison values and relevant test variables when a failed check can be diagnosed. A bounded second subprocess reruns the candidate with instrumented assertions. The original unmodified checks determine the score. Reruns execute generated code again with the operator's privileges. Timeouts or unavailable diagnostics fall back to the original failure output. The report records the feedback sent. Use `--feedback plain` for the previous feedback protocol.
+
+```powershell
+git pull --ff-only
+python repair_assessment.py --budget-min 5 --attempts 2 --allow-execute-generated-code
+```
+
+To retest only the six tasks that remained unsolved in the reported run, use
+
+```powershell
+python repair_assessment.py --tasks interval rounding topology rolling_totals matrix_product fraction_reduce --budget-min 3 --attempts 2 --allow-execute-generated-code
+```
+
+Subset scores use only the selected tasks. Compare matching task sets. The suite has already been exposed to repair feedback, so use fresh independent tasks for generalization testing. Model weights are unchanged. Live accuracy with the new feedback remains unmeasured.

@@ -9,6 +9,7 @@ from agent import atomic, clip, digest
 from coding_assessment import run_checks, suite_id
 from coding_curriculum import EVAL
 from engine import ROOT, server
+from diagnostic_feedback import feedback_for
 from filewise import source_response
 from orchestrator import CoolingAPI
 
@@ -31,10 +32,12 @@ def repair_prompt(task, original, previous=None, feedback=''):
         'cache_prompt':True,'chat_template_kwargs':{'enable_thinking':False}}
 
 
-def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_checks, save_response=None):
+def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_checks, save_response=None,
+          feedback_mode='values'):
     """Return attempt evidence. Checks and reference source never enter the first prompt."""
     if type(attempts) is not int or not 1<=attempts<=3:
         raise ValueError('Use 1-3 attempts')
+    if feedback_mode not in ('values','plain'):raise ValueError('Unknown feedback mode')
     rows=[];previous=None;feedback=''
     for number in range(1,attempts+1):
         if deadline-time.monotonic()<5:break
@@ -70,15 +73,25 @@ def solve(api, task, original, checks, deadline, attempts=2, check_runner=run_ch
         if row['status']=='passed':break
         if row['status']=='error':break
         previous=candidate
-        feedback=clip(row.get('diagnostic','') or row['status'],1400)
+        if feedback_mode=='values' and number<attempts and deadline-time.monotonic()>=2:
+            feedback=feedback_for(candidate.encode('utf8'),checks,row,min(3,max(1,int(deadline-time.monotonic()))))
+        else:
+            feedback=clip(row.get('diagnostic','') or row['status'],1400)
+        if number<attempts:row['feedback_for_next_attempt']=feedback
     return rows
 
 
 def assess(root,directory,budget_seconds=300,port=8081,*,attempts=2,authorized=False,
-           server_factory=server,wrap_api=CoolingAPI,check_runner=run_checks):
+           server_factory=server,wrap_api=CoolingAPI,check_runner=run_checks,feedback_mode='values',task_ids=None):
     if authorized is not True:raise ValueError('Explicit authorization required to execute generated code')
     if not 0<budget_seconds<=900 or type(attempts) is not int or not 1<=attempts<=3:
         raise ValueError('Use a budget of 0-900 seconds and 1-3 attempts')
+    if feedback_mode not in ('values','plain'):raise ValueError('Unknown feedback mode')
+    available={r[0] for r in EVAL}
+    if task_ids is not None and (not isinstance(task_ids,(list,tuple)) or not task_ids or
+                                 len(set(task_ids))!=len(task_ids) or not set(task_ids)<=available):
+        raise ValueError('Select unique known task IDs')
+    selected=[r for r in EVAL if task_ids is None or r[0] in task_ids]
     root=Path(root).resolve(strict=True);directory=Path(directory).resolve()
     if not directory.is_relative_to(root/'coding-assessments'):
         raise ValueError('Output must be under LocalAI/coding-assessments')
@@ -87,17 +100,18 @@ def assess(root,directory,budget_seconds=300,port=8081,*,attempts=2,authorized=F
     def save():
         by_id={r['id']:r for r in rows}
         all_rows=[by_id.get(key,{'id':key,'status':'unattempted','first_status':'unattempted','attempts':[]})
-                  for key,_,_,_,_ in EVAL]
+                  for key,_,_,_,_ in selected]
         first=sum(r['first_status']=='passed' for r in all_rows)
         passed=sum(r['status']=='passed' for r in all_rows)
         calls=[a for r in rows for a in r['attempts']]
         report={'schema':1,'suite_sha256':suite_id(),'label':'raw-python-feedback-repair',
-                'protocol':'raw-python-feedback-v1','max_attempts':attempts,'total':len(EVAL),
-                'attempted':len(rows),'first_passed':first,'passed':passed,'pass_rate':passed/len(EVAL),
+                'protocol':'raw-python-feedback-values-v2' if feedback_mode=='values' else 'raw-python-feedback-v1',
+                'feedback_mode':feedback_mode,'max_attempts':attempts,'task_ids':[r[0] for r in selected],'total':len(selected),
+                'attempted':len(rows),'first_passed':first,'passed':passed,'pass_rate':passed/len(selected),
                 'model_calls':len(calls),'tokens':sum(a['tokens'] for a in calls),
                 'wall_seconds':round(time.monotonic()-start,3),'rows':all_rows,
                 'measurement':('First pass uses raw Python output. Later attempts receive test diagnostics. '
-                               'These cases are exposed to repair feedback. Unattempted tasks count against total.')}
+                               'Values mode reruns failed checks for diagnostic values. These cases are exposed to repair feedback. Unattempted tasks count against total.')}
         if error:report['error']=error
         atomic(directory/'result.json',json.dumps(report,indent=2,ensure_ascii=False).encode())
         return report
@@ -105,11 +119,11 @@ def assess(root,directory,budget_seconds=300,port=8081,*,attempts=2,authorized=F
     try:
         with server_factory(root,port,model=None,layers=99,depth=2,cooldown_limit=min(60,budget_seconds)) as raw_api:
             api=wrap_api(raw_api,deadline)
-            for key,task,old,_,checks in EVAL:
+            for key,task,old,_,checks in selected:
                 if deadline-time.monotonic()<5:break
                 def store_response(n,content):
                     atomic(directory/'responses'/f'{key}-{n}.txt',content.encode('utf8'))
-                history=solve(api,task,old,checks,deadline,attempts,check_runner,store_response)
+                history=solve(api,task,old,checks,deadline,attempts,check_runner,store_response,feedback_mode)
                 if not history:break
                 row={'id':key,'first_status':history[0]['status'],
                      'status':history[-1]['status'],'attempts':history}
@@ -125,12 +139,14 @@ def main():
     p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--directory',type=Path)
     p.add_argument('--port',type=int,default=8081);p.add_argument('--budget-min',type=float,default=5)
     p.add_argument('--attempts',type=int,choices=(1,2,3),default=2)
+    p.add_argument('--tasks',nargs='+',choices=[r[0] for r in EVAL],help='Run only selected tasks')
+    p.add_argument('--feedback',choices=('values','plain'),default='values',help='Values reruns failed checks to capture comparison values')
     p.add_argument('--allow-execute-generated-code',action='store_true')
     a=p.parse_args()
     if not a.allow_execute_generated_code:p.error('Explicit authorization required. Generated code executes with your OS privileges.')
     if not 0<a.budget_min<=15:p.error('Budget must be 0-15 minutes')
     directory=a.directory or a.root/'coding-assessments'/('repair-'+uuid.uuid4().hex)
-    result=assess(a.root,directory,a.budget_min*60,a.port,attempts=a.attempts,authorized=True)
+    result=assess(a.root,directory,a.budget_min*60,a.port,attempts=a.attempts,authorized=True,feedback_mode=a.feedback,task_ids=a.tasks)
     print(json.dumps({k:v for k,v in result.items() if k!='rows'},indent=2))
     print('Report:',directory/'result.json')
     return 0 if result['attempted']==result['total'] and not result.get('error') and not any(
