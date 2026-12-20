@@ -4,6 +4,7 @@ from pathlib import Path
 from developer_lab import CandidateWorkspace, run_trial, check, write_snapshot, changes
 from smart_context import prepare
 from agent import Workspace
+from developer_test_fixtures import broken_readiness_files
 
 HERE=Path(__file__).resolve().parent
 
@@ -18,8 +19,16 @@ class Tests(unittest.TestCase):
         ws=Workspace(work,self.root/'state',True);self.addCleanup(ws.db.close)
         source,names=prepare(ws,'Fix pricing.subtotal for invoice amount precision rounding',max_chars=1000)
         self.assertEqual(names[0],'pricing.py');self.assertIn('complete symbol subtotal',source)
+
+    def test_named_edit_target_outranks_dependency(self):
+        work=self.root/'work';work.mkdir()
+        (work/'dashboard.py').write_text('def render():\n    return 1\n',encoding='utf8')
+        (work/'runner.py').write_text('class Project:\n    def ready(self):\n        return []\n',encoding='utf8')
+        ws=Workspace(work,self.root/'state',True);self.addCleanup(ws.db.close)
+        _,names=prepare(ws,'Edit only DASHBOARD.py. Use runner.Project.ready for status.')
+        self.assertEqual(names[0],'dashboard.py')
     def test_multi_file_gate(self):
-        files={p.name:p.read_bytes() for p in HERE.glob('*.py')};driver=self.root/'pinned.py';driver.write_bytes(files['developer_checks.py']);baseline=self.root/'baseline';write_snapshot(baseline,files)
+        files=broken_readiness_files(HERE);driver=self.root/'pinned.py';driver.write_bytes(files['developer_checks.py']);baseline=self.root/'baseline';write_snapshot(baseline,files)
         self.assertEqual(check(driver,'project-readiness','acceptance',baseline)['exit'],1)
         def runner(ws,task,cp,**kw):
             ws.call('read_file',{'path':'project_runner.py'});r=ws.call('edit_file',{'path':'project_runner.py','old':"        rows=data['tasks']\n        audit_path=",'new':"        rows=data['tasks']\n        if any(row['status']=='running' for row in rows.values()):return []\n        audit_path="});self.assertIn('Written',r)

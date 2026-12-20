@@ -1,9 +1,11 @@
 import contextlib
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from developer_checks import readiness_checks
 from developer_lab import CandidateWorkspace
@@ -106,6 +108,17 @@ class Tests(unittest.TestCase):
         self.assertIn('--- /dev/null',(queue/'proposal.patch').read_text())
         self.assertIn('checkout(items)',(source/'cart.py').read_text())
         self.assertTrue((queue/'candidate-feature'/'discounts.py').is_file())
+
+    def test_demo_git_preserves_empty_config_values(self):
+        import shutil
+        from engineering_queue import snapshot
+        if not shutil.which('git'):self.skipTest('git unavailable')
+        config={'GIT_CONFIG_COUNT':'1','GIT_CONFIG_KEY_0':'demo.empty','GIT_CONFIG_VALUE_0':''}
+        with patch.dict(os.environ,config):
+            source,_,_=prepare(self.base)
+            _,files=snapshot(source)
+        self.assertTrue((source/'.git').is_dir())
+        self.assertIn('cart.py',files)
 
     def test_new_file_preflight_guards(self):
         ws=ScopedWorkspace(self.root,self.base/'new-state',('a.py','new.py'),self.ws.verify_argv)

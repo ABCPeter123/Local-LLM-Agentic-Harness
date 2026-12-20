@@ -13,14 +13,17 @@ WORKFLOWS=[
     'Local snapshots of recorded changes',
     'Voice input and speech output when the voice pack is installed',
     'CPU, RAM and disk acceleration profiles and runtime benchmark',
+    'Cached local tool, model and package inventory',
+    'Persistent major updates and floating live workspace views',
 ]
 
 
 def capability_report(write,verify,commands,web,servers,desktop=False):
     from jarvis_tools import tools_for
+    from jarvis_tool_routing import tool_extensions
     from jarvis_web_search import configured_providers
     ws=SimpleNamespace(allow_write=write,verify_argv=verify,mcp={})
-    definitions=core_tools(ws)+tools_for(commands,web,servers,desktop)
+    definitions=core_tools(ws)+tools_for(commands,web,servers,desktop)+tool_extensions(write)
     tools=[{'name':t['function']['name'],'description':t['function']['description']}
            for t in definitions]
     providers=configured_providers() if web else []

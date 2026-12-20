@@ -1,8 +1,280 @@
 # Jarvis local assistant
 
+## Mobile access
+
+From PowerShell, run
+
+~~~powershell
+Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+.\start_jarvis.ps1 -Mobile
+~~~
+
+Scan the floating Mobile QR pairing window with your phone camera on the same
+trusted Wi-Fi. Open the link to pair. The phone opens on the orb. Tap the orb
+or chat button to open the floating chat, and close it when finished. Other
+windows stay closed. New code pairs another phone. Stop mobile access disconnects
+all phones. If the wrong adapter is selected, use `-MobileAddress 192.168.1.20`
+with the PC's private IPv4 address. Windows may ask for private-network firewall
+access. You can also open the QR window from the desktop dock and enable access.
+
+### Phone microphone
+
+Tap the microphone to start a voice conversation. JARVIS sends each spoken
+turn after a pause, answers aloud, and resumes listening. Tap the stop button
+to end listening and playback. A task already submitted continues until it
+finishes or you stop it in chat. The browser stops voice when the page goes into
+the background. The PC needs the JARVIS voice pack for local transcription and
+speech. Install it once if needed
+
+~~~powershell
+python jarvis.py --workspace . --install-voice
+~~~
+
+Stop JARVIS after installation, then launch with `-Mobile` as above.
+
+Phone browsers require trusted HTTPS for live microphone access. In the desktop
+QR window, select **Set up HTTPS and show QR**. OpenSSL or Git for Windows is
+required. Scan the certificate QR on trusted Wi-Fi. The browser downloads an
+iPhone configuration profile or Android CA certificate. The operating system
+requires you to approve installation. The QR expires after ten minutes. Select
+Show certificate QR to make another.
+
+The download uses unencrypted HTTP. Before trusting the certificate, verify its
+SHA-256 fingerprint against the one in JARVIS. If you cannot verify it on the
+phone, use Download certificate and transfer it securely instead. Installing a
+CA changes the phone's trust settings. Remove it when no longer needed.
+
+On iPhone, install the downloaded profile in Settings, then enable full trust
+under General > About > Certificate Trust Settings. On Android, install it as a
+CA certificate under Settings > Security > Encryption & credentials. Names vary
+by device. Return to the desktop QR window, select Certificate installed and
+Use HTTPS, then scan the new pairing code. Switching modes disconnects phones.
+
+HTTP remains available for basic pairing and choosing a recorded audio file
+where the phone supports it. HTTP traffic is unencrypted. Use trusted Wi-Fi only
+and avoid port forwarding. A paired device can control JARVIS with the launcher's
+enabled permissions. The normal launcher remains local to the PC. The speaker
+toggle enables reply playback where available.
+
+## V28 window and file access updates
+
+Floating windows remember their last dragged or keyboard-adjusted position
+per workspace in the browser. Use the conversation button in the chat window
+to search saved conversations by title or message text. The speaker button
+on the main dock mutes or unmutes Jarvis. Microphone and voice settings are
+available from the gear beside it.
+
+The PowerShell launcher enables system-wide read access. Jarvis can inspect
+accessible absolute paths, ignored directories, and other drives. Credential
+file names remain restricted. Directory scans have time and count limits,
+and links are not followed recursively. Use list_files with offset to page through directories, and find_files with include_ignored=1 to search ignored folders. Large text files support bounded line previews. Writes through file tools remain
+inside the selected workspace. OS permissions still apply. PDF text needs
+pypdf, PyPDF2 or pdftotext. Image text needs Tesseract. Office previews support
+DOCX, PPTX and XLSX. Use system_info to list available drives.
+
+An unqualified request to make a dashboard creates a local interactive
+workspace snapshot without a model round trip. Specify the subject to ask
+for a custom dashboard. The normal verifier runs when configured. The
+snapshot shows file counts, sizes, types and recent files.
+
+
 Jarvis runs the installed LocalAI model and opens a local command interface.
 The optional voice pack adds local English speech recognition, wake detection and
 Kokoro speech with selectable female voices.
+
+## V28 reliability follow-up
+
+Coding tasks retain up to two recent workspace source windows when context is
+compacted, within the available context budget. A repeated read can return the
+current source again. File revisions are checked before reuse, and changed files
+are read again. The cache is limited to the current process and excludes external
+paths. Existing repeat limits still apply.
+
+Voice sessions record endpoint timing, level estimates, resume counts and health
+in `audio-diagnostics.jsonl` beside `operations.jsonl` in the workspace state
+folder. The log excludes audio and transcripts. It rotates at 256 KiB, retaining
+one previous file. Failed writes to the diagnostic log do not interrupt listening.
+
+To check repeated recognition with installed local models and synthetic speech,
+run the following from the repository. This check does not open the microphone.
+
+~~~powershell
+& "E:\LocalAI\jarvis-voice\venv\Scripts\python.exe" -B jarvis_voice_session_check.py --assets "E:\LocalAI\jarvis-voice"
+~~~
+
+The check covers a wake request, a follow-up and another wake request. It does
+not verify recognition of your own voice or room noise. Use
+`python jarvis.py --check-microphone` for an input signal check.
+
+Validation on 2026-12-19 ran 198 JARVIS tests with 14 skipped. Browser checks
+covered the conversation picker, window position restoration, mute and audio
+settings. Two three-second microphone probes had no dropped frames or overflows.
+The synthetic speech check passed all three sessions. A local-model coding task
+edited a disposable file and passed its verifier. Recognition of the user's own
+speech in room noise and performance on larger coding tasks still need live checks.
+The broader test suite was not rerun for this follow-up.
+
+## V27 live dashboard and coding workflow
+
+The floating Live dashboard opens when a task starts. It shows the current
+action, elapsed time, decode rate, model and tool call counts, time by activity,
+and the latest major update. It keeps one current action and one milestone.
+Close it at any time and reopen it from the window menu. The Activity window
+still provides paged milestone history. The rate shows the last available
+sample when generation is between tokens.
+
+Coding tasks now collect a small batch of additional current source after
+several discovery calls. The agent temporarily focuses on edits and exact
+reads, periodically reopening broad search for another part of the project.
+For JARVIS dashboard and latency changes in its own checkout, it loads
+focused UI and agent source directly and skips the full repository index.
+Discovery turns use a smaller output budget. A length-limited response retries
+with the larger budget. Repeated discovery without changes can stop with a
+checkpoint after 12 calls when few distinct files were read. Complex work can
+continue after reading more distinct files or making changes.
+
+The time bar uses observed phase durations and does not estimate percent done.
+The change reduces avoidable model turns. Actual throughput still depends on
+the local model, runtime and hardware.
+
+## V25 research and email
+
+An explicit request to email recent news to one address runs a bounded search,
+checks dated sources, drafts the email and opens the existing approval dialog.
+The Command page shows when an external action needs approval. The send only
+runs after approval. If a send loses its response, JARVIS asks you to check
+Sent before retrying. Resuming an uncertain send never sends it again.
+
+Follow-ups such as `continue my last prompt` can reuse the original news and
+email request in the same chat. An interrupted prior attempt is flagged in
+the approval details. Existing checkpoints from earlier versions retain the
+normal resume checks.
+
+## V24 chat history and context
+
+The Command page has a chat selector and a New chat button. Each workspace
+keeps its chats in its state directory in `chats.sqlite3`. Select an earlier
+chat to read it or continue it. Load older messages to page through long chats.
+Existing user and answer events from `operations.jsonl` are imported once into
+Earlier conversations. Old logs have no chat IDs, so they share one imported chat.
+The console supports `/chats`, `/chat <id>` and `/new`.
+
+The model receives the selected chat's recent exchanges in order. For long
+chats, the context builder also includes bounded excerpts from older exchanges.
+It searches older requests and answers for terms from the current request.
+The agent checks the model token budget and drops optional history or source
+when needed. The complete saved chat remains available in the interface.
+
+By default, `--context-size auto` requests 16,384 tokens. If the runtime reports
+an allocation failure during startup, it retries with 8,192 tokens. Select a
+size explicitly with `--context-size 8192`, `16384` or `32768`. Larger windows
+can use more memory and increase prompt processing time. The Monitor page
+shows the requested context size for the running server.
+
+## V23 performance and research
+
+JARVIS selects tools for the request, batches related source reads and web searches,
+and limits repeated research. It retains collected sources for a final answer when
+research stalls. Coding tasks count changes and completed plan steps as progress.
+Slot snapshots are coalesced and the profile distinguishes them from native disk
+cache. See [performance notes](JARVIS-PERFORMANCE.md) for measurements and tuning.
+
+## V22 coding and recording
+
+Use **Record manually** in the audio panel when wake detection misses speech.
+Speak after the panel shows listening, then select **Finish now**. The recording
+includes quiet speech and its tail. Wake listening resumes after the task.
+Automatic listening also checks missed wake candidates with Whisper and retries
+after voice host errors. Background speech can still trigger detection.
+
+JARVIS can write and test code in the selected workspace. Avoid `--read-only`
+when asking it to change files. Use `--allow-commands` to run project tools.
+To add a reusable tool, create a Python script that reads a JSON object from
+standard input and prints its result. Register it in `.jarvis-tools.json`.
+
+~~~json
+{"example":{"script":"tools/example.py","description":"Example tool"}}
+~~~
+
+The `list_workspace_tools` and `run_workspace_tool` actions discover and run
+registered scripts. They require command permission and execute with your
+account privileges. JARVIS stops repeated unchanged source reads and asks the
+model to make concrete changes when a coding request receives a prose refusal.
+
+## V21 speech endpoint repair
+
+The listener requires sustained speech evidence before extending a recording.
+Isolated noise spikes no longer restart final transcription. A single final
+decoder keeps only the latest pending utterance. Follow-up listening stays
+armed after empty transcriptions and errors. The capture limit is 60 seconds.
+Use the microphone check to confirm the selected input device.
+
+## V20 continuous listening and live workspace
+
+Listening stays armed through pauses. The microphone remains connected while
+Whisper finalizes a command. If speech resumes during finalization, JARVIS keeps
+the same recording and decodes it again. Silero and an adaptive level gate
+reject many background sounds. They do not identify a particular speaker.
+Without Silero, endpointing uses audio level alone.
+
+The Command page shows current activity and a separate, persistent list of
+major updates. File changes, checks, plans, research and task outcomes are
+recorded in the workspace state directory. The full operational log stays in
+operations.jsonl. Live activity, source, preview and desktop views open as
+draggable windows during a task. Close a view to move it to the restore dock.
+All live windows close when the task finishes.
+
+JARVIS scans known LocalAI model, runtime and voice directories and tools on
+PATH in the background. It saves system-inventory.json in the workspace state
+directory and refreshes it after 24 hours. Use system_inventory with refresh=1
+for an immediate rescan. find_installed searches the cached paths, packages
+and models. The scan reads metadata only and skips credentials and documents.
+
+New tools include read_files, project_outline, system_inventory, find_installed,
+git_status and workspace_diff. Local command execution and web access remain
+available through the existing startup options.
+
+~~~powershell
+python jarvis.py --workspace . --allow-commands --allow-web
+python -m unittest discover -s . -p "test_jarvis*.py" -q
+~~~
+
+Use --allow-desktop when you want desktop controls. Use --check-microphone to
+check the input device. Speaker separation depends on microphone placement
+and room noise. A microphone test with your actual voice is still useful.
+
+## V19 speech and task limits
+
+The microphone stays open across turns. Its meter updates independently of
+transcription. The local Silero detector separates speech from many kinds of
+background noise. It does not identify the speaker. If the detector cannot load,
+capture falls back to the level-based endpoint.
+
+Commands retain pre-roll and a short trailing pause. A phrase ending in a
+continuation word gets one bounded opportunity to continue. The final pass uses
+the full captured utterance. Check the microphone with
+
+~~~powershell
+python jarvis.py --check-microphone
+~~~
+
+Simple greetings and explicit version-file inventories run without model
+inference. New tools include find_files, file_info and git_history. File searches
+have a time limit. Repeated empty searches stop after four attempts. Task windows
+share one wall-time budget and respect --rounds and --steps. A stopped task keeps
+its checkpoint. The default manual thermal mode leaves GPU cutoff and cooldown
+to the operating system and GPU driver. Use --thermal-mode guarded to opt in to
+application temperature limits.
+
+RAM cache sizing uses available memory and keeps a reserve. The runtime can save
+slot snapshots to the configured cache directory when it supports slot saving.
+The monitor reports whether snapshots were saved or restored.
+
+Run the focused checks with
+
+~~~powershell
+python -m unittest test_jarvis_v19 test_jarvis_audio test_jarvis_v16 test_jarvis_v18
+~~~
 
 ## V18 reliability and research
 
@@ -68,9 +340,9 @@ running. Files displays an interactive size map and source viewer. Git history
 shows parent links, branches and recent commits. The command view shows tool
 actions, current phase and measured token speed.
 
-Tasks now continue across inference windows. The supervisor saves checkpoints,
-reconnects after inference failures and retries with increasing delays when
-progress stalls. Stop and save pauses the task. Resume it in Command, or use
+Tasks can continue across bounded inference windows. The supervisor saves
+checkpoints and reconnects a limited number of times after inference failures.
+Stop and save pauses the task. Resume it in Command, or use
 the same workspace and permissions from PowerShell.
 
 ~~~powershell
@@ -79,9 +351,10 @@ python jarvis.py --workspace . --allow-commands --allow-web --resume
 
 A running task resumes after a service restart when its permissions match.
 An interrupted tool operation is not replayed automatically. The agent checks
-current evidence before taking another action. A task that cannot make progress
-can remain open until stopped. Use Discard in Command to release a saved task.
-The checkpoint stays on disk for inspection.
+current evidence before taking another action. Use Discard in Command to release
+a saved task.
+The checkpoint stays on disk for inspection. A task without new evidence stops
+after two windows.
 
 
 
@@ -510,3 +783,87 @@ back into them. GPU driver protection remains active.
 The `email_status` tool reports configured accounts. `send_email` is available
 when Gmail or Outlook has send permission. A send requires browser approval.
 The existing login commands can enable sending with `--allow-send`.
+
+## V26 floating workspace and mail
+
+The command center opens with an animated orange orb and a bottom message bar.
+Click the orb to toggle the current chat. The window menu opens the monitor,
+activity, capabilities, voice and workspace panels. Drag window headers to move
+them, use the close button to dismiss them, or focus a header and use arrow keys.
+Voice input and new tasks open the current chat. Diagnostic windows stay closed
+until selected. Requested visualizations open their own windows.
+
+The `show_visual` tool supports `bar` and `line` charts with a `data_json`
+object containing matching `labels` and `values` arrays. It also displays
+workspace PDFs, HTML and supported images with `kind: document` and a relative
+`path`. PDFs support up to 30 MiB, HTML up to 8 MiB and images up to 3 MB.
+HTML previews run in a restricted frame.
+With workspace writes enabled, `kind: pdf` creates a new PDF at a relative
+path from `data_json` containing a `text` field, then opens it. The built-in
+PDF writer supports Western text. Use HTML for other scripts.
+
+`send_email` accepts an optional `attachments` array of workspace-relative
+file paths. `reply_email` accepts a message ID or a Gmail thread ID, a body,
+and optional attachments. Select the provider when multiple accounts can send.
+The reply tool resolves the recipient before browser approval. Approval shows
+attachment sizes and hashes, and the tool checks for file changes before sending.
+Gmail supports up to 8 MiB of attachments per message. Outlook supports up to
+2,560,000 bytes per message. Sending still requires a connected account with
+send permission. Replies require read permission for the target message.
+
+## Running scripts and dashboards
+
+The default launcher enables command execution. Ask JARVIS to run a workspace
+script and show its dashboard. The `run_project` tool executes Python or
+JavaScript scripts and can open a generated document in a floating window.
+When you send a dashboard request, JARVIS reserves a browser tab and loads it
+with the finished dashboard. The report link in chat also works if the browser
+blocks the tab. A standalone dashboard request finishes as soon as the output
+is available. Explicitly requested checks still run.
+For dashboard requests it can also detect newly generated HTML. Failures return
+the process output so JARVIS can fix the source and retry.
+
+For chart data already in a workspace file, say `Build a dashboard from metrics.json`.
+JARVIS renders the report directly, without generating frontend code or calling
+the model. The JSON format is:
+
+```json
+{"charts":[{"title":"Latency","labels":["Mon","Tue"],"values":[12,18],"unit":"ms"}],"source":"Service logs"}
+```
+
+Reports support up to six line or bar charts and include chart selection,
+summary values, and a filterable table.
+
+For a custom design, describe the layout and interactions you want and ask
+JARVIS to save a reusable HTML template. For example, ask it to create an
+incident dashboard with service cards and a status filter from `workload.json`
+and save the template as `incident-template.html`. Edit the data and ask
+`Build a dashboard from workload.json using incident-template.html` to render
+the same layout with the new values. This refresh runs without a model call.
+Ask JARVIS to edit the template when you want to change how the page looks
+or works.
+
+For an interactive app, ask JARVIS to build a standalone browser app and open
+it in a new tab. Describe the inputs, interactions, and visual design. JARVIS
+can generate an HTML entry file with inline CSS and JavaScript, check it, and
+load it in a preview tab. You can also open the generated `index.html` directly
+in a browser. Requests that need a server or a database use the workspace tools.
+
+The stock example saves a self-contained dashboard using the latest available
+daily closes. Refresh it by running the script again. Network access and the
+`yfinance` package are required in the selected Python environment.
+
+~~~powershell
+Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+py -3.11 .\stock_dashboard.py --show
+~~~
+
+## Phone conversation latency
+
+The paired phone sends each recorded utterance to the PC for local Whisper
+transcription. The PC executes the request and synthesizes the reply for
+playback on the phone. Opening the secure phone page warms the local audio
+workers in the background. End-of-speech detection waits about 720 ms of
+silence. Replies are synthesized in short chunks and the next chunk is prepared
+while the current one plays. The orb stays in place as its strands pulse during
+speech. Keep the phone page open for voice conversations.

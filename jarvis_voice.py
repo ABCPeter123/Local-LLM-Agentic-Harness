@@ -23,6 +23,10 @@ class WindowsVoice:
         self.options=(wake,culture,voice,confidence)
         self.popen=popen
         self.send_lock=threading.Lock()
+        self.audio_handler=None
+
+    def set_audio_handler(self,handler):
+        self.audio_handler=handler
 
     def start(self):
         if os.name != 'nt':
@@ -55,7 +59,10 @@ class WindowsVoice:
             for line in proc.stdout:
                 try:
                     value=json.loads(line)
-                    if isinstance(value,dict):self.events.put(value)
+                    if isinstance(value,dict):
+                        if self.audio_handler and value.get('event') in ('level','audio_health'):
+                            self.audio_handler(value)
+                        else:self.events.put(value)
                 except ValueError:
                     continue
         finally:

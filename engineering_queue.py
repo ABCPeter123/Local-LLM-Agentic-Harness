@@ -3,6 +3,7 @@ import argparse
 import difflib
 import io
 import json
+import os
 import re
 import stat
 import subprocess
@@ -25,7 +26,8 @@ ROUTES = ('fast', 'reasoner', 'compact', 'patch-first')
 
 def snapshot(source):
     def git(*args):
-        return subprocess.run(['git','-C',str(source),*args],check=True,capture_output=True,timeout=25).stdout
+        return subprocess.run(['git','-C',str(source),*args],env=os.environ.copy(),
+                              check=True,capture_output=True,timeout=25).stdout
     rev=git('rev-parse','HEAD').decode().strip();raw=git('archive','--format=zip',rev)
     if len(raw)>5_000_000:raise ValueError('Archive too large')
     files={};total=0

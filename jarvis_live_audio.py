@@ -3,7 +3,7 @@ import threading
 import time
 import inspect
 
-from jarvis_audio_core import Segmenter, split_wake, unfinished_command
+from jarvis_audio_core import split_wake, unfinished_command
 
 
 class LiveWhisper:
@@ -49,146 +49,363 @@ class LiveWhisper:
         with self.condition:
             self.closed=True;self.pending=None;self.cancel.set();self.condition.notify()
         # Final recognition can use the second model worker while a preview stops.
-        self.thread.join(timeout=.15)
+        self.thread.join(timeout=.02)
 
 
-def listen_conversation(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,followup=None):
-    """Keep one microphone open through wake, command and continuation."""
+class DecodeJob:
+    def __init__(self,frames):
+        self.frames=frames
+        self.cancel=threading.Event()
+        self.done=threading.Event()
+        self.text=''
+        self.error=None
+
+
+class FinalDecoder:
+    """One worker, with only the latest pending utterance retained."""
+    def __init__(self,model,transcribe):
+        self.model=model
+        self.transcribe=transcribe
+        try:self.can_cancel='cancel' in inspect.signature(transcribe).parameters
+        except (TypeError,ValueError):self.can_cancel=False
+        self.condition=threading.Condition()
+        self.pending=self.current=None
+        self.closed=False
+        self.thread=threading.Thread(target=self._run,daemon=True)
+        self.thread.start()
+
+    def submit(self,frames):
+        job=DecodeJob(frames)
+        with self.condition:
+            if self.current:self.current.cancel.set()
+            if self.pending:
+                self.pending.cancel.set()
+                self.pending.done.set()
+            self.pending=job
+            self.condition.notify()
+        return job
+
+    def _run(self):
+        import numpy as np
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda:self.closed or self.pending is not None)
+                if self.closed:return
+                job,self.pending=self.pending,None
+                self.current=job
+            try:
+                if not job.cancel.is_set():
+                    options={'cancel':job.cancel} if self.can_cancel else {}
+                    job.text=self.transcribe(self.model,np.concatenate(job.frames),False,**options)
+            except Exception as exc:job.error=exc
+            finally:
+                job.frames=[]
+                job.done.set()
+                with self.condition:self.current=None
+
+    def close(self):
+        with self.condition:
+            self.closed=True
+            if self.current:self.current.cancel.set()
+            if self.pending:
+                self.pending.cancel.set()
+                self.pending.done.set()
+                self.pending=None
+            self.condition.notify()
+
+
+def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
+            followup=None,activity=None,once=False,use_wake_detector=True):
     import numpy as np
+    from jarvis_speech_gate import ForegroundCapture,speech_band
     from jarvis_wake import WakeDetector
 
-    detector=WakeDetector(wake_model,wake)
-    segment=Segmenter(silence=.85,maximum=30,minimum=.09,floor=.0025,noise_ratio=2.8,onset=2)
-    mode='wake';armed=False;buffer=[];live=None;prefix='';deadline=0;last_display='';next_level=0
+    detector=WakeDetector(wake_model,wake) if wake and use_wake_detector else None
+    gate=ForegroundCapture()
+    vad=activity() if activity else None
+    mode='command' if once or not wake else 'wake'
+    live=None
+    final=None
+    decoder=None
+    armed=mode=='command'
+    last_display=''
+    next_level=0.
+    extended=False
+    ready=False
+    candidate=None
+    candidate_age=0.
+    forced=False
+    wake_job=None
+    final_started=None
+    resumes=0
 
-    def display(text,final=False):
+    def display(text):
         nonlocal last_display
         if mode=='wake':
             matched,text=split_wake(text,wake)
             if not matched:return
-        elif mode=='command':
+        elif wake:
             matched,remainder=split_wake(text,wake)
             if matched:text=remainder
-        if prefix:text=(prefix+' '+text).strip()
-        if text!=last_display or final:
+        if text!=last_display:
             last_display=text
-            emit('transcript',text=text,final=final)
-
-    def start_live():
-        emit('transcript_status',status='warming')
-        return LiveWhisper(model,transcribe,display,lambda value:emit('transcript_status',status=value))
+            emit('transcript',text=text,final=False)
 
     def stop_live():
         nonlocal live
-        if live is not None:
-            live.close();live=None
+        if live:
+            live.close()
+            live=None
 
-    def reset(next_mode='wake',wait=0):
-        nonlocal mode,armed,buffer,deadline,last_display
-        mode=next_mode;armed=False;buffer=[];last_display=''
-        deadline=time.monotonic()+wait if wait else 0
-        detector.reset()
+    def stop_final():
+        nonlocal final
+        if final:
+            final.cancel.set()
+            final=None
+
+    def start_final():
+        nonlocal final,decoder,final_started
+        if not final:
+            stop_live()
+            emit('transcript_status',status='finalizing')
+            if not decoder:decoder=FinalDecoder(model,transcribe)
+            final_started=time.monotonic()
+            final=decoder.submit(list(gate.frames))
+
+    def reset(next_mode):
+        nonlocal mode,armed,last_display,extended,ready,candidate,candidate_age,forced,wake_job,final_started,resumes
+        stop_live()
+        stop_final()
+        if wake_job:wake_job.cancel.set();wake_job=None
+        gate.reset()
+        mode=next_mode
+        armed=mode in ('command','followup')
+        last_display=''
+        extended=ready=False
+        candidate=None
+        candidate_age=0.
+        forced=False
+        final_started=None
+        resumes=0
+        if detector:detector.reset()
 
     try:
         with microphone(device) as mic:
+            if hasattr(mic,'speech_gate'):
+                if mic.speech_gate is None:mic.speech_gate=gate
+                else:gate=mic.speech_gate;gate.reset()
+            if once:emit('listening_ready',mode='command')
             while not (cancel and cancel.is_set()):
-                now=time.monotonic()
-                if followup is not None and followup.is_set():
-                    followup.clear()
-                    if mode=='wake' and not armed:reset('followup',6)
-                if deadline and not armed and now>=deadline:
-                    if mode in ('command','continuation'):
-                        emit('timeout');return
-                    reset()
-                frame=mic.read()
-                if frame is None:continue
-                level=float(np.sqrt(np.mean(frame*frame)))
-                if now>=next_level:
-                    emit('level',level=min(1,level/.06));next_level=now+.15
-                result=segment.push(frame,level)
-                if not armed:
-                    detected=detector.push(frame) if mode=='wake' else bool(segment.frames or result)
-                    if not detected or not (segment.frames or result):continue
-                    armed=True
-                    buffer=list(result or segment.frames)
-                    live=start_live()
-                    if mode=='wake':emit('wake_detected',text=wake)
-                    elif mode=='followup':emit('command_listening',attempt=1,followup=True)
-                else:
-                    buffer.append(frame)
-                if live and result is None:live.push(buffer,segment.dt)
-                if result is None:continue
-                stop_live()
-                if not result:
-                    reset(mode,max(0,deadline-time.monotonic()) if deadline else 0)
+                # Whisper confirms completed wake candidates when the fast detector misses one.
+                if wake_job and wake_job.done.is_set():
+                    job,wake_job=wake_job,None
+                    matched,_=split_wake(job.text,wake) if not job.error and not job.cancel.is_set() else (False,'')
+                    if matched and candidate and not armed:
+                        armed=True
+                        emit('wake_detected',text=wake)
+                        tail=list(gate.frames) if gate.state!='idle' else list(gate.pre)
+                        gate.frames=list(candidate)+tail
+                        if gate.state=='idle':gate.state='ending';gate.ending=0.
+                        candidate=None
+                        if gate.state=='ending':start_final()
+                        elif gate.state=='recording':
+                            emit('transcript_status',status='warming')
+                            live=LiveWhisper(model,transcribe,display,
+                                             lambda value:emit('transcript_status',status=value))
+                finish=getattr(cancel,'finish',None)
+                if finish and finish.is_set() and not forced:
+                    finish.clear()
+                    if not armed or not gate.frames:
+                        emit('cancelled')
+                        return
+                    forced=True
+                    if hasattr(mic,'drain'):gate.frames.extend(mic.drain())
+                    stop_final()
+                    start_final()
+                    ready=True
+                if forced:
+                    if not final.done.wait(.05):continue
+                if not forced:
+                    if followup is not None and followup.is_set():
+                        followup.clear()
+                        if mode=='wake' and not armed:
+                            reset('followup')
+                            armed=True
+                            if hasattr(mic,'discard_before'):
+                                mic.discard_before(time.monotonic()-.30)
+                            emit('listening_ready',mode='followup')
+                    frame=mic.read()
+                    if frame is None:continue
+                    now=time.monotonic()
+                    level=float(np.sqrt(np.mean(frame*frame)))
+                    if vad:
+                        speech=vad.push(frame)
+                        prob=getattr(vad,'probability',1. if speech else 0.)
+                    else:prob=None
+                    if now>=next_level:
+                        emit('level',level=min(1.,level/.06))
+                        next_level=now+.10
+                    transition=gate.push(frame,level,prob,speech_band(frame) if vad else None)
+                    if mode=='wake' and not armed and not detector and transition=='start':
+                        # Whisper confirms the wake phrase on installations without Vosk.
+                        armed=True
+                        emit('transcript_status',status='warming')
+                        live=LiveWhisper(model,transcribe,display,
+                                         lambda value:emit('transcript_status',status=value))
+                    if mode=='wake' and not armed and detector and detector.push(frame):
+                        armed=True
+                        if wake_job:wake_job.cancel.set();wake_job=None
+                        emit('wake_detected',text=wake)
+                        if gate.state=='recording':
+                            emit('transcript_status',status='warming')
+                            live=LiveWhisper(model,transcribe,display,
+                                             lambda value:emit('transcript_status',status=value))
+                        if gate.state=='idle':
+                            gate.frames=(list(candidate) if candidate else [])+list(gate.pre)
+                            gate.state='ending'
+                            gate.ending=0.
+                        if gate.state=='ending':start_final()
+                    if not armed:
+                        # Keep a completed wake candidate briefly for delayed recognition.
+                        if transition=='ready' or transition=='limit':
+                            emit('capture_metrics',mode=mode,endpoint='limit' if transition=='limit' else 'settled',
+                                 outcome='candidate',seconds=round(len(gate.frames)*gate.dt,3),
+                                 voiced_seconds=round(gate.voiced,3),floor=round(gate.floor,6),peak=round(gate.peak,6),
+                                 resumes=resumes)
+                            candidate=list(gate.frames)
+                            candidate_age=0.
+                            if detector:
+                                if not decoder:decoder=FinalDecoder(model,transcribe)
+                                wake_job=decoder.submit(candidate)
+                            gate.reset()
+                        elif candidate:
+                            candidate_age+=gate.dt
+                            if candidate_age>8:
+                                candidate=None
+                                if wake_job:wake_job.cancel.set();wake_job=None
+                        continue
+                    if transition=='start':
+                        emit('command_listening',followup=(mode=='followup'))
+                        emit('transcript_status',status='warming')
+                        if not live:
+                            live=LiveWhisper(model,transcribe,display,
+                                             lambda value:emit('transcript_status',status=value))
+                    elif transition=='resume':
+                        resumes+=1
+                        stop_final()
+                        ready=False
+                        if not live:
+                            live=LiveWhisper(model,transcribe,display,
+                                             lambda value:emit('transcript_status',status=value))
+                    elif transition=='discard':
+                        stop_live()
+                        stop_final()
+                        continue
+                    elif transition in ('end','limit'):
+                        start_final()
+                        ready=transition=='limit'
+                    elif transition=='ready':
+                        ready=True
+                    if gate.state=='ending' and gate.ending<gate.settle and transition!='limit':
+                        ready=False
+                    if live and gate.state=='recording':
+                        live.push(gate.frames,gate.dt)
+                    if ready and final and not final.done.is_set():
+                        final.done.wait(.01)
+                if not (ready and final and final.done.is_set()):
                     continue
-                emit('transcript_status',status='finalizing')
-                final=transcribe(model,np.concatenate(buffer),False)
+                if cancel and cancel.is_set():
+                    emit('cancelled')
+                    return
+                emit('capture_metrics',mode=mode,endpoint='manual' if forced else 'limit' if gate.state!='ending' else 'settled',
+                     outcome='decode_error' if final.error else 'recognized' if final.text.strip() else 'empty',
+                     seconds=round(len(gate.frames)*gate.dt,3),voiced_seconds=round(gate.voiced,3),
+                     floor=round(gate.floor,6),peak=round(gate.peak,6),resumes=resumes,
+                     decode_seconds=round(time.monotonic()-final_started,3) if final_started else 0)
+                if final.error:
+                    emit('transcript_status',status='unavailable',message=str(final.error))
+                    reset(mode)
+                    continue
+                text=final.text.strip()
                 if mode=='wake':
-                    matched,command=split_wake(final,wake)
+                    matched,command=split_wake(text,wake)
                     if not matched:
                         emit('wake_rejected',message='Wake phrase was not confirmed.')
                         emit('transcript',text='',final=True)
-                        reset();continue
+                        reset('wake')
+                        continue
                     emit('wake',text=wake)
                     if not command:
                         emit('transcript',text='',final=True)
-                        reset('command',8)
-                        emit('command_listening',attempt=1)
+                        reset('command')
+                        emit('listening_ready',mode='command')
                         continue
                 else:
-                    command=final.strip()
-                    if mode=='command':
+                    command=text
+                    if wake:
                         matched,remainder=split_wake(command,wake)
                         if matched:command=remainder
-                if prefix:command=(prefix+' '+command).strip()
-                if command and unfinished_command(command) and mode!='continuation':
-                    prefix=command;reset('continuation',2.5)
-                    emit('transcript',text=prefix,final=False)
-                    emit('command_listening',attempt=2)
+                # Give a trailing conjunction more time without splitting the audio.
+                if command and unfinished_command(command) and not forced and not extended and gate.ending<1.6:
+                    extended=True
+                    emit('transcript',text=command,final=False)
                     continue
-                if not command or unfinished_command(command):
-                    emit('timeout');return
+                if not forced and extended and gate.state=='ending' and gate.ending<1.6:
+                    continue
+                if not command:
+                    emit('transcript',text='',final=True)
+                    reset(mode)
+                    continue
                 emit('transcript',text=command,final=True)
                 emit('utterance',text=command)
                 return
             emit('cancelled')
     finally:
         stop_live()
+        stop_final()
+        if decoder:decoder.close()
 
 
-def listen_once_live(model,device,cancel,*,microphone,transcribe,emit):
-    """Push-to-talk uses the same recognizer and preview path as wake commands."""
-    import numpy as np
-    segment=Segmenter(silence=.6,maximum=30,minimum=.09,floor=.0025,noise_ratio=2.8,onset=2)
-    start=time.monotonic();last_level=0;last_text=''
-    def display(text):
-        nonlocal last_text
-        if text!=last_text:
-            last_text=text;emit('transcript',text=text,final=False)
-    live=LiveWhisper(model,transcribe,display,lambda value:emit('transcript_status',status=value))
-    emit('transcript_status',status='warming')
+def listen_conversation(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
+                        followup=None,activity=None,use_wake_detector=True):
+    return _listen(model,wake_model,wake,device,cancel,microphone=microphone,
+                   transcribe=transcribe,emit=emit,followup=followup,activity=activity,
+                   use_wake_detector=use_wake_detector)
+
+
+def listen_once_live(model,device,cancel,*,microphone,transcribe,emit,activity=None):
+    return _listen(model,None,'',device,cancel,microphone=microphone,
+                   transcribe=transcribe,emit=emit,activity=activity,once=True)
+
+
+def listen_manual(model,device,cancel,*,microphone,transcribe,emit):
+    """Capture until Finish is pressed, even when speech detection misses the voice."""
+    frames=[];live=None
     try:
         with microphone(device) as mic:
-            while not (cancel and cancel.is_set()):
-                frame=mic.read();now=time.monotonic()
-                if now-start>=8 and not segment.frames:
-                    emit('timeout');return
+            if hasattr(mic,'discard_before'):mic.discard_before(time.monotonic()-.2)
+            emit('command_listening',manual=True)
+            emit('transcript_status',status='warming')
+            live=LiveWhisper(model,transcribe,lambda text:emit('transcript',text=text,final=False),
+                             lambda value:emit('transcript_status',status=value))
+            finish=getattr(cancel,'finish',None)
+            while not (cancel and cancel.is_set()) and not (finish and finish.is_set()):
+                frame=mic.read()
                 if frame is None:continue
-                level=float(np.sqrt(np.mean(frame*frame)))
-                if now>=last_level:
-                    emit('level',level=min(1,level/.06));last_level=now+.15
-                result=segment.push(frame,level)
-                if result is not None:
-                    if not result:continue
-                    live.close()
-                    emit('transcript_status',status='finalizing')
-                    text=transcribe(model,np.concatenate(result),False)
-                    emit('transcript',text=text,final=True)
-                    if text:emit('utterance',text=text)
-                    else:emit('timeout')
-                    return
-                if segment.frames:live.push(segment.frames,segment.dt)
-            emit('cancelled')
+                frames.append(frame)
+                live.push(frames,.03)
+                if len(frames)*.03>=180:break
+            if cancel and cancel.is_set():emit('cancelled');return
+            if hasattr(mic,'drain'):frames.extend(mic.drain())
+            live.close();live=None
+            if not frames:emit('cancelled');return
+            import numpy as np
+            emit('transcript_status',status='finalizing')
+            options={'cancel':cancel} if 'cancel' in inspect.signature(transcribe).parameters else {}
+            text=transcribe(model,np.concatenate(frames),False,**options).strip()
+            if cancel and cancel.is_set():emit('cancelled');return
+            emit('transcript',text=text,final=True)
+            if text:emit('utterance',text=text)
+            else:emit('cancelled')
     finally:
-        live.close()
+        if live:live.close()

@@ -25,13 +25,16 @@ class LiveAudioTests(unittest.TestCase):
         followup=threading.Event()
         if mode=='followup':followup.set()
         frames=[np.full(480,v,dtype='float32') for v in
-                ([.04]*12+[.001]*32+([.04]*12+[.001]*32 if mode=='paused' else []))]
+                ([.04]*12+[.001]*50+([.04]*12+[.001]*50 if mode=='paused' else []))]
         class Mic:
             def __init__(self,device):self.i=0
             def __enter__(self):return self
             def __exit__(self,*args):pass
             def read(self):
-                if self.i>=len(frames):cancel.set();return None
+                if mode=='paused' and self.i==62:time.sleep(.03)
+                if self.i>=len(frames):
+                    if not cancel.wait(.2):cancel.set()
+                    return None
                 f=frames[self.i];self.i+=1;return f
         class Detector:
             def __init__(self,*args):self.count=0

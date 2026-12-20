@@ -50,13 +50,14 @@ class CapabilityTests(unittest.TestCase):
         ws=self.workspace()
         from unittest.mock import Mock
         agent=JarvisAgent(Mock(),ws,'List capabilities',self.base/'task.json',5)
-        actual={t['function']['name'] for t in agent.tools}
+        actual={t['function']['name'] for t in agent.available_tools}|{'enable_tool_group'}
         report=capability_report(True,False,True,False,{})
         self.assertEqual(actual,{t['name'] for t in report['tools']})
         self.assertEqual(report['skills'],[])
         self.assertNotIn('web_search',actual)
         self.assertIn('list_capabilities',ws.call('list_capabilities',{}))
         self.assertIn('run_command',actual)
+        self.assertNotIn('run_command',{t['function']['name'] for t in agent.tools})
 
     def test_mcp_discovery(self):
         with patch('jarvis_mcp.request',return_value={'tools':[{'name':'echo','description':'Echo'}]}) as req:

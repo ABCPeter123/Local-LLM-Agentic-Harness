@@ -35,10 +35,28 @@ def broad_test_command(argv):
 
 def tools_for(commands=False, web=False, servers=None, desktop=False):
     tools=[spec('system_info','Read basic local system and workspace information.',{},[]),
+           spec('find_files','Find files by literal filename. With system read, include_ignored=1 also scans ignored directories. Set versions=1 for version labels.',
+                {'query':'string','path':'string','versions':'integer','limit':'integer','include_ignored':'integer'},['query']),
+           spec('file_info','Read file size and modification time.',{'path':'string'},['path']),
+           spec('git_history','Read recent Git history for a workspace path.',
+                {'path':'string','count':'integer'},[]),
            spec('runtime_inventory','Find installed Python interpreters, pip, PowerShell, Git and Node. Use before installing dependencies.',{},[]),
+           spec('system_inventory','Read the cached local hardware, tool, model and package inventory. Set refresh to 1 to rescan local locations.',
+                {'refresh':'integer','section':'string'},[]),
+           spec('find_installed','Find an installed tool, package or model by name or path before downloading anything.',
+                {'query':'string','limit':'integer'},['query']),
+           spec('git_status','Read the workspace Git branch and changed paths.',{},[]),
+           spec('workspace_diff','Read the Git diff for one workspace file.',{'path':'string'},['path']),
            spec('inspect_api','Read public Python function signatures and class methods without executing the module.',{'path':'string'},['path']),
            spec('list_capabilities','List enabled tools, configured MCP servers and built-in workflows.',{},[]),
            spec('email_status','Check which email accounts are configured and can send.',{},[])]
+    tools.append(spec('show_visual','Open a chart or document. For bar or line, data_json has labels and numeric values. For document, supply a workspace path. For pdf, create a new PDF at path with data_json containing text. For dashboard, render a full-page report from data_json or an existing JSON path. Default format: {"charts":[{"title":"Trend","labels":["Mon","Tue"],"values":[3,5]}]}. For a custom layout, supply a reusable HTML template path and the JSON it expects.',
+                      {'kind':'string','title':'string','data_json':'string','path':'string','template':'string'},['kind','title']))
+    batch=spec('read_files','Read the first page of up to five files. Absolute paths require system read. Read missing ranges with read_file.',
+               {'paths':'array'},['paths'])
+    batch['function']['parameters']['properties']['paths']['items']={'type':'string'}
+    tools.extend([batch,spec('project_outline','Summarize workspace files and extensions in a bounded scan.',
+                             {'path':'string'},[])])
     research=spec('delegate_research','Assign up to three independent read-only research questions to local agents. Use for complex work with separable investigation.',
                   {'questions':'array'},['questions'])
     research['function']['parameters']['properties']['questions']['items']={'type':'string'}
@@ -46,10 +64,23 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
     from jarvis_connectors import email_availability
     email=email_availability(servers or {})
     if any(p['send_enabled'] for p in email.values()):
-        tools.append(spec('send_email','Send an email using a connected account. The user approves the send in the browser.',
-                          {'to':'string','subject':'string','body':'string','provider':'string'},
-                          ['to','subject','body']))
+        send=spec('send_email','Send an email using a connected account. Attach workspace files by relative path. The user approves the send.',
+                  {'to':'string','subject':'string','body':'string','provider':'string','attachments':'array'},
+                  ['to','subject','body'])
+        reply=spec('reply_email','Reply to one existing message or Gmail thread. Supply exactly one ID and optionally workspace attachment paths. The user approves the reply.',
+                   {'message_id':'string','thread_id':'string','body':'string','provider':'string','attachments':'array'},
+                   ['body'])
+        for tool in (send,reply):
+            tool['function']['parameters']['properties']['attachments']['items']={'type':'string'}
+        tools.extend([send,reply])
     if commands:
+        tools.extend([spec('list_workspace_tools','List project-local Python tools in .jarvis-tools.json.',{},[]),
+                      spec('run_workspace_tool','Run a registered project-local Python tool with a JSON object on stdin.',
+                           {'name':'string','arguments_json':'string'},['name','arguments_json'])])
+        project=spec('run_project','Run a Python or JavaScript script by its workspace-relative path. Optionally show a generated document at a workspace-relative display_path. For dashboards, omit display_path to detect new or changed HTML.',
+                     {'path':'string','arguments':'array','display_path':'string','title':'string','timeout':'integer'},['path'])
+        project['function']['parameters']['properties']['arguments']['items']={'type':'string'}
+        tools.append(project)
         command=spec('run_command','Run an argv command in the workspace without a shell. Runs with your OS privileges.',
                      {'argv':'array','cwd':'string','timeout':'integer'},['argv'])
         command['function']['parameters']['properties']['argv']['items']={'type':'string'}
@@ -59,6 +90,9 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
     if web:
         tools.extend([spec('web_search','Search public web sources. Recent and news queries require dated results.',{'query':'string'},['query']),
                       spec('web_fetch','Read text from a public HTTP or HTTPS page.',{'url':'string'},['url'])])
+        batch=spec('web_search_many','Search up to four independent public queries in one call.',{'queries':'array'},['queries'])
+        batch['function']['parameters']['properties']['queries']['items']={'type':'string'}
+        tools.append(batch)
     if desktop:
         tools.extend([
             spec('desktop_inspect','Inspect active Windows window and save a local screenshot. Returns accessible controls and screen coordinates.',{},[]),
@@ -147,17 +181,198 @@ def search_links(query):
 
 
 class JarvisWorkspace(Workspace):
-    def __init__(self,*args,commands=False,web=False,servers=None,desktop=False,external_approval=None,**kwargs):
+    def __init__(self,*args,commands=False,web=False,servers=None,desktop=False,external_approval=None,system_read=False,**kwargs):
         # Notes are local to the assistant state. Other tools use explicit gates.
         kwargs.setdefault('approval',lambda _:True)
         super().__init__(*args,**kwargs)
         self.commands=commands;self.web=web;self.servers=servers or {};self.command_used=False
-        self.desktop=desktop;self.external_approval=external_approval
+        self.desktop=desktop;self.external_approval=external_approval;self.system_read=system_read
         self.failed_commands={}
+        from jarvis_source_context import SourceContext
+        self.source_context=SourceContext(self)
+        from jarvis_research_guard import ResearchGuard
+        self.research_guard=ResearchGuard()
         self.scoped_verify=bool(self.verify_argv and len(self.verify_argv)>1 and
                                 Path(self.verify_argv[1]).name=='jarvis_verify.py')
 
     def _call(self,n,a):
+        result=self._dispatch(n,a)
+        if n=='read_file':self.source_context.remember(a,result)
+        return result
+
+    def _dispatch(self,n,a):
+        from jarvis_research_guard import WEB_TOOLS
+        if n not in WEB_TOOLS:self.research_guard.non_web()
+        if self.system_read:
+            from jarvis_filesystem import read_path, system_list, search, find, preview
+            if n in ('list_files','search'):
+                value=a.get('path','.')
+                if n=='list_files':return system_list(self,value,a.get('offset',0),a.get('limit',100))
+                return search(self,a['query'],value)
+            if n=='find_files':
+                return '\n'.join(find(self,a['query'],a.get('path','.'),bool(a.get('versions')),a.get('limit',40),bool(a.get('include_ignored')))) or 'No matches in bounded search.'
+            if n=='file_info':
+                p=read_path(self,a['path'])
+                if not p.is_file():raise ValueError('File not found')
+                st=p.stat()
+                return json.dumps({'path':str(p),'bytes':st.st_size,'modified':st.st_mtime})
+            if n in ('read_file','inspect_api'):
+                p=read_path(self,a['path'])
+                try:local=self.path(a['path'])==p
+                except (OSError,ValueError):local=False
+                if n=='read_file' and (not local or p.suffix.lower() in ('.pdf','.docx','.pptx','.xlsx','.zip','.png','.jpg','.jpeg','.webp','.bmp','.tiff')):
+                    return preview(self,p,a)
+                if n=='read_file' and local and p.is_file():
+                    with p.open('rb') as f:prefix=f.read(2)
+                    if p.stat().st_size>1_000_000 or prefix in (b'\xff\xfe',b'\xfe\xff'):
+                        return preview(self,p,a)
+                if n=='inspect_api' and not local:
+                    if p.suffix.lower()!='.py' or not p.is_file() or p.stat().st_size>4_000_000:
+                        raise ValueError('Select a Python file under 4 MB')
+                    return api_outline(p.read_text(encoding='utf-8-sig'))
+        if n=='run_project':
+            self.rendered_page=None
+            if not self.commands:raise ValueError('Command execution is disabled')
+            path=self.path(a['path'])
+            if not path.is_file() or path.suffix.lower() not in ('.py','.js','.mjs','.cjs'):
+                raise ValueError('Select a workspace Python or JavaScript script')
+            arguments=a.get('arguments',[])
+            if (not isinstance(arguments,list) or len(arguments)>32 or
+                    any(not isinstance(x,str) or not x or chr(0) in x for x in arguments)):
+                raise ValueError('Provide up to 32 nonempty script arguments')
+            from jarvis_visuals import DOCUMENTS, document_stamp
+            display=a.get('display_path','')
+            before=None
+            if display:
+                document=self.path(display)
+                if document.suffix.lower() not in DOCUMENTS:
+                    raise ValueError('Select a supported document for display')
+                before=document_stamp(document)
+            scan=None
+            if (not display and getattr(self,'visual_event',None) and
+                    ('dashboard' in path.stem.lower() or re.search(r'\b(dashboard|display|visualize|plot)\b',getattr(self,'task',''),re.I))):
+                from jarvis_visuals import html_snapshot
+                scan=html_snapshot(self)
+            runtime='python' if path.suffix.lower()=='.py' else 'node'
+            result=self._call('run_command',{'argv':[runtime,str(path),*arguments],
+                                              'timeout':a.get('timeout',60)})
+            if result.startswith('exit=0\n') and scan is not None:
+                from jarvis_visuals import generated_html
+                display=generated_html(self,scan)
+            if result.startswith('exit=0\n') and display:
+                try:
+                    if getattr(self,'visual_event',None):
+                        result+='\n'+self._call('show_visual',{'kind':'document','title':a.get('title') or path.stem,
+                                                             'path':display})
+                        document=self.path(display)
+                        if document.suffix.lower() in ('.html','.htm') and document_stamp(document)!=before:
+                            self.report_generator=path.name
+                            self.rendered_page=document.relative_to(self.root).as_posix()
+                    elif self.path(display).is_file():result+='\nGenerated document: '+display
+                    else:result+='\nDocument was not generated: '+display
+                except (ValueError,OSError) as exc:result+='\nCould not open document: '+str(exc)
+            return result
+        if n=='show_visual':
+            self.rendered_page=None
+            from jarvis_visuals import visual
+            if not getattr(self,'visual_event',None):raise ValueError('The floating display is unavailable in this session')
+            kind=a['kind'];path=a.get('path','')
+            dashboard=kind=='dashboard'
+            if kind=='dashboard':
+                from jarvis_dashboard_builder import build_series
+                if not self.allow_write:raise ValueError('Workspace writes are disabled')
+                title=str(a['title'] or 'Dashboard').strip()[:100] or 'Dashboard'
+                path,html=build_series(self,title,a.get('data_json',''),path,a.get('template',''))
+                self._call('write_file',{'path':path,'content':html})
+                kind='document'
+            if kind=='pdf':
+                from jarvis_pdf import create_pdf
+                path=create_pdf(self,a['title'],a.get('data_json',''),path);kind='document'
+            item=visual(self,kind,a['title'],a.get('data_json',''),path)
+            self.visual_event('visual',item)
+            if item.get('extension') in ('.html','.htm') and (dashboard or item['path'] in self.changed):
+                self.rendered_page=item['path']
+            return 'Opened floating display: '+item['title']+(' at '+path if dashboard else '')
+        if n=='write_files':
+            if not self.allow_write:raise ValueError('Workspace writes are disabled')
+            files=a.get('files')
+            if not isinstance(files,list) or not 1<=len(files)<=8:
+                raise ValueError('Provide one to eight new files')
+            paths=set();total=0
+            for item in files:
+                if not isinstance(item,dict) or not isinstance(item.get('content'),str):
+                    raise ValueError('Each file requires path and content')
+                p=self.path(item.get('path'))
+                if p in paths or p.exists():raise ValueError('File already exists or is repeated: '+str(p.relative_to(self.root)))
+                paths.add(p);total+=len(item['content'].encode('utf8'))
+            if total>200000:raise ValueError('Batch exceeds 200000 bytes')
+            results=[]
+            for item in files:
+                try:results.append(self._call('write_file',item))
+                except (ValueError,OSError,UnicodeError) as exc:
+                    results.append('ERROR creating '+item['path']+': '+str(exc));break
+            return '\n'.join(results)
+        if n in ('list_workspace_tools','run_workspace_tool'):
+            if not self.commands:raise ValueError('Command execution is disabled')
+            from jarvis_workspace_tools import registry,call
+            if n=='list_workspace_tools':return json.dumps(registry(self),ensure_ascii=False)
+            return call(self,a['name'],a.get('arguments_json','{}'))
+        if n=='read_files':
+            paths=a.get('paths')
+            if not isinstance(paths,list) or not 1<=len(paths)<=5 or not all(isinstance(p,str) for p in paths):
+                raise ValueError('Provide one to five relative file paths')
+            rows=[]
+            for path in dict.fromkeys(paths):
+                try:rows.append(path+'\n'+self._call('read_file',{'path':path,'start':1,'end':40})[:2200])
+                except (OSError,ValueError,UnicodeError) as exc:rows.append(path+'\nERROR: '+str(exc))
+            return clip('\n\n'.join(rows),10000)
+        if n=='project_outline':
+            from collections import Counter
+            from itertools import islice
+            files=list(islice(self.files(self.path(a.get('path','.'))),501))
+            paths=[p.relative_to(self.root).as_posix() for p in files[:500]]
+            return json.dumps({'files_scanned':len(paths),'limited':len(files)>500,
+                'extensions':dict(Counter(Path(p).suffix.lower() or '(none)' for p in paths)),
+                'paths':paths[:100]},ensure_ascii=False)
+        if n in ('system_inventory','find_installed'):
+            from jarvis_system_inventory import load_cached,refresh,find
+            state=self.state
+            root=getattr(self,'system_root',Path(__file__).resolve().parent)
+            data=refresh(state,root,force=bool(a.get('refresh'))) if (
+                a.get('refresh') or not load_cached(state)) else load_cached(state)
+            if n=='find_installed':
+                return json.dumps(find(data,a['query'],a.get('limit',30)),ensure_ascii=False)
+            section=a.get('section','')
+            sections=('hardware','disks','tools','binaries','environments','models','packages')
+            if section:
+                if section not in sections:raise ValueError('Choose a section: '+', '.join(sections))
+                value=data.get(section,[])
+                if isinstance(value,list):return json.dumps({'section':section,'items':value[:35],
+                    'truncated':len(value)>35},ensure_ascii=False)
+                return json.dumps({section:value},ensure_ascii=False)
+            return json.dumps({'root':data.get('root'),'time':data.get('time'),
+                'hardware':data.get('hardware'),'disks':data.get('disks'),
+                'tools':data.get('tools'),'counts':{s:len(data.get(s,[]))
+                    for s in ('binaries','environments','models','packages')},
+                'sections':sections,'scan_limited':data.get('scan_limited')},ensure_ascii=False)
+        if n in ('git_status','workspace_diff'):
+            from jarvis_file_tools import git_read
+            if n=='git_status':
+                args=['status','--short','--branch','--untracked-files=normal']
+            else:
+                path=self.path(a['path'])
+                if not path.is_file():raise ValueError('Select an existing workspace file')
+                args=['diff','--no-ext-diff','--no-textconv','--',str(path.relative_to(self.root))]
+            result=git_read(self.root,args)
+            if result.returncode:raise ValueError(result.stderr.decode('utf8','replace')[:500])
+            return clip(result.stdout.decode('utf8','replace'),8000) or 'No changes.'
+        if n in ('find_files','file_info','git_history'):
+            from jarvis_file_tools import find_files,file_info,git_history
+            if n=='find_files':
+                hits=find_files(self,a['query'],a.get('path','.'),bool(a.get('versions')),a.get('limit',40))
+                return '\n'.join(hits) or 'No matches in bounded search.'
+            if n=='file_info':return json.dumps(file_info(self,a['path']))
+            return git_history(self,a.get('path','.'),a.get('count',12))
         if n=='delegate_research':
             if not getattr(self,'research',None):raise ValueError('Research agents are unavailable in this session')
             return json.dumps(self.research.run(a['questions']),ensure_ascii=False)
@@ -165,17 +380,55 @@ class JarvisWorkspace(Workspace):
             from jarvis_connectors import email_availability
             return json.dumps({'accounts':email_availability(self.servers),
                 'setup':'Run jarvis_connectors.py login gmail or outlook with --allow-send to enable sending.'})
-        if n=='send_email':
+        if n in ('send_email','reply_email'):
             from jarvis_connectors import email_availability
+            from jarvis_mail import attachments
+            from jarvis_research_mail import accepted
+            if getattr(self,'email_send_uncertain',False):
+                return 'Previous email send is uncertain. Check Sent before retrying. No email was sent by this call.'
             accounts=email_availability(self.servers)
             enabled=[p for p,v in accounts.items() if v['send_enabled']]
             provider=a.get('provider') or (enabled[0] if len(enabled)==1 else '')
             if provider not in enabled:raise ValueError('Select a send-enabled email provider from email_status')
-            if not self.external_approval or not self.external_approval(provider,provider+'_send',a):
+            files,manifest=attachments(self,a.get('attachments',[]),provider)
+            if n=='reply_email':
+                mid=a.get('message_id','');tid=a.get('thread_id','')
+                if bool(mid)==bool(tid) or (tid and provider!='gmail'):
+                    raise ValueError('Provide one message ID or a Gmail thread ID')
+                lookup={'id':mid} if mid else {'thread_id':tid}
+                context_result=mcp_request(self.servers,provider,'tools/call',
+                    {'name':provider+'_reply_context','arguments':lookup},self.root)
+                if context_result.get('isError'):raise ValueError('Could not resolve the reply target')
+                try:context=json.loads(context_result['content'][0]['text'])
+                except (KeyError,IndexError,ValueError,TypeError):raise ValueError('Invalid reply context') from None
+                arguments={'id':context['id'],'to':context['to'],'body':a['body']}
+                tool=provider+'_reply'
+                review={'message_id':context['id'],'thread_id':context.get('thread_id',''),
+                        'to':context['to'],'subject':context.get('subject',''),'body':a['body']}
+            else:
+                arguments={k:a[k] for k in ('to','subject','body')}
+                tool=provider+'_send';review=dict(a)
+            if manifest:review['attachments']=manifest
+            fingerprint=digest(json.dumps([provider,arguments],sort_keys=True).encode('utf8'))
+            fingerprint=digest(json.dumps([tool,fingerprint,manifest],sort_keys=True).encode('utf8'))
+            if fingerprint in getattr(self,'email_sent',set()):
+                return 'This email was already accepted by the provider. No duplicate was sent.'
+            if getattr(self,'email_prior_uncertain',False):
+                review['_previous_send_warning']='An earlier send may have succeeded. Check Sent before approving.'
+            if not self.external_approval or not self.external_approval(provider,tool,review):
                 return 'Denied. External action was not approved.'
-            arguments={k:a[k] for k in ('to','subject','body')}
-            return clip(json.dumps(mcp_request(self.servers,provider,'tools/call',
-                {'name':provider+'_send','arguments':arguments},self.root),ensure_ascii=False),6000)
+            if manifest:
+                _,current=attachments(self,a['attachments'],provider)
+                if current!=manifest:raise ValueError('Attachments changed after approval. Review them again.')
+                arguments['attachments']=files
+            self.email_send_uncertain=True
+            result=clip(json.dumps(mcp_request(self.servers,provider,'tools/call',
+                {'name':tool,'arguments':arguments},self.root),ensure_ascii=False),6000)
+            if accepted(result):
+                self.email_send_uncertain=False
+                if not hasattr(self,'email_sent'):self.email_sent=set()
+                self.email_sent.add(fingerprint)
+            return result
         if n in ('read_file','inspect_api'):
             path=self.path(a['path'])
             if not path.is_file():
@@ -199,13 +452,15 @@ class JarvisWorkspace(Workspace):
                 finally:self.verify_argv=argv
         if n=='list_capabilities':
             from jarvis_capabilities import capability_report
-            report=capability_report(self.allow_write,bool(self.verify_argv),self.commands,self.web,self.servers)
+            report=capability_report(self.allow_write,bool(self.verify_argv),self.commands,self.web,self.servers,self.desktop)
             return json.dumps({'tools':[t['name'] for t in report['tools']],
                                'mcp_servers':report['mcp_servers'],'workflows':report['workflows'],
                                'skills':report['skills'],'web_providers':report['web_providers']},ensure_ascii=False)
         if n=='system_info':
+            from jarvis_filesystem import drives
             return json.dumps({'platform':platform.platform(),'python':sys.version.split()[0],
-                               'workspace':str(self.root),'commands':self.commands,'web':self.web,
+                               'workspace':str(self.root),'write':self.allow_write,'commands':self.commands,'web':self.web,
+                               'system_read':self.system_read,'drives':drives() if self.system_read else [],
                                'mcp_servers':sorted(self.servers)})
         if n=='inspect_api':
             path=self.path(a['path'])
@@ -289,13 +544,21 @@ class JarvisWorkspace(Workspace):
             hint=failure_hint(text)
             if code!=0:self.failed_commands[key]=hint or str(code)
             return f'exit={code}\n'+text+('\nRecovery: '+hint if hint else '')
-        if n in ('web_search','web_fetch'):
+        if n in WEB_TOOLS:
             if not self.web:raise ValueError('Web access is disabled')
+            if n=='web_search_many':
+                from jarvis_web_search import search
+                return self.research_guard.search_many(a['queries'],lambda query:
+                    json.dumps(search(query,search_links),ensure_ascii=False))
             if n=='web_search':
                 from jarvis_web_search import search
-                return json.dumps(search(a['query'],search_links),ensure_ascii=False)
-            text=fetch(a['url']);page=Page();page.feed(text)
-            return clip(' '.join(''.join(page.text).split()),6000)
+                query=a['query']
+                return self.research_guard.execute(n,query,lambda:json.dumps(search(query,search_links),ensure_ascii=False))
+            url=a['url']
+            def read_page():
+                text=fetch(url);page=Page();page.feed(text)
+                return clip(' '.join(''.join(page.text).split()),6000)
+            return self.research_guard.execute(n,url,read_page)
         if n in ('desktop_inspect','desktop_action'):
             if not self.desktop:raise ValueError('Desktop control is disabled')
             import jarvis_desktop

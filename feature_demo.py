@@ -1,6 +1,7 @@
 """Fresh local Python feature project. No dependency on JARVIS defects."""
 import argparse
 import json
+import os
 import subprocess
 import sys
 import uuid
@@ -57,7 +58,13 @@ def prepare(root):
     reg=base/'regression.py';reg.write_text(REGRESSION,encoding='utf8')
     check=base/'acceptance.py';check.write_text(ACCEPTANCE,encoding='utf8')
     def git(*args):
-        subprocess.run(['git','-C',str(source),*args],check=True,capture_output=True,timeout=20)
+        try:
+            # Passing the mapping preserves empty values after Windows environment changes.
+            subprocess.run(['git','-C',str(source),*args],env=os.environ.copy(),
+                           check=True,capture_output=True,timeout=20)
+        except subprocess.CalledProcessError as exc:
+            detail=exc.stderr.decode('utf8',errors='replace').strip()
+            raise RuntimeError(f'git {args[0]} failed: {detail or exc.returncode}') from exc
     git('init');git('config','user.name','LocalAI Demo');git('config','user.email','demo@example.invalid')
     git('add','cart.py');git('commit','-m','Starter cart project')
     return source,reg,check

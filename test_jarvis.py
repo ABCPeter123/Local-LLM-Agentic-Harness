@@ -61,7 +61,8 @@ class Tests(unittest.TestCase):
             result=agent.run()
         self.assertEqual(result['status'],'completed_unverified')
         self.assertEqual((self.root/'hello.py').read_text(),'print(42)\n')
-        self.assertIn('run_command',[t['function']['name'] for t in api.payloads[0]['tools']])
+        self.assertIn('run_command',[t['function']['name'] for t in agent.available_tools])
+        self.assertNotIn('run_command',[t['function']['name'] for t in api.payloads[0]['tools']])
         self.assertTrue((self.state/'task.json').exists())
 
     def test_detection_and_read_only(self):

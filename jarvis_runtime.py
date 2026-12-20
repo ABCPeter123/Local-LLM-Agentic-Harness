@@ -88,6 +88,12 @@ def run(argv,cwd,seconds,python_dir=None):
 
 
 def failure_hint(output):
+    if "Figure.add_trace() got an unexpected keyword argument 'column'" in output:
+        return ('Plotly add_trace uses col, not column. For subplots, create the figure with '
+                'make_subplots and pass the matching 1-based row and col.')
+    if 'The (row, col) pair sent is out of range' in output:
+        return ('Check the Plotly subplot grid with fig.print_grid(). Use a 1-based row and col '
+                'that exist in the make_subplots grid.')
     if 'externally-managed-environment' in output or 'PEP 668' in output:
         return 'This Python is externally managed. Use a project virtual environment with a pip-capable CPython.'
     if 'No module named pip' in output or "No module named 'pip'" in output:

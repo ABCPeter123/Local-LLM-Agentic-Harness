@@ -46,6 +46,18 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertIn('exit=1',ws.call('run_command',args))
         self.assertIn('Same command already failed',ws.call('run_command',args))
 
+    def test_plotly_failure_guidance(self):
+        error="Figure.add_trace() got an unexpected keyword argument 'column'"
+        self.assertIn('col, not column',failure_hint(error))
+        self.assertIn('fig.print_grid()',failure_hint('The (row, col) pair sent is out of range.'))
+        ws=JarvisWorkspace(self.work,self.state,True,commands=True)
+        self.addCleanup(ws.db.close)
+        args={'argv':[sys.executable,'-c',f'raise TypeError({error!r})']}
+        result=ws.call('run_command',args)
+        self.assertIn('exit=1',result)
+        self.assertIn('Recovery: Plotly',result)
+        self.assertIn('col, not column',ws.call('run_command',args))
+
     def test_edits_reject_invented_symbols(self):
         (self.work/'voice_assets.py').write_text('def voice_path(): pass\n')
         ws=JarvisWorkspace(self.work,self.state,True)

@@ -35,9 +35,13 @@ class Tests(unittest.TestCase):
         with req('/') as r:
             page=r.read().decode()
             self.assertIn(hub.token,page);self.assertIn('/app.js',page)
+            from jarvis_version import VERSION
+            self.assertIn('J.A.R.V.I.S. V'+VERSION,page)
+            self.assertIn('/favicon.svg',page)
             self.assertIn("frame-ancestors 'none'",r.headers['Content-Security-Policy'])
-        with req('/app.js') as r:self.assertIn(b'Command stream',r.read())
-        with req('/app.css') as r:self.assertIn(b'.hero',r.read())
+        with req('/favicon.svg') as r:self.assertIn(b'<svg',r.read())
+        with req('/app.js') as r:self.assertIn(b'Toggle current chat',r.read())
+        with req('/app.css') as r:self.assertIn(b'.orb-workspace',r.read())
         with self.assertRaises(urllib.error.HTTPError) as exc:req('/api/events')
         self.assertEqual(exc.exception.code,403)
         headers={'X-Jarvis-Token':hub.token,'Origin':base}

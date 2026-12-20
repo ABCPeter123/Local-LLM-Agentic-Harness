@@ -35,7 +35,7 @@ export function WorkspacePicker({path,api,close,select}) {
   </div>
 }
 
-const palette=['#54d9ee','#779aff','#a998ff','#56d7ad','#f3b968','#e385ae','#58b7e6','#8ac991'];
+const palette=['#eaa058','#f0c186','#f1d4a6','#56d7ad','#f3b968','#e385ae','#e6a158','#8ac991'];
 function treeModel(entries){
   const root={path:'',name:'Workspace',directory:true,children:[],weight:0};
   const nodes=new Map([['',root]]);
@@ -81,9 +81,9 @@ export function FileMap({entries,inspect}) {
     <div className="visual-head"><div><div className="eyebrow">WORKSPACE MAP</div><strong>{node.path||'Workspace'}</strong></div>
       {focus&&<button className="subtle" onClick={back}>Up one level</button>}</div>
     <svg viewBox="0 0 320 320" className="sunburst" aria-label="Interactive file size map">
-      <circle cx="160" cy="160" r="151" fill="none" stroke="#29435e" strokeDasharray="2 5"/>
+      <circle cx="160" cy="160" r="151" fill="none" stroke="#5e4529" strokeDasharray="2 5"/>
       {slices.map((s,i)=><path key={i} d={sector(s.inner,s.outer,s.start+.002,s.end-.002)}
-        fill={s.color} opacity={s.sub ? .43+(s.shade%3)*.12 : .88} stroke="#0b1625" strokeWidth="1.5"
+        fill={s.color} opacity={s.sub ? .43+(s.shade%3)*.12 : .88} stroke="#25190b" strokeWidth="1.5"
         role={s.node.other?undefined:'button'} tabIndex={s.node.other?undefined:0}
         aria-label={s.node.path||s.node.name} onClick={()=>activate(s.node)}
         onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();activate(s.node);}}}>
@@ -128,7 +128,7 @@ export function GitGraph({git,selected,inspect}){
       <svg width={width} height={rows.length*64} aria-hidden="true">
         {links.map((l,i)=><path key={i} d={l.d} stroke={l.color} strokeWidth="2" fill="none" opacity=".8"/>)}
         {rows.map((r,i)=>{const n=byHash.get(r.hash);return <circle key={r.hash} cx={n.x} cy={n.y} r={selected===r.hash?6:4.5}
-          fill={palette[r.lane%palette.length]} stroke="#102039" strokeWidth="2"/>;})}
+          fill={palette[r.lane%palette.length]} stroke="#392610" strokeWidth="2"/>;})}
       </svg>
       <div className="git-rows">{rows.map(r=><button key={r.hash} className={'graph-row '+(selected===r.hash?'selected':'')} onClick={()=>inspect(r.hash)}>
         <strong>{r.subject}</strong><small>{r.short} · {r.author} · {r.date.slice(0,10)}</small>
@@ -137,27 +137,50 @@ export function GitGraph({git,selected,inspect}){
   </div>
 }
 
-export function MissionRail({state,task,Icon,Spark}){
-  const steps=task?.steps||[],recent=steps.slice(-2),m=state.metrics||{};
-  const rate=m.decode_tps??state.last_decode?.value??0;
+export function MissionRail({state,api,Icon,Spark}){
+  const m=state.metrics||{},rate=m.decode_tps??state.last_decode?.value??0;
   const estimated=m.decode_tps!=null?m.decode_estimated:state.last_decode?.estimated;
+  const [items,setItems]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(false);
+  const workspace=React.useRef(null);
+  function merge(rows){
+    setItems(old=>[...new Map([...old,...rows].map(row=>[row.id,row])).values()].sort((a,b)=>b.id-a.id));
+  }
+  useEffect(()=>{
+    let active=true;
+    if(workspace.current!==state.workspace){workspace.current=state.workspace;setItems([]);}
+    api('/api/milestones?limit=50').then(data=>{if(active){merge(data.items);setError('');}})
+      .catch(e=>{if(active)setError(e.message);});
+    return()=>{active=false;};
+  },[state.workspace,state.major_count]);
+  async function older(){
+    if(!items.length)return;
+    setLoading(true);
+    try{const data=await api('/api/milestones?limit=50&before='+items[items.length-1].id);
+      merge(data.items);setError('');}catch(e){setError(e.message);}finally{setLoading(false);}
+  }
   return <aside className="mission-rail">
     <div className="rail-head"><span className="eyebrow">LIVE TELEMETRY</span><i className={state.busy?'rail-live active':'rail-live'}/></div>
     <div className="rail-stage"><span className="rail-icon"><Icon name="pulse" size={18}/></span>
-      <div><small>Current phase</small><strong>{state.busy?(state.stage||'Working'):'Standing by'}</strong>
+      <div><small>Current activity</small><strong>{state.busy?(state.stage||'Working'):'Standing by'}</strong>
         {state.busy&&state.phase_started&&<small>{Math.max(0,Math.floor(Date.now()/1000-state.phase_started))}s in phase</small>}</div></div>
     <div className="rail-divider"/>
     <div className="rail-stat"><span>Tool calls</span><b>{state.tool_actions||0}</b></div>
     <div className="rail-stat"><span>Model calls</span><b>{state.model_calls||0}</b></div>
-    {state.active_subagents>0&&<div className="rail-stat"><span>Research agents</span><b>{state.active_subagents}</b></div>}
     <div className="rail-stat"><span>Output tokens</span><b>{m.tokens||0}</b></div>
     <div className="rail-stat"><span>{m.decode_tps==null?'Last decode rate':'Decode rate'}</span><b>{(estimated?'~':'')+Number(rate).toFixed(1)+' t/s'}</b></div>
     <div className="rail-wave"><Spark values={(state.speed_history||[]).map(x=>x.decode)} height={30}/></div>
     <div className="rail-divider"/>
-    <div className="eyebrow">LATEST MILESTONES</div>
-    {recent.length?recent.map((s,i)=><div className="rail-action" key={i}><i className={s.error?'bad':s.finished?'ok':''}/><span>{s.label}{s.target&&<small>{s.target}</small>}</span></div>):
-      <p className="visual-hint">Actions appear as Jarvis uses tools.</p>}
-  </aside>
+    <div className="eyebrow">MAJOR UPDATES · {state.major_count||0}</div>
+    <div className="milestone-stack">{items.length?items.map(row=><details className="milestone-row" key={row.id}>
+      <summary><i className={row.label.includes('failed')||row.label.includes('stopped')?'bad':'ok'}/>
+        <span><strong>{row.label}</strong>{row.target&&<small>{row.target}</small>}
+          <time>{new Date(row.time*1000).toLocaleString()}</time></span></summary>
+      {row.task&&<p>{row.task}</p>}<p>{row.detail}</p>
+    </details>):<p className="visual-hint">Major changes and checks appear here.</p>}</div>
+    {items.length<(state.major_count||0)&&<button className="subtle" disabled={loading} onClick={older}>
+      {loading?'Loading':'Load older updates'}</button>}
+    {error&&<p className="visual-hint">{error}</p>}
+  </aside>;
 }
 
 export function SaveSnapshot({api,close}) {

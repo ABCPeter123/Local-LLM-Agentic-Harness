@@ -56,7 +56,11 @@ def prepare(ws, task, max_chars=2400, only=None):
     exact.update(rel for _,rel,_,_ in ranked if re.search(r'(?<![\w./\\])'+re.escape(rel)+r'(?![\w./\\])',task))
     highest=ranked[0][0]
     scope=getattr(ws,'allowed',None)
-    ranked=sorted(ranked,key=lambda row:(row[1] not in exact, scope is not None and row[1] not in scope,-row[0],row[1]))
+    # A named edit target takes priority over supporting files mentioned in the task.
+    targets={m.replace('\\','/').casefold() for m in re.findall(
+        r'\b(?:edit|modify|update|fix|change|patch)\s+(?:only\s+)?(?:the\s+)?[\x60"\x27]?([\w./\\-]+\.py)\b',task,re.I)}
+    ranked=sorted(ranked,key=lambda row:(scope is not None and row[1] not in scope,
+                                          row[1].casefold() not in targets,row[1] not in exact,-row[0],row[1]))
     sections=[]; selected=[]; remaining=max_chars
     # Read exact current bytes. Larger files may supply a bounded relevant excerpt.
     for score,rel,_,_ in ranked:

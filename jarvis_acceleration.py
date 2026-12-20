@@ -1,5 +1,6 @@
 """Bounded CPU, memory and disk settings for the local Jarvis runtime."""
 import ctypes
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -42,12 +43,15 @@ def tuning(mode,available=None,cpus=None):
     # Keep some logical processors and memory available for the OS and GPU runtime.
     threads=max(1,min(12 if fast else 8,cpus-(1 if fast else 2)))
     batch=max(1,min(16 if fast else 12,cpus))
-    ram=max(0,min(12288 if fast else 8192,max(0,available-GIB)*3//4//MIB))
+    reserve=768*MIB
+    ram=64 if available<=GIB else max(0,min(12288 if fast else 8192,
+                                           max(0,available-reserve)*85//100//MIB))
     # Some builds interpret zero as unlimited, so retain a small bounded cache.
     ram=max(64,ram)
     return {'mode':mode,'settings':{'--threads':str(threads),'--threads-batch':str(batch),'--cache-ram':str(ram)},
             'io_workers':max(1,min(16 if fast else 10,cpus+2)),
             'cpu_workers':max(1,min(6 if fast else 4,cpus-2)),
+            'available_mib':available//MIB,'reserve_mib':reserve//MIB,
             'index_bytes':64*MIB if fast and available>=8*GIB else 24*MIB if available>=4*GIB else 6_000_000}
 
 
@@ -105,7 +109,9 @@ def slot_options(helptext,cache,model,mode,settings,executable,layers,depth):
         def fingerprint(path):
             p=Path(path).resolve();s=p.stat()
             return (str(p).casefold(),s.st_size,s.st_mtime_ns)
-        identity=json.dumps([fingerprint(model),fingerprint(executable),settings,layers,depth],sort_keys=True)
+        kv_settings={k:v for k,v in settings.items() if k not in
+                     ('--threads','--threads-batch','--cache-ram')}
+        identity=json.dumps([fingerprint(model),fingerprint(executable),kv_settings,layers,depth],sort_keys=True)
         key=hashlib.sha256(identity.encode()).hexdigest()[:24]
         path=root/'slot-cache'/key;path.mkdir(parents=True,exist_ok=True)
         return ['--slot-save-path',str(path)],path
@@ -114,11 +120,25 @@ def slot_options(helptext,cache,model,mode,settings,executable,layers,depth):
 
 
 class SlotCache:
-    """Best-effort persistence for the single server slot, keyed by model and launch settings."""
-    def __init__(self,api,path,info=None):
+    """Coalesce snapshots of the single server slot after inference has ended."""
+    def __init__(self,api,path,info=None,*,debounce=1.5,min_interval=30):
         self.api=api;self.path=Path(path);self.last_saved=0;self.restored=False
         self.info=info if info is not None else {}
-        self.lock=threading.Lock();self.worker=None;self.again=False
+        self.condition=threading.Condition();self.io_lock=threading.Lock()
+        self.worker=None;self.pending=False;self.closed=False
+        self.generation=0;self.saved_generation=0;self.active=0
+        self.requested_at=0;self.debounce=max(0,debounce);self.min_interval=max(0,min_interval)
+
+    @contextmanager
+    def inference(self):
+        """Track actual chat requests, including failed and cancelled requests."""
+        with self.condition:
+            self.generation+=1;self.active+=1
+            self.condition.notify_all()
+        try:yield
+        finally:
+            with self.condition:
+                self.active-=1;self.condition.notify_all()
 
     def restore(self):
         if not (self.path/'slot.bin').is_file():return False
@@ -129,36 +149,65 @@ class SlotCache:
         except (OSError,ValueError,RuntimeError):self.info['state']='restore failed'
         return self.restored
 
-    def save(self):
+    def save(self,generation=None):
         import time
-        try:
-            result=self.api.request('/slots/0?action=save',{'filename':'slot-next.bin'},timeout=30)
-            if result.get('n_saved',0) and (self.path/'slot-next.bin').is_file():
-                os.replace(self.path/'slot-next.bin',self.path/'slot.bin')
-                self.last_saved=time.monotonic()
-                self.info['state']='saved'
-                return True
-        except (OSError,ValueError,RuntimeError):pass
-        self.info['state']='save failed'
-        return False
+        if generation is None:
+            with self.condition:generation=self.generation
+        with self.io_lock:
+            try:
+                result=self.api.request('/slots/0?action=save',{'filename':'slot-next.bin'},timeout=30)
+                if result.get('n_saved',0) and (self.path/'slot-next.bin').is_file():
+                    os.replace(self.path/'slot-next.bin',self.path/'slot.bin')
+                    with self.condition:
+                        # A new request may begin while the snapshot is being written.
+                        self.saved_generation=max(self.saved_generation,generation)
+                        self.last_saved=time.monotonic();self.info['state']='saved'
+                        self.condition.notify_all()
+                    return True
+            except (OSError,ValueError,RuntimeError):pass
+            with self.condition:self.info['state']='save failed'
+            return False
 
     def schedule(self):
-        with self.lock:
-            self.again=True
-            if self.worker and self.worker.is_alive():return
+        import time
+        with self.condition:
+            if self.closed or self.generation<=self.saved_generation:return False
+            self.pending=True;self.requested_at=time.monotonic()
+            self._start_worker_locked();self.condition.notify_all()
+            return True
+
+    def _start_worker_locked(self):
+        if self.worker is None:
             self.worker=threading.Thread(target=self._save_loop,daemon=True)
             self.worker.start()
 
     def _save_loop(self):
+        import time
         while True:
-            with self.lock:
-                if not self.again:
+            with self.condition:
+                dirty=self.generation>self.saved_generation
+                if not dirty or (not self.pending and not self.closed):
                     self.worker=None;return
-                self.again=False
-            self.save()
+                if self.active:
+                    self.condition.wait();continue
+                if not self.closed:
+                    due=max(self.requested_at+self.debounce,
+                            self.last_saved+self.min_interval if self.last_saved else 0)
+                    delay=due-time.monotonic()
+                    if delay>0:
+                        self.condition.wait(delay);continue
+                generation=self.generation;self.pending=False
+            if not self.save(generation):
+                with self.condition:
+                    # A later schedule can retry. Avoid spinning on a broken server.
+                    if not self.pending or self.closed:
+                        self.worker=None;return
 
     def close(self):
-        with self.lock:worker=self.worker
+        with self.condition:
+            self.closed=True
+            if self.generation>self.saved_generation:self._start_worker_locked()
+            worker=self.worker;self.condition.notify_all()
         if worker:worker.join(timeout=35)
 
 

@@ -2,10 +2,11 @@
 import argparse
 import base64
 from datetime import datetime, timezone
-from email.message import EmailMessage
+from email import policy
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -65,7 +66,7 @@ def email_availability(servers):
 
 def builtin_readonly(config,tool):
     return bool(config.get('jarvis_builtin') and tool in {
-        'gmail_search','gmail_get','outlook_search','outlook_get','drive_search',
+        'gmail_search','gmail_get','gmail_reply_context','outlook_search','outlook_get','outlook_reply_context','drive_search',
         'calendar_events','drive_read','youtube_search'})
 
 
@@ -127,7 +128,7 @@ def login(provider,client_secrets=None,client_id=None,tenant='common',send=False
     print(provider+' connected in the OS keyring.',flush=True)
 
 
-def api(url,provider,params=None,body=None,raw_text=False):
+def api(url,provider,params=None,body=None,raw_text=False,mime_body=None):
     headers={'Accept':'application/json','User-Agent':'JarvisLocal/1.0'}
     if provider=='youtube' and os.environ.get('JARVIS_YOUTUBE_API_KEY'):
         params={**(params or {}),'key':os.environ['JARVIS_YOUTUBE_API_KEY']}
@@ -135,7 +136,10 @@ def api(url,provider,params=None,body=None,raw_text=False):
         headers['Authorization']='Bearer '+token(provider)
     if params:url+='?'+urllib.parse.urlencode(params)
     data=None
-    if body is not None:
+    if mime_body is not None:
+        if body is not None:raise ValueError('Choose JSON or MIME')
+        data=base64.b64encode(mime_body);headers['Content-Type']='text/plain'
+    elif body is not None:
         data=json.dumps(body).encode('utf8');headers['Content-Type']='application/json'
     req=urllib.request.Request(url,data=data,headers=headers)
     try:
@@ -154,10 +158,15 @@ def api(url,provider,params=None,body=None,raw_text=False):
 
 
 def schema(name,description,properties,required=(),read=True):
-    return {'name':name,'description':description,'inputSchema':{
+    result={'name':name,'description':description,'inputSchema':{
         'type':'object','properties':{k:{'type':v} for k,v in properties.items()},
         'required':list(required),'additionalProperties':False},
         'annotations':{'readOnlyHint':read}}
+    if 'attachments' in properties:
+        result['inputSchema']['properties']['attachments']['items']={
+            'type':'object','properties':{k:{'type':'string'} for k in ('name','content_type','data')},
+            'required':['name','content_type','data'],'additionalProperties':False}
+    return result
 
 
 def definitions(provider):
@@ -165,13 +174,20 @@ def definitions(provider):
         'gmail':[schema('gmail_search','Search Gmail messages using Gmail query syntax.',
                         {'query':'string','limit':'integer'},('query',)),
                  schema('gmail_get','Read one Gmail message by ID.',{'id':'string'},('id',)),
+                 schema('gmail_reply_context','Resolve a Gmail message or thread for a reply.',
+                        {'id':'string','thread_id':'string'}),
                  schema('gmail_send','Send an email from Gmail.',
-                        {'to':'string','subject':'string','body':'string'},('to','subject','body'),False)],
+                        {'to':'string','subject':'string','body':'string','attachments':'array'},('to','subject','body'),False),
+                 schema('gmail_reply','Reply to a specific Gmail message.',
+                        {'id':'string','to':'string','body':'string','attachments':'array'},('id','to','body'),False)],
         'outlook':[schema('outlook_search','Search Outlook messages.',
                           {'query':'string','limit':'integer'}),
                    schema('outlook_get','Read an Outlook message by ID.',{'id':'string'},('id',)),
+                   schema('outlook_reply_context','Resolve an Outlook message for a reply.',{'id':'string'},('id',)),
                    schema('outlook_send','Send an Outlook email.',
-                          {'to':'string','subject':'string','body':'string'},('to','subject','body'),False)],
+                          {'to':'string','subject':'string','body':'string','attachments':'array'},('to','subject','body'),False),
+                   schema('outlook_reply','Reply to a specific Outlook message.',
+                          {'id':'string','to':'string','body':'string','attachments':'array'},('id','to','body'),False)],
         'google':[schema('drive_search','Find Google Drive files by name.',
                          {'query':'string','limit':'integer'},('query',)),
                   schema('drive_read','Read a Google Doc, Sheet or text file by Drive ID.',
@@ -185,6 +201,42 @@ def definitions(provider):
     return [r for r in rows if r['annotations']['readOnlyHint'] or send]
 
 
+def valid_id(value):
+    if not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9_+=-]{1,512}',value):
+        raise ValueError('Invalid message or thread ID')
+    return urllib.parse.quote(value,safe='')
+
+
+def reply_context(provider,args):
+    from jarvis_mail import address
+    if provider=='gmail':
+        base='https://gmail.googleapis.com/gmail/v1/users/me'
+        ident=args.get('id')
+        if bool(ident)==bool(args.get('thread_id')):raise ValueError('Provide one message ID or thread ID')
+        if not ident:
+            thread=api(base+'/threads/'+valid_id(args['thread_id']),provider,{'format':'metadata'})
+            rows=thread.get('messages',[])
+            if not rows:raise ValueError('Thread has no messages')
+            ident=max(rows,key=lambda m:int(m.get('internalDate') or 0)).get('id')
+        msg=api(base+'/messages/'+valid_id(ident),provider,{'format':'metadata'})
+        headers={h.get('name','').lower():h.get('value','') for h in msg.get('payload',{}).get('headers',[])}
+        own=api(base+'/profile',provider).get('emailAddress','').casefold()
+        sender=address(headers.get('from',''))
+        to=address(headers.get('to','')) if sender.casefold()==own else address(headers.get('reply-to') or headers.get('from',''))
+        if not msg.get('threadId') or not headers.get('message-id'):raise ValueError('Original message lacks threading headers')
+        return {'id':msg['id'],'thread_id':msg['threadId'],'to':to,'subject':headers.get('subject',''),
+                'message_id':headers['message-id'],'references':headers.get('references','')}
+    base='https://graph.microsoft.com/v1.0/me'
+    msg=api(base+'/messages/'+valid_id(args.get('id')),provider)
+    sent=api(base+'/mailFolders/sentitems',provider,{'$select':'id'})
+    recipients=(msg.get('toRecipients') if msg.get('parentFolderId')==sent.get('id')
+                else msg.get('replyTo') or [msg.get('from',{})]) or []
+    if len(recipients)!=1:raise ValueError('A single reply recipient is required')
+    to=address(recipients[0].get('emailAddress',{}).get('address',''))
+    return {'id':msg['id'],'to':to,'subject':msg.get('subject',''),
+            'message_id':msg.get('internetMessageId',''),'references':''}
+
+
 def call(provider,name,args):
     allowed={d['name']:d for d in definitions(provider)}
     if name not in allowed or not isinstance(args,dict):raise ValueError('Unknown tool or invalid arguments')
@@ -194,7 +246,7 @@ def call(provider,name,args):
     for k,v in args.items():
         expected=spec['properties'][k]['type']
         if (expected=='string' and (not isinstance(v,str) or len(v)>10000)) or (
-                expected=='integer' and type(v) is not int):
+                expected=='integer' and type(v) is not int) or (expected=='array' and not isinstance(v,list)):
             raise ValueError('Invalid argument '+k)
     limit=max(1,min(20,args.get('limit',10)))
     query=args.get('query','')
@@ -213,23 +265,45 @@ def call(provider,name,args):
             for child in part.get('parts',[]):extract(child)
         extract(payload)
         headers={h.get('name','').lower():h.get('value','') for h in payload.get('headers',[])}
-        return {'id':message.get('id'),'from':headers.get('from'),'to':headers.get('to'),
+        return {'id':message.get('id'),'thread_id':message.get('threadId'),'from':headers.get('from'),'to':headers.get('to'),
                 'subject':headers.get('subject'),'date':headers.get('date'),
                 'snippet':message.get('snippet'),'body':'\n'.join(parts)[:16000]}
-    if name=='gmail_send':
-        msg=EmailMessage();msg['To']=args['to'];msg['Subject']=args['subject'];msg.set_content(args['body'])
-        raw=base64.urlsafe_b64encode(msg.as_bytes()).decode('ascii')
-        return api('https://gmail.googleapis.com/gmail/v1/users/me/messages/send',provider,body={'raw':raw})
+    if name in ('gmail_reply_context','outlook_reply_context'):
+        return reply_context(provider,args)
+    if name in ('gmail_send','gmail_reply','outlook_send','outlook_reply'):
+        from jarvis_mail import address,decoded,message
+        context=None
+        if name.endswith('_reply'):
+            context=reply_context(provider,{'id':args['id']})
+            if address(args['to']).casefold()!=context['to'].casefold():
+                raise ValueError('Reply recipient changed. Review the thread again.')
+        subject=context['subject'] if context else args['subject']
+        if provider=='outlook' and context and not subject.lower().startswith('re:'):subject='Re: '+subject
+        items=args.get('attachments',[])
+        msg=message(args['to'],subject,args['body'],items,provider,
+                    context['message_id'] if context else None,context['references'] if context else None)
+    if name in ('gmail_send','gmail_reply'):
+        raw=base64.urlsafe_b64encode(msg.as_bytes(policy=policy.SMTP)).decode('ascii')
+        body={'raw':raw}
+        if context:body['threadId']=context['thread_id']
+        return api('https://gmail.googleapis.com/gmail/v1/users/me/messages/send',provider,body=body)
     if name=='outlook_search':
         params={'$top':limit,'$select':'id,subject,from,receivedDateTime,bodyPreview'}
         if query:params['$search']='"'+query.replace('"','')+'"'
         return api('https://graph.microsoft.com/v1.0/me/messages',provider,params)
     if name=='outlook_get':
         return api('https://graph.microsoft.com/v1.0/me/messages/'+ident,provider)
+    if name=='outlook_reply':
+        return api('https://graph.microsoft.com/v1.0/me/messages/'+valid_id(args['id'])+'/reply',
+                   provider,mime_body=msg.as_bytes(policy=policy.SMTP))
     if name=='outlook_send':
+        from jarvis_mail import decoded
+        files=[{'@odata.type':'#microsoft.graph.fileAttachment','name':n,
+                'contentType':t,'contentBytes':base64.b64encode(b).decode('ascii')}
+               for n,t,b in decoded(items,provider)]
         return api('https://graph.microsoft.com/v1.0/me/sendMail',provider,body={
             'message':{'subject':args['subject'],'body':{'contentType':'Text','content':args['body']},
-            'toRecipients':[{'emailAddress':{'address':args['to']}}]},'saveToSentItems':True})
+            'toRecipients':[{'emailAddress':{'address':args['to']}}],'attachments':files},'saveToSentItems':True})
     if name=='drive_search':
         q="trashed = false and name contains '"+query.replace('\\','\\\\').replace("'","\\'")+"'"
         return api('https://www.googleapis.com/drive/v3/files',provider,

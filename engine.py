@@ -27,13 +27,18 @@ def validate_model(root,model):
         if f.read(4)!=b'GGUF':raise ValueError('Invalid GGUF signature')
     return p
 
-def command(root,port,helptext,depth=2,config=None,model=None,layers=99,staged_model=None):
+def command(root,port,helptext,depth=2,config=None,model=None,layers=99,staged_model=None,*,prompt_lookup=False):
     exe=root/EXE; model=validate_model(root,model) if model is not None else root/MODEL
     if staged_model is not None: model=Path(staged_model)
     if not exe.is_file() or not model.is_file(): raise RuntimeError('Winning runtime or model is missing: '+str(exe)+' / '+str(model))
     params={**BASE,**(config or {})}
     flags=u.spec_flags(helptext,'mtp',depth) if depth else u.spec_flags(helptext,'none',0)
     if flags is None: raise RuntimeError('This build lacks requested MTP support')
+    if prompt_lookup:
+        lookup=u.spec_flags(helptext,'ngram-mod',0)
+        if lookup is None: raise RuntimeError('This build lacks ngram-mod prompt lookup')
+        if depth:flags[1]+=','+lookup[1]
+        else:flags=lookup
     cmd=[str(exe),'-m',str(model),'--device',u.device_for(exe,'CUDA'),'--fit','off','--gpu-layers',str(layers),'--parallel','1','--jinja','--host','127.0.0.1','--port',str(port),'--alias','local-agent']
     for k,v in params.items():
         if k not in helptext: raise RuntimeError('Unsupported flag: '+k)
@@ -44,6 +49,35 @@ class ThermalStop(RuntimeError):
     """A measured over-temperature event, eligible for bounded recovery."""
 
 
+class ContextMemoryError(RuntimeError):
+    """The runtime could not allocate memory during startup."""
+
+
+def memory_failure(log_tail):
+    return any(text in log_tail.lower() for text in (
+        'out of memory', 'cuda_error_out_of_memory', 'cuda error 2',
+        'failed to allocate', 'unable to allocate', 'allocation failed',
+        'not enough memory', 'cudamalloc failed'))
+
+
+@contextlib.contextmanager
+def context_server(root, port=8081, *, context_size='auto', factory=None, **options):
+    """Try a larger context and retry once on a verified allocation failure."""
+    sizes = (16384, 8192) if context_size == 'auto' else (int(context_size),)
+    with contextlib.ExitStack() as stack:
+        for size in sizes:
+            settings = {**(options.get('config') or {}), '--ctx-size': str(size)}
+            try:
+                api = stack.enter_context((factory or server)(root, port, **{**options, 'config': settings}))
+            except ContextMemoryError:
+                if size != sizes[-1]:
+                    print('Context allocation failed. Retrying with '+str(sizes[-1])+' tokens.', flush=True)
+                    continue
+                raise
+            yield api
+            return
+
+
 def check_guard(guard):
     if guard.reason.startswith('Temperature reached '): raise ThermalStop(guard.reason)
     if guard.reason: raise RuntimeError(guard.reason)
@@ -51,7 +85,7 @@ def check_guard(guard):
 
 @contextlib.contextmanager
 def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cooldown_limit=300,
-           performance=None,ssd_cache_dir=None,stage=False,thermal=None):
+           performance=None,ssd_cache_dir=None,stage=False,thermal=None,prompt_lookup=False):
     root=Path(root).resolve(); ensure_port(port)
     exe=root/EXE
     helptext=u.inspect(exe,'--help')
@@ -78,26 +112,36 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
     else:extra=[]
     slot_path=None
     if profile and performance!='baseline' and not storage['enabled']:
+        slot_settings={**BASE,**settings}
+        if prompt_lookup:slot_settings['prompt_lookup']='ngram-mod'
         slot_flags,slot_path=slot_options(helptext,cache,staged or source,performance,
-                                         {**BASE,**settings},exe,layers,depth)
+                                         slot_settings,exe,layers,depth)
         if slot_path:
             extra+=slot_flags
             storage.update(enabled=True,kind='slot',path=str(slot_path),
                            reason='Single slot saved to disk after tasks',state='ready')
     key=secrets.token_hex(24)
     cmd=command(root,port,helptext,depth=depth,model=model,layers=layers,config=settings,
-                staged_model=staged)+extra+['--api-key',key]
+                staged_model=staged,prompt_lookup=prompt_lookup)+extra+['--api-key',key]
     logs=root/'agent-logs'; logs.mkdir(parents=True,exist_ok=True)
-    with (logs/(time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'-server.log')).open('w',encoding='utf8') as log:
+    log_path=logs/(time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'-server.log')
+    with log_path.open('w',encoding='utf8') as log:
         proc=subprocess.Popen(cmd,cwd=str(exe.parent),stdout=log,stderr=subprocess.STDOUT)
         try:
             with u.ThermalGuard(proc,None if manual else limit) as guard:
                 api=u.API(port,key); api.thermal_guard=guard; api.manual_thermal=manual
                 api.profile={'model':str(model or MODEL),'runtime':str(EXE),'gpu_layers_requested':layers,
-                             'mtp_depth':depth,'settings':{**BASE,**settings},
+                             'mtp_depth':depth,'prompt_lookup':prompt_lookup,'settings':{**BASE,**settings},
                              'acceleration':profile,'disk_cache':storage,'cache_dir':str(cache),'model_staged':bool(staged)}
                 try:
-                    api.ready(proc)
+                    try:api.ready(proc)
+                    except (OSError,RuntimeError) as exc:
+                        log.flush()
+                        try:tail=log_path.read_bytes()[-32768:].decode('utf8','replace')
+                        except OSError:tail=''
+                        if not guard.reason and memory_failure(tail):
+                            raise ContextMemoryError('Runtime memory allocation failed. See '+str(log_path)) from exc
+                        raise
                     if slot_path:
                         api.slot_cache=SlotCache(api,slot_path,storage)
                         storage['restored']=api.slot_cache.restore()

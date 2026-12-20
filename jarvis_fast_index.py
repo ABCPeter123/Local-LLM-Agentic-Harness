@@ -20,6 +20,12 @@ def fingerprint(st):
     return '|'.join(str(getattr(st,k,0)) for k in ('st_size','st_mtime_ns','st_ctime_ns','st_dev','st_ino'))
 
 
+def should_parallelize(inputs,options):
+    """Avoid Windows process startup for small batches of changed source files."""
+    return (options['cpu_workers']>1 and len(inputs)>=800 and
+            sum(len(content) for _,content in inputs)>=1024*1024)
+
+
 def refresh(index,options,cache_dir):
     from repo_index import EXT,terms
     from project_graph import DependencyGraph
@@ -76,7 +82,7 @@ def refresh(index,options,cache_dir):
                 fresh=[row for row in pool.map(read,missing) if row is not None]
         else:fresh=[]
         inputs=[(rel,content) for rel,_,content in fresh]
-        if len(inputs)>=80 and options['cpu_workers']>1:
+        if should_parallelize(inputs,options):
             try:
                 with ProcessPoolExecutor(max_workers=options['cpu_workers']) as pool:
                     parsed=list(pool.map(parse_document,inputs,chunksize=12))

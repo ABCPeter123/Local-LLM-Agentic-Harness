@@ -1,0 +1,51 @@
+.conversation-picker{margin:0 0 9px}
+.conversation-actions{display:flex;align-items:stretch;gap:7px}
+.conversation-trigger,.conversation-new{border:1px solid #86502e99;background:linear-gradient(125deg,#382113,#21140d);
+  color:#f5d7b9;border-radius:11px;transition:background .16s,border-color .16s}
+.conversation-trigger{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:8px 10px;text-align:left}
+.conversation-trigger:hover,.conversation-new:hover,.conversation-trigger[aria-expanded=true]{border-color:#df8846;background:#422714}
+.conversation-icon{display:grid;place-items:center;width:34px;height:34px;flex:none;border-radius:9px;
+  color:#ffad65;background:#6c351b66;border:1px solid #a65c3080}
+.conversation-icon svg,.conversation-search svg,.dock-audio svg{width:19px;height:19px;fill:none;stroke:currentColor;
+  stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.conversation-caption{display:grid;gap:2px;flex:1;min-width:0}
+.conversation-caption small,.conversation-list-head span{font:10px/1.2 var(--mono);color:#c18c65;letter-spacing:.09em;text-transform:uppercase}
+.conversation-caption strong,.conversation-row strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:650}
+.conversation-chevron{color:#e79d61;font-size:19px;line-height:1}
+.conversation-new{width:42px;flex:none;font-size:22px;color:#ffb578}
+.conversation-trigger:disabled,.conversation-new:disabled{opacity:.5;cursor:default}
+.conversation-list{margin-top:8px;padding:10px;border-radius:11px;border:1px solid #8c512e;
+  background:#1d120c;box-shadow:inset 0 1px #e9924420}
+.conversation-list-head{display:flex;align-items:center;justify-content:space-between;padding:2px 2px 9px;color:#f7d3b0;font-size:14px}
+.conversation-search{display:flex;align-items:center;gap:8px;border:1px solid #734526;border-radius:8px;background:#29180e;
+  color:#dd9560;padding:0 8px}
+.conversation-search svg{width:16px;height:16px;flex:none}
+.conversation-search input{width:100%;min-width:0;border:0!important;background:transparent!important;color:#f9ddc3;
+  padding:8px 2px;font-size:13px;outline:none!important}
+.conversation-search:focus-within{border-color:#ef9a4f}
+.conversation-results{max-height:min(34vh,290px);overflow:auto;scrollbar-color:#76472a transparent;margin-top:7px}
+.conversation-row{display:flex;align-items:center;gap:8px;justify-content:space-between;width:100%;padding:8px;
+  border:1px solid transparent;border-radius:8px;text-align:left;color:#e6c5a8}
+.conversation-row span{display:grid;gap:3px;min-width:0}
+.conversation-row small,.conversation-empty{font-size:11px;color:#b48b6a}
+.conversation-row:hover{background:#382215}
+.conversation-row.selected{border-color:#9d572c;background:#432715;color:#ffdbb6}
+.conversation-row b{color:#ffae65}
+.conversation-empty{padding:6px;margin:0}
+.conversation-more{margin-top:6px;padding:6px 8px;color:#e7a16a;font-size:12px}
+.orbit-window-body .stream{padding:10px 1px;min-height:100px}
+.orbit-window-body .task{padding:6px 0 12px;border-bottom:1px solid #79503355;margin-bottom:12px}
+.orbit-window-body .task:last-child{border:0;margin-bottom:0}
+.orbit-window-body .message{gap:9px}
+.orbit-window-body .identity{width:28px;height:28px;border-radius:9px;flex:none}
+.orbit-window-body .user-message .message-content{background:#402719;border-color:#734629;border-radius:3px 12px 12px 12px}
+.orbit-window-body .assistant-message .message-content{color:#efd6be;line-height:1.55}
+.dock-audio svg{width:19px;height:19px}
+.dock-audio[aria-pressed=true]{color:#9b795d}
+.dock-audio-panel{position:absolute;bottom:calc(100% + 10px);right:0;width:min(360px,100%);max-height:65vh;overflow:auto;
+  padding:13px;border:1px solid #995b2d;border-radius:13px;background:#21150ff5;backdrop-filter:blur(20px);box-shadow:0 15px 45px #0008}
+.dock-audio-panel header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;color:#f8d1ad}
+.dock-audio-panel header button{font-size:20px;color:#eaa36c}
+.dock-audio-panel .hero-panel{padding:10px}
+.dock-audio-panel .voice-controls{justify-content:flex-start}
+@media(max-width:500px){.dock-input{gap:3px;padding:6px}.dock-input button{width:30px;height:30px}}

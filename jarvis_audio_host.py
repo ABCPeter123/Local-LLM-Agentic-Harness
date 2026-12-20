@@ -53,16 +53,19 @@ class AudioDeviceError(RuntimeError):
 class Microphone:
     """Keep capturing while recognition runs so the start of a command is retained."""
     def __init__(self,device=None):
-        self.device=device;self.frames=queue.Queue(maxsize=500);self.stream=None
-        self.last_callback=0;self.dropped_frames=0;self.input_overflows=0
+        self.device=device;self.frames=queue.Queue(maxsize=300);self.stream=None
+        self.last_callback=0;self.dropped_frames=0;self.input_overflows=0;self.latest_level=0.
     def __enter__(self):
         import sounddevice as sd
+        import numpy as np
         try:self.rate=input_rate(sd,self.device)
         except Exception as exc:raise AudioDeviceError('Microphone configuration unavailable: '+str(exc)) from exc
         def callback(indata,frames,when,status):
             self.last_callback=time.monotonic()
             if getattr(status,'input_overflow',False):self.input_overflows+=1
-            item=(resample_frame(indata[:,0].copy(),self.rate),time.monotonic())
+            frame=resample_frame(indata[:,0].copy(),self.rate)
+            self.latest_level=min(1.,float(np.sqrt(np.mean(frame*frame)))/.06)
+            item=(frame,self.last_callback)
             try:self.frames.put_nowait(item)
             except queue.Full:
                 self.dropped_frames+=1
@@ -93,6 +96,11 @@ class Microphone:
         import numpy as np
         with self.frames.mutex:
             return any(float(np.sqrt(np.mean(frame*frame)))>.006 for frame,_ in self.frames.queue)
+    def drain(self):
+        frames=[]
+        with self.frames.mutex:
+            while self.frames.queue:frames.append(self.frames.queue.popleft()[0])
+        return frames
     def discard_before(self,when):
         with self.frames.mutex:
             while self.frames.queue and self.frames.queue[0][1]<=when:self.frames.queue.popleft()
@@ -123,16 +131,17 @@ def capture(device=None,wait=15,on_level=lambda level:None,*,mic=None,on_partial
 
 
 def transcribe(model,audio,wake=False,*,cancel=None):
-    if audio is None:return ''
+    if audio is None or (cancel and cancel.is_set()):return ''
     options={'language':'en','beam_size':1 if wake else 2,
              'condition_on_previous_text':False,'vad_filter':False,'without_timestamps':True}
     if wake:options['temperature']=0.0
     segments,_=model.transcribe(audio,**options)
     if cancel:
         def until_cancelled():
-            for segment in segments:
-                if cancel.is_set():break
-                yield segment
+            iterator=iter(segments)
+            while not cancel.is_set():
+                try:yield next(iterator)
+                except StopIteration:return
         return usable_segments(until_cancelled())
     return usable_segments(segments)
 
@@ -210,9 +219,9 @@ def complete_command(model,command,device,mic,cancel,level):
     return (command+' '+extra).strip() if extra and not unfinished_command(extra) else ''
 
 
-def listen(model,voice,wake,device,cancel=None):
+def listen(model,voice,wake,device,cancel=None,*,mic=None):
     level=lambda value:emit('level',level=value)
-    with Microphone(device) as mic:
+    with (nullcontext(mic) if mic is not None else Microphone(device)) as mic:
         while not (cancel and cancel.is_set()):
             heard=False;checked=False
             def partial(audio):
@@ -252,6 +261,12 @@ def listen(model,voice,wake,device,cancel=None):
         emit('cancelled')
 
 
+class ListenControl(threading.Event):
+    def __init__(self):
+        super().__init__()
+        self.finish=threading.Event()
+
+
 def read_requests(requests,followup=None):
     """Read cancellation while the audio thread is capturing or transcribing."""
     current=None
@@ -264,7 +279,10 @@ def read_requests(requests,followup=None):
             if op=='cancel':
                 if current:current.set()
                 continue
-            event=threading.Event() if op in ('listen','listen_once') else None
+            if op=='finish':
+                if current:current.finish.set()
+                continue
+            event=ListenControl() if op in ('listen','listen_once','listen_manual') else None
             if event:current=event
             requests.put((request,event))
             if op=='close':return
@@ -287,8 +305,8 @@ def main():
             print(sd.query_devices());return 0
         device=os.environ.get('JARVIS_MIC_DEVICE')
         if device and device.isdigit():device=int(device)
-        rate=input_rate(sd,device)
         if a.probe_seconds:
+            rate=input_rate(sd,device)
             import numpy as np
             end=time.monotonic()+min(30,max(1,a.probe_seconds));levels=[]
             with Microphone(device) as mic:
@@ -307,33 +325,48 @@ def main():
             from vosk import Model,SetLogLevel
             SetLogLevel(-1)
             wake_model=Model(str(a.assets/'enhanced'/VOSK_DIR))
+        from jarvis_voice_activity import SpeechActivity,load_activity_model
+        from jarvis_audio_input import AudioInput
+        try:
+            activity_model=load_activity_model()
+            SpeechActivity(activity_model).push(__import__('numpy').zeros(512,dtype='float32'))
+            activity=lambda:SpeechActivity(activity_model)
+        except (ImportError,OSError,RuntimeError,ValueError):
+            activity=None
         voice=None
-        # Verify that the selected input device can actually open.
-        emit('ready',culture='en-US' if wake_model else 'en-GB',voice='Kokoro Heart' if wake_model else 'Piper Cori',backend='neural',sample_rate=rate)
+        emit('ready',culture='en-US' if wake_model else 'en-GB',voice='Kokoro Heart' if wake_model else 'Piper Cori',backend='neural',speech_activity=bool(activity))
+        audio=AudioInput(device,Microphone,emit).start()
+        def voice_event(event,**data):
+            if event!='level':emit(event,**data)
         requests=queue.Queue();followup=threading.Event()
         threading.Thread(target=read_requests,args=(requests,followup),daemon=True).start()
-        while True:
-            request,cancel=requests.get()
-            try:
-                op=request.get('op')
-                if op=='listen':
-                    if wake_model:
+        try:
+            while True:
+                request,cancel=requests.get()
+                try:
+                    op=request.get('op')
+                    if op=='listen':
                         from jarvis_live_audio import listen_conversation
-                        with_microphone_retry(lambda:listen_conversation(model,wake_model,a.wake,device,cancel,
-                            microphone=Microphone,transcribe=transcribe,emit=emit,followup=followup),cancel)
-                    else:listen(model,voice,a.wake,device,cancel)
-                elif op=='listen_once':
-                    from jarvis_live_audio import listen_once_live
-                    with_microphone_retry(lambda:listen_once_live(model,device,cancel,microphone=Microphone,
-                                     transcribe=transcribe,emit=emit),cancel)
-                elif op=='say':
-                    if voice is None:
-                        from piper_tts import PiperVoice
-                        voice=PiperVoice.load(str(voice_path(a.assets)))
-                    speak(voice,str(request.get('text','')));emit('spoken')
-                elif op=='close':break
-                else:emit('error',message='Unknown voice operation')
-            except Exception as exc:emit('error',message=str(exc))
+                        listen_conversation(model,wake_model,a.wake,device,cancel,
+                            microphone=lambda _:audio,transcribe=transcribe,emit=voice_event,
+                            followup=followup,activity=activity,use_wake_detector=wake_model is not None)
+                    elif op=='listen_once':
+                        from jarvis_live_audio import listen_once_live
+                        listen_once_live(model,device,cancel,microphone=lambda _:audio,
+                                         transcribe=transcribe,emit=voice_event,activity=activity)
+                    elif op=='listen_manual':
+                        from jarvis_live_audio import listen_manual
+                        listen_manual(model,device,cancel,microphone=lambda _:audio,
+                                      transcribe=transcribe,emit=voice_event)
+                    elif op=='say':
+                        if voice is None:
+                            from piper_tts import PiperVoice
+                            voice=PiperVoice.load(str(voice_path(a.assets)))
+                        speak(voice,str(request.get('text','')));emit('spoken')
+                    elif op=='close':break
+                    else:emit('error',message='Unknown voice operation')
+                except Exception as exc:emit('error',message=str(exc))
+        finally:audio.close()
     except Exception as exc:
         emit('error',message=str(exc));return 1
     return 0

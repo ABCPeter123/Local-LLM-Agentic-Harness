@@ -8,11 +8,11 @@ class Segmenter:
     def __init__(self, frame_seconds=.03, silence=.75, maximum=20, minimum=.15, floor=.0035, noise_ratio=3.2, onset=3):
         self.dt=frame_seconds;self.silence=silence;self.maximum=maximum;self.minimum=minimum
         self.floor=floor;self.noise_ratio=noise_ratio;self.onset=onset
-        self.pre=deque(maxlen=max(1,round(.3/frame_seconds)))
+        self.pre=deque(maxlen=max(1,round(.45/frame_seconds)))
         self.frames=[];self.noise=.0015;self.run=0;self.voiced=0;self.quiet=0
-    def push(self,frame,level):
+    def push(self,frame,level,speech=None):
         threshold=max(self.floor,self.noise*self.noise_ratio)
-        active=level>=threshold
+        active=level>=threshold if speech is None else bool(speech)
         if not self.frames:
             self.pre.append(frame)
             if active:self.run+=1

@@ -109,6 +109,26 @@ class Reliability(unittest.TestCase):
         (self.root/'index.html').touch()
         self.assertFalse(eligible('make a website',self.root,False,verifier))
 
+    def test_standalone_app_completion_supplies_its_new_tab_url(self):
+        from jarvis import execute_task
+        task='Build and run a standalone browser app for sorting notes. Open it in a new tab.'
+        self.assertTrue(eligible(task,self.root,False,None))
+        self.assertTrue(eligible(task+' Include a large readout.',self.root,False,None))
+        self.assertFalse(eligible('Build a standalone browser app with a backend',self.root,False,None))
+        html='<!doctype html><html><body><h1>Notes</h1><button>Sort</button></body></html>'
+        api=SimpleNamespace(request=lambda *a,**k:{'choices':[{'finish_reason':'stop','message':{'content':html}}]})
+        hub=Hub();hub.workspace=self.root;hub.attach_chats(self.state)
+        job=hub.submit(task,request_id='a'*32)
+        result=execute_task(api,self.root,self.state,task,[],commands=True,web=False,servers={},
+            read_only=False,verify=None,budget=10,steps=5,rounds=1,on_event=hub.progress)
+        self.assertEqual(result['status'],'completed_unverified',result)
+        self.assertTrue(result['preview_path'].startswith('jarvis-apps/'))
+        hub.finish(job,result)
+        event=next(e for e in hub.events if e['kind']=='answer')['data']
+        self.assertEqual(event['request_id'],'a'*32)
+        self.assertEqual(event['preview_url'],hub.visuals[-1]['url'])
+        self.assertIsNone(event['dashboard_url'])
+
     def test_preview_is_separate_from_api_and_blocks_traversal(self):
         (self.root/'index.html').write_text('<html><body>Hello</body></html>')
         (self.root/'style.css').write_text('body{color:red}')

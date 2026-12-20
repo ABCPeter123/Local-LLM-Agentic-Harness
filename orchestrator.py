@@ -8,6 +8,7 @@ import urllib.error
 from pathlib import Path
 from agent import Agent, Workspace, atomic, digest
 from engine import ROOT, ThermalStop, server, validate_model, check_guard
+from jarvis_acceleration import SlotCache
 import unified_local_ai as u
 
 DONE = {'verified', 'completed_unverified'}
@@ -36,6 +37,12 @@ class CoolingAPI:
             if left <= 0:
                 raise TimeoutError('Task wall-time budget reached during cooling')
             timeout = min(timeout, max(1, left))
+        slot=getattr(self.api,'slot_cache',None)
+        if path=='/v1/chat/completions' and isinstance(slot,SlotCache):
+            with slot.inference():return self._request(path,data,timeout)
+        return self._request(path,data,timeout)
+
+    def _request(self,path,data,timeout):
         callback=getattr(self,'on_delta',None)
         if path == '/v1/chat/completions' and callback and hasattr(self.api,'stream_chat'):
             # A server without streaming support can still complete the request.

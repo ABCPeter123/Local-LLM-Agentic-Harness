@@ -43,7 +43,8 @@ class CandidateWorkspace(Workspace):
 
 
 def committed_files(source):
-    def git(*args):return subprocess.run(['git','-C',str(source),*args],check=True,capture_output=True,timeout=20).stdout
+    def git(*args):return subprocess.run(['git','-C',str(source),*args],env=os.environ.copy(),
+                                         check=True,capture_output=True,timeout=20).stdout
     revision=git('rev-parse','HEAD').decode().strip()
     raw=git('archive','--format=zip',revision)
     if len(raw)>5_000_000:raise ValueError('Source archive exceeds lab limit')

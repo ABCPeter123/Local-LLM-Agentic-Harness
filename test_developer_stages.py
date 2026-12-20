@@ -8,6 +8,7 @@ from developer_lab import run_trial, write_snapshot, check, STAGES
 from orchestrator import run_staged
 from smart_context import prepare
 from test_agent import Fake, call
+from developer_test_fixtures import broken_readiness_files
 
 HERE=Path(__file__).resolve().parent
 
@@ -15,7 +16,7 @@ HERE=Path(__file__).resolve().parent
 class Tests(unittest.TestCase):
     def setUp(self):
         t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.base=Path(t.name)
-        self.files={p.name:p.read_bytes() for p in HERE.glob('*.py')}
+        self.files=broken_readiness_files(HERE)
         self.driver=self.base/'pinned.py';self.driver.write_bytes(self.files['developer_checks.py'])
 
     def test_actual_target_excerpts(self):

@@ -8,20 +8,10 @@ from developer_lab import CandidateWorkspace, check, write_snapshot, STAGES, run
 from repair_context import focus
 from orchestrator import run_staged
 from test_agent import Fake, call
+from developer_test_fixtures import broken_readiness_files
 import sys
 
 HERE=Path(__file__).resolve().parent
-
-def broken_readiness_files():
-    files={p.name:p.read_bytes() for p in HERE.glob('*.py')}
-    runner=files['project_runner.py'].decode()
-    runner=runner.replace("        if any(row['status']=='running' for row in rows.values()):return []\n","",1)
-    dashboard=files['project_dashboard.py'].decode().replace(
-        "        elif status=='pending':status='ready' if name in ready else 'blocked'",
-        "        elif status=='pending' and any(rows[d]['status']!='verified' for d in t['depends']):status='blocked'")
-    files['project_runner.py']=runner.encode()
-    files['project_dashboard.py']=dashboard.encode()
-    return files
 
 class Tests(unittest.TestCase):
     def setUp(self):
@@ -51,14 +41,14 @@ class Tests(unittest.TestCase):
         self.assertNotIn(str(self.work/'unrelated.py'),self.ws.read_hash)
         self.assertIn('restricted',self.ws.call('edit_file',{'path':'unrelated.py','old':'999','new':'1'}))
     def test_diagnostic_reports_all_scenarios(self):
-        files=broken_readiness_files();base=self.base/'baseline';write_snapshot(base,files)
+        files=broken_readiness_files(HERE);base=self.base/'baseline';write_snapshot(base,files)
         driver=self.base/'driver.py';driver.write_bytes(files['developer_checks.py'])
         r=check(driver,'project-readiness','acceptance',base);self.assertEqual(r['exit'],1)
         for label in ('Initially pending','First task running','First task verified','expected','got'):
             self.assertIn(label,r['output'])
         self.assertNotIn('<td>',r['output'])
     def test_staged_adaptive_preserves_independent_gate(self):
-        files=broken_readiness_files()
+        files=broken_readiness_files(HERE)
         driver=self.base/'driver.py';driver.write_bytes(files['developer_checks.py'])
         fallback=self.base/'model.gguf';fallback.write_bytes(b'GGUF')
         seen=[]

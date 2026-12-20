@@ -12,6 +12,7 @@
     "@fontsource/ibm-plex-mono": "5.2.7",
     "@fontsource/manrope": "5.2.8",
     "esbuild": "0.25.12",
+    "qrcode": "1.5.4",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   }

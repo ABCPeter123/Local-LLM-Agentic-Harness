@@ -3,3 +3,8 @@
 !/*.md
 !/*.example.json
 !/.gitignore
+!/jarvis_favicon.svg
+!/jarvis-web/
+!/jarvis-web/phone_mic.jsx
+!/jarvis-web/phone_audio_worklet.js
+!/jarvis-web/phone_voice.test.cjs

@@ -22,6 +22,10 @@ class NeuralVoice(WindowsVoice):
         self._send('cancel')
     def arm_followup(self):
         self._send('followup')
+    def finish_listening(self):
+        self._send('finish')
+    def listen_manual(self,on_event=None):
+        return self._listen('listen_manual',on_event)
 
 
 class NeuralSpeaker:

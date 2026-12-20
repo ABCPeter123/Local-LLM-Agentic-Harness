@@ -5,6 +5,7 @@ import mimetypes
 import json
 import queue
 import secrets
+import sqlite3
 import threading
 import time
 import webbrowser
@@ -28,15 +29,19 @@ from jarvis_persistence import (TaskRetry,permissions,read_active,write_active,c
 
 ASSETS=Path(__file__).resolve().parent
 FILES={'/':('jarvis_ui.html','text/html; charset=utf-8'),
+       '/favicon.svg':('jarvis_favicon.svg','image/svg+xml'),
+       '/phone-audio-worklet.js':('jarvis-web/phone_audio_worklet.js','text/javascript; charset=utf-8'),
        '/app.js':('jarvis_react.js','text/javascript; charset=utf-8'),
        '/app.css':('jarvis_react.css','text/css; charset=utf-8')}
-MILESTONES={'edit_file','write_file','verify','send_email','set_plan','delegate_research'}
+MILESTONES={'edit_file','write_file','write_files','verify','send_email','reply_email','set_plan','delegate_research','show_visual'}
 
 
 class Job:
     def __init__(self,text,source):
         self.text=text;self.source=source;self.done=threading.Event();self.cancel=threading.Event()
         self.result={};self.speech_generation=None;self.checkpoint=None
+        self.chat_id=None;self.turn_id=None;self.history=[];self.request_id=None
+        self.last_document=None
 
 
 class Hub:
@@ -46,7 +51,7 @@ class Hub:
         self.engine='loading';self.voice='off';self.busy=False;self.speak_replies=False
         self.ack_enabled=True;self.speech=None;self.prepared=None;self.switch_workspace=None
         self.current_job=None;self.recovery=None;self.capability_options=None
-        self.stage='Idle';self.level=0;self.started=None;self.wake='Hey Jarvis';self.backend=''
+        self.stage='Idle';self.level=0;self.audio_health='';self.started=None;self.wake='Hey Jarvis';self.backend=''
         from jarvis_source_view import SourceViews
         self.source_views=SourceViews();self.source_view=None;self.desktop_frame=None
         self.approval_request=None;self.barge_enabled=False
@@ -57,7 +62,36 @@ class Hub:
         self.metrics={'tokens':0,'seconds':0};self.total_tokens=0;self.draft=''
         self.last_decode=None;self.tool_actions=0;self.model_calls=0;self.subagents=set()
         self.phase_started=None
+        from jarvis_live_dashboard import LiveDashboard
+        self.live_dashboard=LiveDashboard()
+        self.milestones=None
         self.preview=None;self.turn_tokens=0;self.session_tokens=0;self.session_total=0;self.speed_history=deque(maxlen=240);self.profile={};self.monitor=None
+        self.visuals=deque(maxlen=12)
+        self.chats=None;self.chat_id=None;self.chat_revision=0
+
+    def audio_diagnostic(self,kind,data):
+        with self.lock:
+            if not self.operation_log:return
+            from jarvis_audio_diagnostics import record
+            record(self.operation_log.with_name('audio-diagnostics.jsonl'),kind,data)
+
+    def attach_chats(self,state):
+        from jarvis_chats import ChatStore
+        with self.lock:
+            self.chats=ChatStore(state)
+            self.chats.recover_stale()
+            self.chat_id=self.chats.active()
+            self.chat_revision+=1
+
+    def change_chat(self,ident=None):
+        with self.lock:
+            if self.busy or self.recovery:raise ValueError('Finish or discard the current task first')
+            if not self.chats:raise ValueError('Chat storage unavailable')
+            selected=self.chats.select(ident) if ident else self.chats.new()
+            self.chat_id=selected
+            self.chat_revision+=1
+            self.event('chat',{'id':selected})
+            return selected
     def event(self,kind,data=None):
         with self.lock:
             self.seq+=1
@@ -75,19 +109,22 @@ class Hub:
             self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
     def snapshot(self,after,compact=False):
         with self.lock:
-            return {'version':VERSION,'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
+            return {'mobile_access':bool(getattr(self,'mobile_access',False)),'version':VERSION,'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
+                    'chat_id':self.chat_id,'chat_revision':self.chat_revision,
                     'workspace':str(self.workspace or ''),'native_audio':bool(self.speech),
                     'recovery':self.recovery,
                     'ack_enabled':self.ack_enabled,'voice_style':self.speech.voice if self.speech else DEFAULT_VOICE,
                     'voice_styles':VOICE_NAMES if self.speech else {},
-                    'stage':self.stage,'level':self.level,'started':self.started,'wake':self.wake,'backend':self.backend,
+                    'stage':self.stage,'level':self.level,'audio_health':self.audio_health,'started':self.started,'wake':self.wake,'backend':self.backend,
                     'neural':self.neural,'session_tokens':self.session_tokens,'profile':self.profile,
                     'speed_history':list(self.speed_history)[-80:],
                     'voice_mode':self.voice_mode,'metrics':self.metrics,'draft':self.draft,'preview':self.preview,
                     'last_decode':self.last_decode,'tool_actions':self.tool_actions,'model_calls':self.model_calls,
+                    'major_count':self.milestones.count if self.milestones else 0,
                     'active_subagents':len(self.subagents),'phase_started':self.phase_started,
+                    'live_dashboard':self.live_dashboard.snapshot(),
                     'transcript':self.transcript,'transcript_status':self.transcript_status,'source_view':self.source_view,
-                    'desktop_frame':self.desktop_frame,
+                    'desktop_frame':self.desktop_frame,'visuals':list(self.visuals),
                     'speaking':bool(self.speech and self.speech.play_active),'barge_enabled':self.barge_enabled,
                     'approval':self.approval_request['public'] if self.approval_request else None,
                     'draft_url':('/preview/'+self.preview_token+'/_draft' if self.busy and
@@ -95,7 +132,7 @@ class Hub:
                     'events':[e for e in self.events if e['id']>after and (not compact or
                         e['kind'] in ('user','answer','notice','workspace') or
                         (e['kind'] in ('tool_start','tool_result') and e['data'].get('name') in MILESTONES))]}
-    def submit(self,text,source='text',checkpoint=None):
+    def submit(self,text,source='text',checkpoint=None,request_id=None):
         if not isinstance(text,str) or not text.strip() or len(text)>12000:
             raise ValueError('Enter a request of up to 12000 characters.')
         text=text.strip()
@@ -103,22 +140,52 @@ class Hub:
             if self.engine=='error':raise ValueError('Model unavailable. Check the terminal and restart Jarvis.')
             if self.busy:raise ValueError('Jarvis is working on another request.')
             if self.recovery and source!='recovery':raise ValueError('Resume or discard the saved task first.')
-            job=Job(text,source);self.busy=True;self.started=time.time();self.stage='Request received'
+            job=Job(text,source)
+            job.request_id=request_id
+            if self.chats:
+                resumed=self.chats.resume_turn(text,checkpoint) if source=='recovery' and checkpoint else None
+                if resumed:
+                    job.chat_id,job.turn_id=resumed
+                    self.chats.select(job.chat_id);self.chats.mark_running(job.turn_id)
+                    self.chat_id=job.chat_id
+                else:
+                    job.chat_id=self.chats.active()
+                    job.turn_id=self.chats.begin(job.chat_id,text,source)
+                job.history=self.chats.context(job.chat_id,exclude=job.turn_id,query=text)
+                self.chat_revision+=1
+            self.busy=True;self.started=time.time();self.stage='Request received'
+            self.live_dashboard.start()
             self.tool_actions=0;self.model_calls=0;self.subagents.clear();self.phase_started=self.started
             job.checkpoint=checkpoint;self.current_job=job
-            if self.speech and source!='recovery':job.speech_generation=self.speech.begin(self.ack_enabled and source!='text')
+            if self.speech and source not in ('recovery','phone'):job.speech_generation=self.speech.begin(self.ack_enabled and source!='text')
             self.session_total+=self.turn_tokens;self.turn_tokens=0
             self.metrics={'tokens':0,'seconds':0};self.total_tokens=0
             self.draft='';self.preview=None;self.transcript='';self.transcript_status='';self.source_view=None;self.desktop_frame=None
-            self.event('user',{'text':text,'source':source})
+            self.event('user',{'text':text,'source':source,'chat_id':job.chat_id,'turn_id':job.turn_id})
             self.state();self.jobs.put(job)
             return job
     def finish(self,job,result):
         with self.lock:
             result={**result,'answer':plain_response(result.get('answer',''))}
             job.result=result
+            status=result.get('status','incomplete')
+            self.live_dashboard.finish('completed' if status in ('verified','completed','completed_unverified') else status)
+            if self.chats and job.turn_id is not None:
+                self.chats.finish(job.turn_id,result);self.chat_revision+=1
+            if self.milestones and self.tool_actions:
+                self.milestones.finish(job.text,result.get('status','incomplete'))
+            document=job.last_document
+            path=result.get('preview_path') or result.get('dashboard_path')
+            preview_url=(document['url'] if document and document['path']==path
+                         and status in ('verified','completed','completed_unverified') else None)
             self.event('answer',{'text':str(result.get('answer','')),'status':result.get('status','incomplete'),
-                                 'source':job.source,'checkpoint':result.get('checkpoint','')})
+                                 'source':job.source,'checkpoint':result.get('checkpoint',''),
+                                 'chat_id':job.chat_id,'turn_id':job.turn_id,'request_id':job.request_id,
+                                 'preview_url':preview_url,
+                                 'dashboard_url':preview_url if result.get('dashboard_path') else None})
+            if preview_url and job.source=='native' and getattr(self,'desktop_url',None):
+                threading.Thread(target=webbrowser.open_new_tab,
+                    args=(self.desktop_url.rstrip('/')+preview_url,),daemon=True).start()
             if self.speech and self.speak_replies and job.source in ('native','browser'):
                 answer=str(result.get('answer',''))
                 if result.get('status')=='incomplete':answer='The task is incomplete. '+answer
@@ -131,12 +198,30 @@ class Hub:
         with self.lock:
             if not self.current_job:raise ValueError('No task is running')
             self.current_job.cancel.set();self.stage='Stopping and saving checkpoint'
+            self.live_dashboard.transition('stopping',self.stage)
             if self.speech:self.speech.begin(False)
             self.event('phase',{'name':self.stage})
 
     def progress(self,kind,data):
         with self.lock:
             previous_stage=self.stage
+            self.live_dashboard.event(kind,data)
+            if kind=='visual':
+                item=dict(data)
+                if self.current_job:
+                    item.update(turn_id=getattr(self.current_job,'turn_id',None),
+                                chat_id=getattr(self.current_job,'chat_id',None))
+                    if self.chats and item.get('turn_id') is not None:
+                        try:self.chats.add_visual(item['turn_id'],item)
+                        except (sqlite3.Error,OSError,ValueError):
+                            self.event('notice',{'text':'Could not save this visual to chat history.'})
+                item['id']=self.seq+1
+                item=self.visual_link(item)
+                self.visuals.append(item)
+                if self.current_job and item.get('kind')=='document':
+                    self.current_job.last_document=item
+            if self.milestones and kind=='tool_result':
+                self.milestones.record(kind,data,self.current_job.text if self.current_job else '')
             if kind=='model_metrics':
                 tokens=max(0,int(data.get('tokens',0)))
                 self.turn_tokens=tokens
@@ -211,12 +296,23 @@ class Hub:
             if self.stage!=previous_stage:self.phase_started=time.time()
             self.event(kind,data)
 
+    def visual_link(self,item):
+        item=dict(item)
+        if item.get('kind')=='document':
+            item['url']='/preview/'+self.preview_token+'/'+quote(item['path'],safe='/')+'?v='+str(item['id'])
+        return item
+
     def approve_external(self,server,tool,arguments,cancel):
         request={'public':{'id':secrets.token_urlsafe(16),'server':server,'tool':tool,
                            'arguments':arguments},'event':threading.Event(),'allowed':False}
         with self.lock:
             if self.approval_request:return False
             self.approval_request=request
+            self.stage='Waiting for approval: '+tool
+            self.live_dashboard.transition('approval',self.stage)
+            self.phase_started=time.time()
+            self.event('phase',{'name':self.stage})
+            self.event('notice',{'text':'Approval required for '+tool+'. Review the approval window.'})
         try:
             while not request['event'].wait(.1):
                 if cancel.is_set() or self.stop.is_set():return False
@@ -224,6 +320,8 @@ class Hub:
         finally:
             with self.lock:
                 if self.approval_request is request:self.approval_request=None
+                self.stage='Approved action' if request['allowed'] else 'Approval closed'
+                self.phase_started=time.time()
     def decide_external(self,id,allowed):
         with self.lock:
             request=self.approval_request
@@ -242,7 +340,8 @@ class NativeVoice:
         self.hub=hub;self.args=args
         self.factory=factory or (lambda *values:make_voice(args.root,*values))
         self.lock=threading.Lock();self.cancel=None;self.voice=None;self.info=None;self.worker=None
-    def mode(self,enabled,once=False):
+    def mode(self,enabled,once=False,manual=False):
+        once=once or manual
         with self.lock:
             if self.cancel:self.cancel.set()
             previous=self.voice;old_worker=self.worker
@@ -252,7 +351,8 @@ class NativeVoice:
             if not reuse:self.info=None
             cancel=threading.Event() if enabled else None
             self.cancel=cancel
-            self.hub.voice_mode='push' if enabled and once else 'wake'
+            self.hub.voice_mode='manual' if enabled and manual else 'push' if enabled and once else 'wake'
+            with self.hub.lock:self.hub.audio_health=''
             self.hub.audio_level(0)
             self.hub.state(voice='starting' if enabled else 'off')
         if reuse:
@@ -264,8 +364,8 @@ class NativeVoice:
             try:previous.close()
             except (OSError,ValueError):pass
         if cancel:
-            worker=threading.Thread(target=self._run,args=(cancel,once,previous if reuse else None,
-                                    old_worker if reuse else None),daemon=True)
+            worker=threading.Thread(target=self._supervise,args=(cancel,once,previous if reuse else None,
+                                    old_worker if reuse else None,manual),daemon=True)
             with self.lock:self.worker=worker
             worker.start()
     def arm_barge(self):
@@ -273,10 +373,34 @@ class NativeVoice:
         if voice and cancel and not cancel.is_set() and callable(getattr(voice,'arm_followup',None)):
             try:voice.arm_followup()
             except (VoiceError,OSError,ValueError):pass
+    def finish_listening(self):
+        with self.lock:
+            voice=self.voice
+            if self.hub.voice!='hearing' or not callable(getattr(voice,'finish_listening',None)):
+                raise ValueError('No active speech capture')
+            voice.finish_listening()
     def _state(self,cancel,state):
         with self.lock:
             if self.cancel is cancel and not cancel.is_set():self.hub.state(voice=state)
-    def _run(self,cancel,once=False,reuse=None,previous_worker=None):
+    def _supervise(self,cancel,once=False,reuse=None,previous_worker=None,manual=False):
+        delay=1;notified=False
+        while not cancel.is_set() and not self.hub.stop.is_set():
+            error=self._run(cancel,once,reuse,previous_worker,manual)
+            reuse=previous_worker=None
+            if not error or cancel.is_set():return
+            if not notified:
+                self.hub.event('notice',{'text':'Voice interrupted: '+error})
+                notified=True
+            if self.args.voice_required:
+                self._state(cancel,'error');self.hub.stop.set();return
+            if once and self.hub.voice_mode!='wake':
+                self._state(cancel,'error');return
+            once=manual=False
+            with self.hub.lock:self.hub.audio_health='reconnecting'
+            self._state(cancel,'starting')
+            if cancel.wait(delay):return
+            delay=min(8,delay*2)
+    def _run(self,cancel,once=False,reuse=None,previous_worker=None,manual=False):
         voice=reuse
         try:
             if previous_worker:previous_worker.join()
@@ -286,6 +410,14 @@ class NativeVoice:
             with self.lock:
                 if cancel.is_set():return
                 self.voice=voice
+            if callable(getattr(voice,'set_audio_handler',None)):
+                def audio_event(event):
+                    if cancel.is_set():return
+                    if event.get('event')=='level':self.hub.audio_level(event.get('level',0))
+                    else:
+                        with self.hub.lock:self.hub.audio_health=event.get('status','')
+                        self.hub.audio_diagnostic('health',{'status':event.get('status','')})
+                voice.set_audio_handler(audio_event)
             info=self.info if reuse else voice.start()
             if cancel.is_set():return
             with self.lock:self.info=info
@@ -295,8 +427,12 @@ class NativeVoice:
                 kind=event.get('event')
                 if kind=='level':self.hub.audio_level(event.get('level',0))
                 elif kind=='transcript':self.hub.live_transcript(event.get('text',''))
+                elif kind=='capture_metrics':self.hub.audio_diagnostic('capture',event)
                 elif kind=='transcript_status':
                     with self.hub.lock:self.hub.transcript_status=event.get('status','')
+                    if event.get('status')=='unavailable':self.hub.audio_diagnostic('health',{'status':'unavailable'})
+                elif kind=='listening_ready':
+                    self.hub.live_transcript('');self._state(cancel,'waiting')
                 elif kind=='wake_detected':
                     # Interrupt speech as soon as the wake candidate is stable.
                     if self.hub.speech:self.hub.speech.begin(False)
@@ -309,6 +445,7 @@ class NativeVoice:
                     self.hub.event('wake',{'text':event.get('text','')})
                     self._state(cancel,'hearing')
                 elif kind=='wake_rejected':
+                    self.hub.audio_diagnostic('health',{'status':'wake_rejected'})
                     self.hub.live_transcript('');self._state(cancel,'listening')
             def arm_after_reply(job):
                 while not job.done.wait(.1):
@@ -320,10 +457,14 @@ class NativeVoice:
                     try:voice.arm_followup()
                     except (VoiceError,OSError,ValueError):pass
             while not cancel.is_set() and not self.hub.stop.is_set():
-                command=(voice.listen_once(on_event=on_event) if once else voice.listen(on_event=on_event))
+                command=(voice.listen_manual(on_event=on_event) if manual else
+                         voice.listen_once(on_event=on_event) if once else voice.listen(on_event=on_event))
                 if cancel.is_set():break
                 if not command:
                     self.hub.live_transcript('')
+                    if manual:
+                        manual=once=False;self.hub.voice_mode='wake'
+                        self._state(cancel,'listening');continue
                     if once:self._state(cancel,'off');break
                     self._state(cancel,'listening');continue
                 if command.lower().strip(' .!?') in ('stop listening','quit','exit','goodbye'):
@@ -338,6 +479,9 @@ class NativeVoice:
                 if once:
                     while not job.done.wait(.2):
                         if cancel.is_set() or self.hub.stop.is_set():return
+                    if manual:
+                        manual=once=False;self.hub.voice_mode='wake'
+                        self._state(cancel,'listening');continue
                     self._state(cancel,'off');break
                 if callable(getattr(voice,'arm_followup',None)):
                     threading.Thread(target=arm_after_reply,args=(job,),daemon=True).start()
@@ -347,14 +491,8 @@ class NativeVoice:
                     while not job.done.wait(.2):
                         if cancel.is_set() or self.hub.stop.is_set():return
                     self._state(cancel,'listening')
-        except (VoiceError,OSError,ValueError) as exc:
-            if not cancel.is_set():
-                self.hub.event('notice',{'text':'Voice unavailable: '+str(exc)+
-                    '. Use Talk in your browser or check the voice installation.'})
-                self._state(cancel,'error')
-                if self.args.voice_required:
-                    print('Required voice failed:',exc,flush=True)
-                    self.hub.stop.set()
+        except (RuntimeError,OSError,ValueError) as exc:
+            if not cancel.is_set():return str(exc) or type(exc).__name__
         finally:
             with self.lock:
                 handoff=bool(voice and self.voice is voice and self.cancel is not cancel)
@@ -370,12 +508,111 @@ class LocalServer(ThreadingHTTPServer):
     allow_reuse_address=True
 
 
-def handler_for(hub,voice,speaker=None):
+class MobileService:
+    """A separate, opt-in LAN listener. Pairing credentials stay on loopback."""
+    def __init__(self,hub,voice,speaker,port,address=None):
+        from jarvis_mobile_enrollment import EnrollmentService
+        self.hub=hub;self.voice=voice;self.speaker=speaker;self.port=port;self.address=address
+        self.lock=threading.RLock();self.server=None;self.thread=None;self.access=None
+        self.tls=None;self.secure=False
+        self.enrollment=EnrollmentService()
+
+    def _info(self):
+        info={'enabled':bool(self.server),'url':None,'https':bool(self.server and self.secure),
+              'certificate_sha256':self.tls['fingerprint'] if self.tls else None,
+              'enrollment_url':self.enrollment.info()}
+        if not self.server:return info
+        host,port=self.server.server_address[:2];token=self.access.pending()
+        scheme='https' if self.secure else 'http'
+        info['url']=f'{scheme}://{host}:{port}/?pair={token}' if token else None
+        return info
+
+    def info(self):
+        with self.lock:return self._info()
+
+    def start(self,new_code=False):
+        from jarvis_mobile import MobileAccess,mobile_address
+        from jarvis_mobile_tls import certificate_info,tls_context
+        with self.lock:
+            if not self.server:
+                host=mobile_address(self.address)
+                self.tls=certificate_info(host)
+                self.secure=bool(self.tls and (self.tls['folder']/'enabled').is_file())
+                context=tls_context(self.tls) if self.secure else None
+                access=MobileAccess(secure=self.secure)
+                server=LocalServer((host,self.port),handler_for(self.hub,self.voice,self.speaker,access))
+                if context:
+                    try:
+                        server.socket=context.wrap_socket(server.socket,server_side=True,do_handshake_on_connect=False)
+                        server.secure=True
+                    except Exception:
+                        server.server_close();raise
+                thread=threading.Thread(target=server.serve_forever,name='jarvis-mobile',daemon=True)
+                thread.start();self.server=server;self.thread=thread;self.access=access
+            elif new_code:self.access.renew()
+            return self._info()
+
+    def setup_tls(self):
+        from jarvis_mobile import mobile_address
+        from jarvis_mobile_tls import prepare_tls
+        with self.lock:
+            host=self.server.server_address[0] if self.server else mobile_address(self.address)
+            self.tls=prepare_tls(host)
+            return self._info()
+
+    def certificate(self):
+        with self.lock:
+            if not self.tls:raise ValueError('Set up phone HTTPS first')
+            return (self.tls['folder']/'ca.cer').read_bytes()
+
+    def start_enrollment(self):
+        from jarvis_mobile import mobile_address
+        with self.lock:
+            if not self.tls:raise ValueError('Set up phone HTTPS first')
+            host=self.server.server_address[0] if self.server else mobile_address(self.address)
+            if self.tls['host']!=host:raise ValueError('Network address changed. Set up HTTPS again.')
+            self.enrollment.start(host,self.port+1 if 0<self.port<65535 else 0,self.certificate())
+            return self._info()
+
+    def stop_enrollment(self):
+        with self.lock:
+            self.enrollment.stop()
+            return self._info()
+
+    def set_https(self,enabled):
+        from jarvis_mobile import mobile_address
+        from jarvis_mobile_tls import tls_context
+        with self.lock:
+            if not self.tls:raise ValueError('Set up phone HTTPS first')
+            host=self.server.server_address[0] if self.server else mobile_address(self.address)
+            if self.tls['host']!=host:raise ValueError('Network address changed. Set up HTTPS again.')
+            marker=self.tls['folder']/'enabled'
+            if enabled:tls_context(self.tls)
+            if marker.exists():marker.unlink()
+            if enabled:marker.touch()
+            self.stop()
+            return self.start()
+
+    def stop(self):
+        with self.lock:
+            self.enrollment.stop()
+            if self.server:
+                self.access.revoke()
+                self.server.shutdown();self.server.server_close();self.thread.join(timeout=2)
+                self.server=None;self.thread=None;self.access=None
+            return self._info()
+
+
+def handler_for(hub,voice,speaker=None,mobile=None):
     class Handler(BaseHTTPRequestHandler):
         server_version='JarvisLocal/1'
+        def setup(self):
+            self.request.settimeout(30)
+            super().setup()
         def log_message(self,*args):pass
         def valid_host(self):
             port=self.server.server_address[1]
+            if mobile:return self.headers.get('Host','')==f'{self.server.server_address[0]}:{port}'
             return self.headers.get('Host','') in (f'127.0.0.1:{port}',f'localhost:{port}')
         def send(self,status,body,content_type='application/json; charset=utf-8',preview=False):
             if not isinstance(body,bytes):body=json.dumps(body,ensure_ascii=False).encode('utf8')
@@ -384,24 +621,38 @@ def handler_for(hub,voice,speaker=None):
             self.send_header('Content-Length',str(len(body)))
             self.send_header('Cache-Control','no-store')
             self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('Referrer-Policy','no-referrer')
             if not preview:self.send_header('X-Frame-Options','DENY')
-            if preview:
+            if preview and content_type=='application/pdf':
+                self.send_header('Content-Security-Policy',"frame-ancestors 'self'")
+                self.send_header('Content-Disposition','inline')
+            elif preview:
                 self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts")
                 self.send_header('Access-Control-Allow-Origin','null')
             else:
-                self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; media-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; media-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.send_header('Permissions-Policy','microphone=(self)')
             self.end_headers()
             try:self.wfile.write(body)
             except (BrokenPipeError,ConnectionResetError):pass
         def authorized(self):
             origin=self.headers.get('Origin')
-            expected='http://'+self.headers.get('Host','')
-            return (self.valid_host() and (not origin or origin==expected)
+            expected=('https://' if getattr(self.server,'secure',False) else 'http://')+self.headers.get('Host','')
+            return (self.valid_host() and (not mobile or mobile.authenticated(self.headers.get('Cookie')))
+                    and (not origin or origin==expected)
                     and hmac.compare_digest(self.headers.get('X-Jarvis-Token',''),hub.token))
         def do_GET(self):
             if not self.valid_host():return self.send(403,{'error':'Invalid host'})
             url=urlsplit(self.path)
+            if mobile:
+                tokens=parse_qs(url.query).get('pair',[]) if url.path=='/' else []
+                if tokens:
+                    cookie=mobile.pair(tokens[0]) if len(tokens)==1 else None
+                    if not cookie:return self.send(403,{'error':'Pairing link is invalid or already used'})
+                    self.send_response(303);self.send_header('Location','/')
+                    self.send_header('Set-Cookie',cookie);self.send_header('Cache-Control','no-store')
+                    self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Length','0');self.end_headers();return
+                if not mobile.authenticated(self.headers.get('Cookie')):return self.send(403,{'error':'Open the pairing link printed by JARVIS'})
             if url.path.startswith('/preview/'):
                 parts=url.path.split('/',3)
                 if len(parts)!=4 or not hmac.compare_digest(parts[2],hub.preview_token) or not hub.workspace:
@@ -418,13 +669,15 @@ def handler_for(hub,voice,speaker=None):
                     if rel.is_absolute() or any(x=='..' or x.lower() in SKIP or SECRET.search(x) or
                             reserved_path(x) for x in rel.parts):raise ValueError('Invalid path')
                     root=Path(hub.workspace).resolve();raw=root/rel
-                    if any(p.is_symlink() for p in (raw,*raw.parents) if p!=root and p.is_relative_to(root)):
+                    if any(p.is_symlink() or (p.exists() and getattr(p.lstat(),'st_file_attributes',0)&0x400)
+                           for p in (raw,*raw.parents) if p!=root and p.is_relative_to(root)):
                         raise ValueError('Links are not supported')
                     path=raw.resolve(strict=True)
                     if not path.is_relative_to(root) or path.suffix.lower() not in (
-                        '.html','.htm','.css','.js','.svg','.png','.jpg','.jpeg','.webp','.gif','.ico','.woff2'):
+                        '.html','.htm','.css','.js','.svg','.png','.jpg','.jpeg','.webp','.gif','.ico','.woff2','.pdf'):
                         raise ValueError('Invalid asset')
-                    if path.stat().st_size>3_000_000:raise ValueError('Asset too large')
+                    from jarvis_visuals import document_limit
+                    if path.stat().st_size>document_limit(path.suffix):raise ValueError('Asset too large')
                     body=path.read_bytes()
                     content_type=mimetypes.guess_type(str(path))[0] or 'application/octet-stream'
                     if content_type.startswith('text/') or content_type in ('application/javascript','image/svg+xml'):
@@ -434,13 +687,48 @@ def handler_for(hub,voice,speaker=None):
             if url.path in FILES:
                 filename,ctype=FILES[url.path]
                 content=(ASSETS/filename).read_bytes()
-                if url.path=='/':content=content.replace(b'__JARVIS_TOKEN__',hub.token.encode('ascii'))
+                if url.path=='/':
+                    content=content.replace(b'__JARVIS_TOKEN__',hub.token.encode('ascii'))
+                    content=content.replace(b'__JARVIS_VERSION__',VERSION.encode('ascii'))
                 return self.send(200,content,ctype)
             if not self.authorized():return self.send(403,{'error':'Forbidden'})
             if url.path=='/api/events':
                 try:after=max(0,int(parse_qs(url.query).get('after',['0'])[0]))
                 except ValueError:return self.send(400,{'error':'Invalid cursor'})
-                return self.send(200,hub.snapshot(after,compact=True))
+                snapshot=hub.snapshot(after,compact=True);snapshot['mobile_access']=bool(mobile)
+                snapshot['mobile_mic_available']=bool(mobile and getattr(hub,'mobile_transcriber',None)
+                                                      and hub.mobile_transcriber.available)
+                return self.send(200,snapshot)
+            if url.path=='/api/mobile/certificate':
+                if mobile or not getattr(hub,'mobile_service',None):return self.send(403,{'error':'Desktop access required'})
+                return self.send(200,hub.mobile_service.certificate(),'application/x-x509-ca-cert')
+            if url.path=='/api/mobile/pairing':
+                if mobile or not getattr(hub,'mobile_service',None):return self.send(403,{'error':'Desktop access required'})
+                return self.send(200,hub.mobile_service.info())
+            if url.path in ('/api/chats','/api/chat'):
+                query=parse_qs(url.query)
+                try:
+                    with hub.lock:
+                        store=hub.chats;active=hub.chat_id
+                    if not store:return self.send(503,{'error':'Chat storage unavailable'})
+                    if url.path=='/api/chats':
+                        result=store.list(query.get('before',[None])[0],query.get('limit',['100'])[0],query.get('q',[''])[0])
+                        return self.send(200,{**result,'active':active,'current':store.get(active) if active else None})
+                    before=int(query['before'][0]) if 'before' in query else None
+                    page=store.page(query.get('id',[active])[0],before,query.get('limit',['100'])[0])
+                    for turn in page['items']:
+                        turn['visuals']=[hub.visual_link(item) for item in turn.get('visuals',[])]
+                    return self.send(200,page)
+                except (ValueError,TypeError):return self.send(400,{'error':'Invalid chat or cursor'})
+            if url.path=='/api/milestones':
+                query=parse_qs(url.query)
+                try:
+                    before=int(query['before'][0]) if 'before' in query else None
+                    limit=int(query.get('limit',['50'])[0])
+                    with hub.lock:store=hub.milestones
+                    if not store:return self.send(503,{'error':'Milestones unavailable'})
+                    return self.send(200,store.page(before,limit))
+                except (ValueError,TypeError):return self.send(400,{'error':'Invalid cursor'})
             if url.path=='/api/desktop-frame':
                 with hub.lock:prepared=hub.prepared
                 if not prepared or not hub.desktop_frame:return self.send(404,{'error':'No desktop frame'})
@@ -481,9 +769,38 @@ def handler_for(hub,voice,speaker=None):
             if not self.authorized():return self.send(403,{'error':'Forbidden'})
             try:
                 length=int(self.headers.get('Content-Length','0'))
-                if not 0<length<=50000:raise ValueError('Invalid request size')
+                limit=5_400_000 if self.path=='/api/phone/transcribe' else 50000
+                if not 0<length<=limit:raise ValueError('Invalid request size')
                 data=json.loads(self.rfile.read(length))
                 if not isinstance(data,dict):raise ValueError('Invalid request')
+                if self.path.startswith('/api/mobile/'):
+                    service=getattr(hub,'mobile_service',None)
+                    if mobile or not service:return self.send(403,{'error':'Desktop access required'})
+                    if self.path=='/api/mobile/pairing':return self.send(200,service.start())
+                    if self.path=='/api/mobile/new-code':return self.send(200,service.start(new_code=True))
+                    if self.path=='/api/mobile/stop':return self.send(200,service.stop())
+                    if self.path=='/api/mobile/tls-setup':return self.send(200,service.setup_tls())
+                    if self.path=='/api/mobile/enrollment':return self.send(200,service.start_enrollment())
+                    if self.path=='/api/mobile/enrollment/stop':return self.send(200,service.stop_enrollment())
+                    if self.path=='/api/mobile/https':return self.send(200,service.set_https(True))
+                    if self.path=='/api/mobile/http':return self.send(200,service.set_https(False))
+                    return self.send(404,{'error':'Not found'})
+                if self.path=='/api/phone/transcribe':
+                    transcriber=getattr(hub,'mobile_transcriber',None)
+                    if not mobile or not transcriber:return self.send(403,{'error':'Phone transcription unavailable'})
+                    return self.send(200,{'text':transcriber.transcribe(data.get('audio'))})
+                if self.path=='/api/phone/warmup':
+                    warmup=getattr(hub,'mobile_voice_warmup',None)
+                    if not mobile or not warmup:return self.send(403,{'error':'Phone voice unavailable'})
+                    warmup.start()
+                    return self.send(202,{'ok':True})
+                if mobile and self.path in ('/api/voice','/api/talk','/api/record','/api/finish-listening','/api/speech'):
+                    return self.send(403,{'error':'PC audio controls are unavailable in mobile mode'})
+                if self.path in ('/api/chats/new','/api/chats/select'):
+                    ident=data.get('id') if self.path.endswith('/select') else None
+                    if self.path.endswith('/select') and (not isinstance(ident,str) or not ident):
+                        raise ValueError('Select a chat')
+                    return self.send(200,{'id':hub.change_chat(ident)})
                 if self.path=='/api/capabilities/mcp':
                     from jarvis_capabilities import discover_mcp
                     with hub.lock:
@@ -501,8 +818,16 @@ def handler_for(hub,voice,speaker=None):
                     return self.send(200,result)
                 if self.path=='/api/task':
                     # The browser cannot claim to be the native voice controller.
-                    source='browser' if data.get('source')=='browser' else 'text'
-                    hub.submit(data.get('text'),source)
+                    ident=data.get('request_id')
+                    if ident is not None and (not isinstance(ident,str) or len(ident)!=32 or
+                                               any(c not in '0123456789abcdef' for c in ident)):
+                        raise ValueError('Invalid request ID')
+                    if mobile and data.get('source')=='phone':
+                        if ident is None:raise ValueError('Invalid voice request ID')
+                        hub.submit(data.get('text'),'phone',request_id=ident)
+                        return self.send(202,{'ok':True})
+                    source='browser' if not mobile and data.get('source')=='browser' else 'text'
+                    hub.submit(data.get('text'),source,request_id=ident)
                     return self.send(202,{'ok':True})
                 if self.path=='/api/stop':
                     hub.stop_task()
@@ -528,6 +853,14 @@ def handler_for(hub,voice,speaker=None):
                     if type(data.get('enabled')) is not bool:raise ValueError('Invalid talk mode')
                     if data['enabled'] and hub.busy:raise ValueError('Jarvis is working on another request.')
                     voice.mode(data['enabled'],once=True)
+                    return self.send(200,{'ok':True})
+                if self.path=='/api/record':
+                    if not hub.neural:return self.send(503,{'error':'Neural voice is not installed'})
+                    if hub.busy:raise ValueError('Jarvis is working on another request.')
+                    voice.mode(True,manual=True)
+                    return self.send(200,{'ok':True})
+                if self.path=='/api/finish-listening':
+                    voice.finish_listening()
                     return self.send(200,{'ok':True})
                 if self.path=='/api/speech':
                     if type(data.get('enabled')) is not bool:raise ValueError('Invalid speech mode')
@@ -569,7 +902,7 @@ def load_recovery(hub,prepared,args,auto=False):
     with hub.lock:
         hub.recovery=None
         if not active:return
-        signature=permissions(workspace,verify,servers,args.allow_commands,args.allow_web,args.read_only,getattr(args,'allow_desktop',False))
+        signature=permissions(workspace,verify,servers,args.allow_commands,args.allow_web,args.read_only,getattr(args,'allow_desktop',False),getattr(args,'allow_system_read',False))
         can_resume=active.get('permissions')==signature
         hub.recovery={**active,'can_resume':can_resume}
         if auto and active['status']=='running' and can_resume:
@@ -581,7 +914,7 @@ def load_recovery(hub,prepared,args,auto=False):
 
 def run_engine(hub,args,prepared,execute,server_factory,spoken):
     workspace,root,state,servers,verify=prepared
-    history=[];job=None;delay=1;started=False
+    job=None;delay=1;started=False;failures=0
     while not hub.stop.is_set():
         try:
             with server_factory(root,args.port) as api:
@@ -591,14 +924,13 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                         try:job=hub.jobs.get(timeout=.25)
                         except queue.Empty:continue
                     with hub.lock:current=hub.prepared or prepared
-                    if current[0]!=workspace:history=[]
                     workspace,root,state,servers,verify=current
                     try:
-                        result=execute(api,workspace,state,job.text,history,commands=args.allow_commands,
+                        result=execute(api,workspace,state,job.text,job.history,commands=args.allow_commands,
                             web=args.allow_web,servers=servers,read_only=args.read_only,verify=verify,
                             budget=args.budget_min*60,steps=args.steps,rounds=args.rounds,on_event=hub.progress,
                             cancel=job.cancel,resume_checkpoint=job.checkpoint,
-                            desktop=getattr(args,'allow_desktop',False),
+                            desktop=getattr(args,'allow_desktop',False),local_root=root,system_read=getattr(args,'allow_system_read',False),
                             external_approval=lambda server,tool,arguments:hub.approve_external(server,tool,arguments,job.cancel))
                     except TaskRetry as exc:
                         job.checkpoint=exc.checkpoint
@@ -613,11 +945,25 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                         load_recovery(hub,current,args)
                     hub.finish(job,result)
                     if result.get('shutdown'):raise KeyboardInterrupt
-                    history.append({'request':job.text[:600],'status':result.get('status'),
-                                    'answer':str(result.get('answer',''))[:900]})
-                    history=history[-3:];job=None;delay=1
+                    job=None;delay=1;failures=0
         except Exception as exc:
             if hub.stop.is_set():break
+            failures+=1
+            if failures>=3:
+                if job:
+                    active=read_active(state)
+                    if active:
+                        write_active(state,job.text,active['checkpoint'],active['permissions'],'paused',str(exc))
+                    load_recovery(hub,(workspace,root,state,servers,verify),args)
+                    hub.finish(job,{'status':'interrupted','answer':'Inference could not reconnect. Checkpoint saved.'})
+                    job=None;delay=1;failures=0
+                    continue
+                hub.event('notice',{'text':'Inference could not reconnect: '+str(exc)})
+                hub.state(engine='error',stage='Inference unavailable')
+                while not hub.jobs.empty():
+                    try:hub.finish(hub.jobs.get_nowait(),{'status':'incomplete','answer':'Model unavailable.'})
+                    except queue.Empty:break
+                return
             transient=isinstance(exc,(OSError,TimeoutError)) or any(
                 s in str(exc).lower() for s in ('telemetry','other model servers','temperature','cooldown','occupied','timed out'))
             if not started and not transient:
@@ -648,12 +994,24 @@ def serve(args,prepare,execute,server_factory,spoken):
     prepared=prepare(args)
     hub=Hub();hub.wake=args.wake_word;hub.workspace=prepared[0];voice=NativeVoice(hub,args)
     hub.prepared=prepared;hub.capability_options=args;hub.operation_log=prepared[2]/'operations.jsonl'
+    hub.attach_chats(prepared[2])
+    from jarvis_milestones import Milestones
+    from jarvis_system_inventory import refresh as refresh_inventory
+    def start_local_context(state,root):
+        store=Milestones(state);hub.milestones=store
+        def initialize():
+            try:store.initialize()
+            except OSError:pass
+            try:refresh_inventory(state,root)
+            except (OSError,ValueError):pass
+        threading.Thread(target=initialize,name='jarvis-local-context',daemon=True).start()
+    start_local_context(prepared[2],prepared[1])
     load_recovery(hub,prepared,args,auto=True)
     hub.monitor=ResourceMonitor(hub.workspace);hub.monitor.start()
     assets=Path(args.root).resolve()/'jarvis-voice'
     hub.neural=installed(assets);speaker=NeuralSpeaker(assets) if hub.neural else None
     if hub.neural and enhanced(assets):
-        hub.speech=SpeechOutput(assets,speaker)
+        hub.speech=SpeechOutput(assets,speaker,precache_common=True)
         hub.barge_enabled=bool(getattr(args,'hands_free_barge_in',False))
         hub.speech.on_play=lambda:voice.arm_barge() if hub.barge_enabled else None
         hub.speak_replies=True
@@ -671,25 +1029,39 @@ def serve(args,prepare,execute,server_factory,spoken):
             result=prepare(updated)
             monitor=ResourceMonitor(result[0]);monitor.start()
             previous=hub.monitor
-            hub.prepared=result;hub.workspace=result[0];hub.monitor=monitor;hub.preview=None;hub.draft=''
+            hub.prepared=result;hub.workspace=result[0];hub.monitor=monitor;hub.preview=None;hub.draft='';hub.visuals.clear()
             hub.operation_log=result[2]/'operations.jsonl'
+            hub.attach_chats(result[2])
+            start_local_context(result[2],result[1])
             hub.source_view=None;hub.desktop_frame=None
             load_recovery(hub,result,updated,auto=True)
             hub.event('workspace',{'path':str(hub.workspace)})
         threading.Thread(target=previous.close,daemon=True).start()
     hub.switch_workspace=switch_workspace
+    hub.mobile_service=MobileService(hub,voice,speaker,args.ui_port,getattr(args,'mobile_address',None))
+    from jarvis_mobile_audio import MobileTranscriber,MobileVoiceWarmup
+    hub.mobile_transcriber=MobileTranscriber(assets)
+    hub.mobile_voice_warmup=MobileVoiceWarmup(hub.mobile_transcriber,speaker)
     http=LocalServer(('127.0.0.1',args.ui_port),handler_for(hub,voice,speaker))
     thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
     url='http://127.0.0.1:'+str(http.server_address[1])+'/'
+    hub.desktop_url=url
     print('JARVIS V'+VERSION, 'from', ASSETS, flush=True)
     print('Jarvis browser UI:',url,flush=True)
+    if getattr(args,'mobile',False):
+        try:
+            pairing=hub.mobile_service.start()
+            print('Trusted LAN only. Paired devices can control JARVIS.',flush=True)
+            if not pairing['https']:print('Mobile HTTP is unencrypted.',flush=True)
+            print('One-use mobile pairing link:',pairing['url'],flush=True)
+        except (OSError,ValueError) as exc:print('Mobile access unavailable:',exc,flush=True)
     print('Workspace:',prepared[0],flush=True)
     print('Press Ctrl+C to stop.',flush=True)
     try:
         if not args.no_open:
-            try:webbrowser.open(url)
+            try:webbrowser.open(url+('?mobile-qr=1' if getattr(args,'mobile',False) else ''))
             except Exception:pass
-        if not args.no_voice:voice.mode(True)
+        if not args.no_voice and not getattr(args,'mobile',False):voice.mode(True)
         run_engine(hub,args,prepared,execute,server_factory,spoken)
         # Keep the error visible until the user stops the process.
         while not hub.stop.wait(1):pass
@@ -697,5 +1069,6 @@ def serve(args,prepare,execute,server_factory,spoken):
         hub.stop.set();voice.mode(False);hub.monitor.close()
         if hub.speech:hub.speech.close()
         if speaker:speaker.close()
+        hub.mobile_service.stop();hub.mobile_transcriber.close()
         http.shutdown();http.server_close();thread.join(timeout=2)
     return 2 if args.voice_required and hub.voice=='error' else 0

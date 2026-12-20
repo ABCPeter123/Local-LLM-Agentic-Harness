@@ -96,7 +96,9 @@ class KokoroEngine:
         import onnxruntime as ort
         from kokoro_onnx import Kokoro
         root=Path(root);opts=ort.SessionOptions()
-        opts.intra_op_num_threads=2;opts.inter_op_num_threads=1
+        try:threads=int(os.environ.get('JARVIS_TTS_THREADS',min(4,max(1,(os.cpu_count() or 2)//2))))
+        except ValueError:threads=2
+        opts.intra_op_num_threads=max(1,min(8,threads));opts.inter_op_num_threads=1
         session=ort.InferenceSession(str(root/'kokoro-v1.0.onnx'),sess_options=opts,
                                       providers=['CPUExecutionProvider'])
         self.model=Kokoro.from_session(session,str(root/'voices-v1.0.bin'))
