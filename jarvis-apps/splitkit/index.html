@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SplitKit</title>
+    <style>
+        body { font-family: sans-serif; background: #fdfbf7; color: #2f3e30; padding: 20px; }
+        .container { max-width: 400px; margin: 0 auto; background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        .row { display: flex; align-items: center; margin-bottom: 15px; }
+        .label { width: 80px; font-weight: bold; color: #4a6b54; }
+        input { padding: 8px; border: 1px solid #ccc; border-radius: 4px; width: 100px; }
+        button { background: #2f3e30; color: #fff; padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; width: 100%; font-size: 16px; margin-top: 10px; }
+        button:hover { background: #4a6b54; }
+        .result { margin-top: 20px; padding-top: 10px; border-top: 2px solid #eee; }
+        .share, .summary { display: flex; justify-content: space-between; margin-bottom: 5px; }
+        .error { color: #d9534f; margin-top: 10px; font-size: 14px; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>SplitKit</h1>
+    <form id="split-form">
+        <div class="row">
+            <label class="label" for="bill">Bill amount</label>
+            <input type="number" id="bill" min="0" step="0.01" placeholder="0.00">
+        </div>
+        <div class="row">
+            <label class="label" for="tip">Tip percent</label>
+            <input type="number" id="tip" min="0" step="0.01" placeholder="0.00">
+        </div>
+        <div class="row">
+            <label class="label" for="people">People</label>
+            <input type="number" id="people" min="1" step="1" placeholder="1">
+        </div>
+        <button id="split">Split bill</button>
+    </form>
+    <div id="error-msg" class="error"></div>
+    <div id="results" class="result" aria-live="polite"></div>
+</div>
+
+<script>
+    const form = document.getElementById('split-form');
+    const errorMsg = document.getElementById('error-msg');
+    const resultsDiv = document.getElementById('results');
+    const billInput = document.getElementById('bill');
+    const tipInput = document.getElementById('tip');
+    const peopleInput = document.getElementById('people');
+
+    function toCents(val) {
+        if (val === '' || isNaN(parseFloat(val))) return 0;
+        return Math.round(parseFloat(val) * 100);
+    }
+
+    function formatUSD(cents) {
+        return '$' + (cents / 100).toFixed(2);
+    }
+
+    function computeTip(billCents, tipPercent) {
+        return Math.round(billCents * toCents(tipPercent) / 10000);
+    }
+
+    function validate() {
+        const bill = toCents(billInput.value);
+        const tip = toCents(tipInput.value);
+        const people = parseInt(peopleInput.value);
+
+        const validBill = bill >= 0;
+        const validTip = tip >= 0;
+        const validPeople = people >= 1;
+
+        if (!validBill || !validTip || !validPeople) {
+            errorMsg.textContent = 'Invalid inputs';
+            resultsDiv.innerHTML = '';
+            return false;
+        }
+
+        errorMsg.textContent = '';
+        return true;
+    }
+
+    function split() {
+        if (!validate()) return;
+
+        const bill = toCents(billInput.value);
+        const tip = computeTip(bill, tipInput.value);
+        const people = parseInt(peopleInput.value);
+        const total = bill + tip;
+        const baseShare = Math.floor(total / people);
+        const remainder = total % people;
+
+        let html = '';
+        for (let i = 0; i < people; i++) {
+            let amount = baseShare;
+            if (i < remainder) amount += 1;
+            html += `<div class="share"><span>Person ${i + 1}</span><span>${formatUSD(amount)}</span></div>`;
+        }
+
+        resultsDiv.innerHTML = `
+            <div class="summary" id="total"><span>Total</span><span>${formatUSD(total)}</span></div>
+            <div class="summary" id="tip-total"><span>Tip total</span><span>${formatUSD(tip)}</span></div>
+            ${html}
+        `;
+    }
+
+    form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        split();
+    });
+</script>
+</body>
+</html>

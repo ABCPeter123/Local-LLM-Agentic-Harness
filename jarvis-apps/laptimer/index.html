@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>LapTimer</title>
+    <style>
+        :root { --bg: #0a1120; --panel: #14213d; --text: #e2e8f0; --accent: #fbbf24; --btn: #334155; --hover: #475569; }
+        body { margin: 0; background: var(--bg); color: var(--text); font-family: 'Courier New', monospace; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; }
+        .app { width: 100%; max-width: 400px; padding: 20px; box-sizing: border-box; }
+        .timer-display { font-size: 4rem; text-align: center; margin: 20px 0; color: var(--accent); text-shadow: 0 0 10px rgba(251, 191, 36, 0.3); }
+        .controls { display: flex; justify-content: center; gap: 10px; margin-bottom: 20px; }
+        button { padding: 12px 24px; font-family: inherit; font-size: 1.2rem; border: none; border-radius: 6px; cursor: pointer; transition: 0.2s; background: var(--btn); color: var(--text); }
+        button:hover { background: var(--hover); }
+        button:active { transform: scale(0.98); }
+        button#lap { background: var(--accent); color: #0f172a; font-weight: bold; }
+        button#reset { background: #ef4444; color: white; }
+        .laps-container { border-top: 2px solid #334155; padding-top: 20px; max-height: 200px; overflow-y: auto; }
+        .lap-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #1e293b; font-size: 1.1rem; }
+        .lap-row:last-child { border-bottom: none; }
+        .lap-num { color: #94a3b8; width: 40px; }
+    </style>
+</head>
+<body>
+
+<div class="app">
+    <div class="timer-display" id="display">00:00:00</div>
+
+    <div class="controls">
+        <button id="start">Start</button>
+        <button id="pause">Pause</button>
+        <button id="lap">Lap</button>
+        <button id="reset">Reset</button>
+    </div>
+
+    <div class="laps-container" id="lapsList">
+        <!-- Laps will be injected here -->
+    </div>
+</div>
+
+<script>
+    const display = document.getElementById('display');
+    const lapsList = document.getElementById('lapsList');
+    let startTime = 0, elapsedTime = 0;
+    let timerInterval;
+    let isRunning = false;
+    let laps = [];
+
+    const formatTime = (ms) => {
+        const totalSeconds = Math.floor(ms / 1000);
+        const h = Math.floor(totalSeconds / 3600);
+        const m = Math.floor((totalSeconds % 3600) / 60);
+        const s = totalSeconds % 60;
+        return `${h.toString().padStart(2,'0')}:${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}`;
+    };
+
+    const updateDisplay = () => display.textContent = formatTime(elapsedTime);
+    const addLapRow = (lapNum, time) => {
+        const div = document.createElement('div');
+        div.className = 'lap-row';
+        div.innerHTML = `<span class="lap-num">#${lapNum}</span><span>${time}</span>`;
+        lapsList.appendChild(div);
+    };
+
+    const startTimer = () => {
+        if (!isRunning) {
+            startTime = Date.now() - elapsedTime;
+            timerInterval = setInterval(() => {
+                elapsedTime = Date.now() - startTime;
+                updateDisplay();
+            }, 10);
+            isRunning = true;
+        }
+    };
+
+    const pauseTimer = () => {
+        if (isRunning) {
+            clearInterval(timerInterval);
+            isRunning = false;
+        }
+    };
+
+    const handleLap = () => {
+        if (isRunning) {
+            const lapTime = elapsedTime;
+            laps.push(lapTime);
+            addLapRow(laps.length, formatTime(lapTime));
+            updateDisplay();
+        }
+    };
+
+    const resetTimer = () => {
+        clearInterval(timerInterval);
+        isRunning = false;
+        elapsedTime = 0;
+        laps = [];
+        lapsList.innerHTML = '';
+        updateDisplay();
+    };
+
+    document.getElementById('start').addEventListener('click', startTimer);
+    document.getElementById('pause').addEventListener('click', pauseTimer);
+    document.getElementById('lap').addEventListener('click', handleLap);
+    document.getElementById('reset').addEventListener('click', resetTimer);
+</script>
+</body>
+</html>

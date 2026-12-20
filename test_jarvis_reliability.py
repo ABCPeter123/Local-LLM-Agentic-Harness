@@ -115,19 +115,48 @@ class Reliability(unittest.TestCase):
         self.assertTrue(eligible(task,self.root,False,None))
         self.assertTrue(eligible(task+' Include a large readout.',self.root,False,None))
         self.assertFalse(eligible('Build a standalone browser app with a backend',self.root,False,None))
-        html='<!doctype html><html><body><h1>Notes</h1><button>Sort</button></body></html>'
-        api=SimpleNamespace(request=lambda *a,**k:{'choices':[{'finish_reason':'stop','message':{'content':html}}]})
+        import json
+        from unittest.mock import patch
+        html='<!doctype html><html><body><button id="sort">Sort</button><output id="result">wrong</output></body></html>'
+        plan=[['sorts',[['click','#sort'],['text','#result','sorted']]]]
+        responses=iter([json.dumps(plan),html,json.dumps([['>wrong<','>sorted<']])])
+        api=SimpleNamespace(request=lambda *a,**k:{'choices':[{'finish_reason':'stop','message':{'content':next(responses)}}]})
         hub=Hub();hub.workspace=self.root;hub.attach_chats(self.state)
         job=hub.submit(task,request_id='a'*32)
-        result=execute_task(api,self.root,self.state,task,[],commands=True,web=False,servers={},
-            read_only=False,verify=None,budget=10,steps=5,rounds=1,on_event=hub.progress)
-        self.assertEqual(result['status'],'completed_unverified',result)
+        checks=[]
+        def browser_trial(document,cases):
+            self.assertEqual(cases,plan)
+            self.assertFalse(hub.visuals,'App opened before its browser checks finished')
+            checks.append(document)
+            passed='>sorted<' in document
+            return {'cases':[{'name':'sorts','passed':passed,'error':'wrong result'}]}
+        with patch('jarvis_app_check.run_checks',side_effect=browser_trial):
+            result=execute_task(api,self.root,self.state,task,[],commands=True,web=False,servers={},
+                read_only=False,verify=None,budget=10,steps=5,rounds=1,on_event=hub.progress)
+        self.assertEqual(result['status'],'verified',result)
+        self.assertEqual(result['browser_checks'],{'passed':1,'repairs':1})
+        self.assertEqual(len(checks),2)
         self.assertTrue(result['preview_path'].startswith('jarvis-apps/'))
+        self.assertIn('>sorted<',(self.root/result['preview_path']).read_text())
         hub.finish(job,result)
         event=next(e for e in hub.events if e['kind']=='answer')['data']
         self.assertEqual(event['request_id'],'a'*32)
         self.assertEqual(event['preview_url'],hub.visuals[-1]['url'])
         self.assertIsNone(event['dashboard_url'])
+
+    def test_browser_check_formats_require_an_interaction_and_outcome(self):
+        from jarvis_app_check import apply_edits,check_plan,normalize_plan,repair_instructions
+        plan=normalize_plan({'cases':[{'name':'Invalid input','steps':[
+            {'op':'fill','selector':'#value','value':'0'},
+            {'op':'valid','selector':'#value','value':'false'},
+        ]}]})
+        self.assertEqual(check_plan(plan),[['Invalid input',[['fill','#value','0'],['valid','#value',False]]]])
+        with self.assertRaises(ValueError):
+            check_plan([['No interaction',[['text','#result','ready'],['count','#result',1]]]])
+        edits=repair_instructions('{"edits":[{"old":"wrong","new":"correct"},{"old":"partial')
+        self.assertEqual(apply_edits('<output>wrong</output>',edits),'<output>correct</output>')
+        edits={'edits':[{'start':3,'end':3,'text':'third'}, {'start':1,'end':1,'text':'first'}]}
+        self.assertEqual(apply_edits('one\ntwo\nthree\n',edits),'first\ntwo\nthird\n')
 
     def test_preview_is_separate_from_api_and_blocks_traversal(self):
         (self.root/'index.html').write_text('<html><body>Hello</body></html>')

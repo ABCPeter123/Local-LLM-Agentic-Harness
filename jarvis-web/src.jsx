@@ -89,7 +89,7 @@ function reservePreviewTab(){
 function LivePreview({url,live}){
   const [revision,setRevision]=useState(0);
   useEffect(()=>{if(!live)return;const timer=setInterval(()=>setRevision(n=>n+1),4000);return()=>clearInterval(timer);},[live]);
-  const frame=<iframe key={revision} title="Generated project preview" src={url} sandbox="allow-scripts"/>;
+  const frame=<iframe key={revision} title="Generated project preview" src={url} sandbox="allow-scripts allow-forms"/>;
   return live?frame:<DocumentDisplay url={url}>{frame}</DocumentDisplay>;
 }
 function SourcePane({view}){

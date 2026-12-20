@@ -253,7 +253,12 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                        desktop=desktop,external_approval=external_approval,system_read=system_read)
     ws.system_root=Path(local_root or ROOT).resolve()
     ws.task=task
-    ws.visual_event=on_event
+    from jarvis_intent import app_preview_request,dashboard_delivery
+    app_request=app_preview_request(task) and not dashboard_delivery(task)
+    def app_progress(kind,data):
+        if kind!='visual' or data.get('extension') not in ('.html','.htm'):
+            on_event(kind,data)
+    ws.visual_event=(app_progress if app_request else on_event) if on_event else None
     settings=(getattr(raw_api,'profile',{}) or {}).get('settings',{})
     try:ws.context_size=max(4096,int(settings.get('--ctx-size',8192)))
     except (ValueError,TypeError):ws.context_size=8192
@@ -359,7 +364,12 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
             agent.restore(recover_pending=True,allow_completed=True)
         agent.save()
         write_active(state,task,checkpoint,signature)
-        from jarvis_site import eligible,run as run_site
+        from jarvis_site import eligible,existing_app_request,run as run_site,verify_saved_app
+        existing_app=existing_app_request(task)
+        if existing_app:
+            result=verify_saved_app(api,ws,task,existing_app,on_event)
+            clear_active(state,checkpoint)
+            return result
         if not resume_checkpoint and eligible(task,workspace,read_only,verify):
             agent.pending={'tool':'site_draft'};agent.save()
             try:result=run_site(api,ws,task,on_event)
@@ -367,17 +377,23 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
             except (OSError,TimeoutError,RuntimeError) as exc:
                 raise TaskRetry(checkpoint,str(exc)) from exc
             agent.pending=None;agent.save()
-            if result is not None and result.get('status')!='incomplete':
+            if result is not None and (app_request or result.get('status')!='incomplete'):
                 clear_active(state,checkpoint)
                 result['checkpoint']=str(checkpoint)
                 return result
             if on_event:on_event('notice',{'text':'The standalone draft was incomplete. Continuing with workspace tools.'})
         result=supervise(agent,api,steps=steps,rounds=rounds,budget=budget,cancel=cancel,on_event=on_event)
-        from jarvis_intent import app_preview_request,dashboard_delivery
         if result['status'] in ('verified','completed_unverified'):
             path=getattr(ws,'rendered_page',None)
             if path and dashboard_delivery(task):result['dashboard_path']=path
-            elif path and app_preview_request(task):result['preview_path']=path
+            elif app_request:
+                if not path:
+                    pages=[file for file in ws.changed if file.lower().endswith(('.html','.htm'))]
+                    if len(pages)==1:path=pages[0]
+                if path:
+                    result.update(verify_saved_app(api,ws,task,path,on_event))
+                else:
+                    result.update(status='incomplete',answer='No runnable HTML entry page was available for browser verification.')
         result['checkpoint']=str(checkpoint)
         if 'answer' in result:result['answer']=plain_response(result['answer'])
         if result['status']=='interrupted':

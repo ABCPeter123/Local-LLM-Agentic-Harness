@@ -845,9 +845,14 @@ or works.
 
 For an interactive app, ask JARVIS to build a standalone browser app and open
 it in a new tab. Describe the inputs, interactions, and visual design. JARVIS
-can generate an HTML entry file with inline CSS and JavaScript, check it, and
-load it in a preview tab. You can also open the generated `index.html` directly
-in a browser. Requests that need a server or a database use the workspace tools.
+can generate an HTML entry file with inline CSS and JavaScript. It plans browser
+checks, runs them in an isolated browser, and uses failures to try up to two
+repairs. It reuses the same checks after each repair and opens the preview tab
+only when they pass. Include example inputs and exact expected outcomes in your
+request. The browser checks use Node.js and Chrome or Edge. Install the web
+dependencies with `npm.cmd --prefix jarvis-web ci` if they are missing.
+You can open a generated `index.html` directly in a browser. Apps that require a
+server or external assets need their own runtime verification.
 
 The stock example saves a self-contained dashboard using the latest available
 daily closes. Refresh it by running the script again. Network access and the

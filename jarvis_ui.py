@@ -281,8 +281,11 @@ class Hub:
             if kind=='tool_result' and data.get('name')=='desktop_inspect':
                 if not str(data.get('result','')).startswith('ERROR'):self.desktop_frame=self.seq+1
             if kind=='tool_result' and data.get('name') in ('write_file','edit_file'):
+                from jarvis_intent import app_preview_request,dashboard_delivery
+                task=self.current_job.text if self.current_job else ''
+                testing_app=app_preview_request(task) and not dashboard_delivery(task)
                 path=str(data.get('target',''))
-                if path.lower().endswith(('.html','.htm')) and not str(data.get('result','')).startswith('ERROR'):
+                if not testing_app and path.lower().endswith(('.html','.htm')) and not str(data.get('result','')).startswith('ERROR'):
                     self.preview={'path':path,'url':'/preview/'+self.preview_token+'/'+quote(path,safe='/')+
                                   '?v='+str(self.seq+1)}
                     self.event('preview',self.preview)
@@ -627,7 +630,8 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                 self.send_header('Content-Security-Policy',"frame-ancestors 'self'")
                 self.send_header('Content-Disposition','inline')
             elif preview:
-                self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts")
+                from jarvis_visuals import PREVIEW_CSP
+                self.send_header('Content-Security-Policy',PREVIEW_CSP)
                 self.send_header('Access-Control-Allow-Origin','null')
             else:
                 self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; media-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'")

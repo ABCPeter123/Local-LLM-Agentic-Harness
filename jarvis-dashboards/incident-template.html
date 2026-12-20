@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Incident Board</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+            background-color: #f5f7fa;
+            color: #2d3748;
+            padding: 20px;
+        }
+
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+
+        .header h1 {
+            color: #2d3748;
+            font-size: 28px;
+            margin-bottom: 10px;
+        }
+
+        .header p {
+            color: #718096;
+            font-size: 14px;
+        }
+
+        .controls {
+            text-align: center;
+            margin-bottom: 20px;
+        }
+
+        .controls label {
+            font-size: 14px;
+            color: #4a5568;
+            cursor: pointer;
+        }
+
+        .controls input[type="checkbox"] {
+            width: 18px;
+            height: 18px;
+            cursor: pointer;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 20px;
+            max-width: 800px;
+            margin: 0 auto;
+        }
+
+        .card {
+            background-color: #ffffff;
+            border-radius: 12px;
+            padding: 24px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+
+        .card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+        }
+
+        .card.service-name {
+            font-size: 20px;
+            font-weight: 600;
+            color: #2d3748;
+            margin-bottom: 12px;
+        }
+
+        .card.status {
+            display: inline-block;
+            padding: 6px 16px;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: 500;
+        }
+
+        .status.open {
+            background-color: #edf2f7;
+            color: #4a5568;
+        }
+
+        .status.resolved {
+            background-color: #c6f6d5;
+            color: #2f855a;
+        }
+
+        .status.pending {
+            background-color: #fefcbf;
+            color: #b7791f;
+        }
+
+        .status.unknown {
+            background-color: #f7fafc;
+            color: #718096;
+        }
+
+        .no-incidents {
+            text-align: center;
+            padding: 60px 20px;
+            color: #718096;
+        }
+
+        .no-incidents h2 {
+            font-size: 20px;
+            margin-bottom: 10px;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Incident Board</h1>
+        <p>Monitor service incidents and their resolution status</p>
+    </div>
+
+    <div class="controls">
+        <label>
+            <input type="checkbox" id="showOpen"> Open only
+        </label>
+    </div>
+
+    <div id="incidentGrid" class="grid">
+        <!-- Cards will be inserted here -->
+    </div>
+
+    <script type="application/json" id="dashboard-data">__JARVIS_DASHBOARD_DATA__</script>
+
+    <script>
+        const data = JSON.parse(document.getElementById('dashboard-data').textContent);
+        const grid = document.getElementById('incidentGrid');
+        const showOpenCheckbox = document.getElementById('showOpen');
+
+        // Filter incidents based on checkbox
+        function getVisibleIncidents() {
+            const showOpenOnly = showOpenCheckbox.checked;
+            return data.incidents.filter(incident =>
+                showOpenOnly ? incident.status === 'Open' : true
+            );
+        }
+
+        function renderCards() {
+            const visibleIncidents = getVisibleIncidents();
+
+            if (visibleIncidents.length === 0) {
+                grid.innerHTML = `
+                    <div class="no-incidents">
+                        <h2>No incidents to display</h2>
+                        <p>All incidents are resolved or no data available</p>
+                    </div>
+                `;
+                return;
+            }
+
+            grid.innerHTML = visibleIncidents.map(incident => `
+                <div class="card">
+                    <div class="card service-name">${incident.service}</div>
+                    <div class="card status ${incident.status.toLowerCase()}">${incident.status}</div>
+                </div>
+            `).join('');
+        }
+
+        // Initial render
+        renderCards();
+
+        // Event listener for checkbox
+        showOpenCheckbox.addEventListener('change', renderCards);
+    </script>
+</body>
+</html>

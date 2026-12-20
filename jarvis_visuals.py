@@ -3,6 +3,9 @@ import json
 import math
 
 DOCUMENTS={'.pdf','.html','.htm','.png','.jpg','.jpeg','.webp','.gif','.svg'}
+PREVIEW_CSP=("default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+             "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; "
+             "object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms")
 
 
 def document_limit(suffix):

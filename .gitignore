@@ -8,3 +8,4 @@
 !/jarvis-web/phone_mic.jsx
 !/jarvis-web/phone_audio_worklet.js
 !/jarvis-web/phone_voice.test.cjs
+!/jarvis-web/verify_app.cjs
