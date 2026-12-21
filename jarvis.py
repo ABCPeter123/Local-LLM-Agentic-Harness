@@ -14,7 +14,7 @@ from functools import partial
 
 from jarvis_version import VERSION
 from agent import Agent, digest, spec
-from engine import ROOT, server, context_server
+from engine import ROOT, server, context_server, validate_model
 from jarvis_acceleration import MODES
 from jarvis_style import plain_response
 from jarvis_mcp import validate_config
@@ -594,6 +594,8 @@ def main(argv=None):
     p.add_argument('--version',action='version',version='JARVIS V'+VERSION)
     p.add_argument('--workspace',type=Path,default=Path.cwd(),help='Project directory, defaults to current directory')
     p.add_argument('--root',type=Path,default=ROOT,help='LocalAI runtime and model root')
+    p.add_argument('--model',type=Path,help='Use an alternate GGUF under the LocalAI root without MTP')
+    p.add_argument('--gpu-layers',type=int,help='GPU layers for an alternate model, from 0 to 99')
     p.add_argument('--state',type=Path,help='State directory outside the workspace')
     p.add_argument('--text',action='store_true',help='Use typed input and text replies')
     p.add_argument('--console',action='store_true',help='Use the original console voice interface')
@@ -624,11 +626,11 @@ def main(argv=None):
     p.add_argument('--budget-min',type=float,default=10,help='Soft wall-time budget per request')
     p.add_argument('--steps',type=int,default=20);p.add_argument('--rounds',type=int,default=3)
     p.add_argument('--performance',choices=MODES,default='auto',help='Bounded CPU and cache profile')
-    p.add_argument('--context-size',choices=('auto','8192','16384','32768'),default='auto',
+    p.add_argument('--context-size',choices=('auto','2048','4096','8192','16384','32768'),default='auto',
                    help='Model context in tokens. Auto tries 16384, then 8192 on allocation failure.')
     p.add_argument('--runtime-profile',type=Path,help='Use a profile saved by the runtime benchmark')
-    p.add_argument('--prompt-lookup',action=argparse.BooleanOptionalAction,default=True,
-                   help='Use n-gram speculative decoding for repetitive edits (default: enabled)')
+    p.add_argument('--prompt-lookup',action=argparse.BooleanOptionalAction,default=None,
+                   help='Use n-gram speculative decoding (default: enabled for the standard model)')
     p.add_argument('--thermal-mode',choices=('manual','guarded'),default='manual',
                    help='Manual disables application temperature cutoffs and cooldowns')
     p.add_argument('--ssd-cache-dir',type=Path,help='Local cache directory on your preferred disk')
@@ -644,7 +646,16 @@ def main(argv=None):
     a.ssd_cache_dir=cache
     if a.performance!='baseline' and cache.is_relative_to(a.workspace.resolve()):
         p.error('Choose a cache directory outside the workspace')
+    if a.gpu_layers is not None and (not a.model or not 0<=a.gpu_layers<=99):
+        p.error('--gpu-layers requires --model and must be between 0 and 99')
+    if a.model and a.runtime_profile:
+        p.error('--model cannot be combined with a profile for the standard model')
     runtime_options={}
+    if a.model:
+        try:a.model=validate_model(a.root,a.model)
+        except (OSError,ValueError) as exc:p.error('Alternate model: '+str(exc))
+        runtime_options={'model':a.model,'depth':0,'layers':99 if a.gpu_layers is None else a.gpu_layers}
+    prompt_lookup=(a.model is None) if a.prompt_lookup is None else a.prompt_lookup
     if a.runtime_profile:
         from jarvis_runtime_profile import load_profile,launch_settings
         try:cfg=load_profile(a.runtime_profile,a.root)
@@ -652,7 +663,7 @@ def main(argv=None):
         a.performance=cfg['mode']
         runtime_options={'depth':cfg['depth'],'layers':cfg['layers'],'config':launch_settings(cfg)}
     server_factory=partial(context_server,context_size=a.context_size,factory=server,performance=a.performance,ssd_cache_dir=cache,stage=a.stage_model,
-                           thermal=a.thermal_mode,prompt_lookup=a.prompt_lookup,**runtime_options)
+                           thermal=a.thermal_mode,prompt_lookup=prompt_lookup,**runtime_options)
     if not 0<a.budget_min<=60 or not 1<=a.steps<=100 or not 1<=a.rounds<=5:
         p.error('Use a budget up to 60 minutes, 1-100 steps and 1-5 rounds')
     if a.verify_python and a.verify_json:p.error('Choose one verifier')

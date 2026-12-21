@@ -760,3 +760,20 @@ python repair_search.py "E:\LocalAI\coding-assessments\repair-3b7530010d6446b1a2
 The earlier verified candidates remain in the earlier search directory.
 The new run writes a separate directory. The Windows matrix source has not
 been tested with the new search yet.
+
+## Try an alternate local model
+
+The standard JARVIS model remains the default. To try a GGUF stored under
+`E:\LocalAI`, close any running JARVIS session and start it with `-Model`.
+Alternate models run without MTP or prompt lookup by default. Use `-GpuLayers`
+to limit GPU memory usage and `-ContextSize` to set the context length.
+
+```powershell
+Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+.\start_jarvis.ps1 -Model "E:\LocalAI\models\experiments\IFM--K2-Horizon-3.7B-GGUF\K2-Horizon-4B-Q4_K_M.gguf" -GpuLayers 16 -ContextSize 4096
+```
+
+The K2 model is experimental. Its CPU smoke checks passed two of three cases,
+and GPU speed and full JARVIS task quality still need measurement. If memory
+allocation fails, lower `-GpuLayers`. Run `start_jarvis.ps1` without these options
+to return to the standard model.
