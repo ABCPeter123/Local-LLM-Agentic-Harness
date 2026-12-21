@@ -199,6 +199,38 @@ class JarvisAgent(Agent):
         return bool(script and re.search(r'\bdashboard\b', self.task, re.I) and re.search(
             r'\bexisting\s+' + re.escape(script) + r'\b', self.task, re.I))
 
+    def observe_tool_result(self,name,arguments,result):
+        # A successful script run is not a test. When repairing one script with
+        # an authorized verifier, run that verifier before the model repeats it.
+        ws=self.ws
+        if (name!='run_project' or not str(result).startswith('exit=0\n') or
+                not self.require_changes or not ws.verify_argv or getattr(ws,'scoped_verify',False) or
+                len(ws.changed)!=1 or not isinstance(arguments,dict) or
+                arguments.get('arguments') or arguments.get('display_path') or
+                not re.search(r'\b(?:fix|repair|correct)\b',self.task,re.I) or
+                not re.search(r'\b(?:test|tests|verify|verification)\b',self.task,re.I) or
+                (ws.plan and ws.plan_completed!=len(ws.plan))):
+            return result
+        try:
+            path=ws.path(arguments.get('path','')).relative_to(ws.root).as_posix()
+        except (ValueError,OSError):
+            return result
+        if (path not in ws.changed or Path(path).suffix.lower() not in ('.py','.js','.mjs','.cjs') or
+                not re.search(r'(?<![\w./\\-])'+re.escape(path)+r'(?![\w/\\-]|\.(?=\w))',self.task,re.I) or
+                re.search(r'\b(?:commit|push|publish|deploy|send|email|export|document|refactor|rename|migrate|'
+                          r'create|add|write|generate|open|build|update)\b',self.task,re.I)):
+            return result
+        event=getattr(self,'on_event',None)
+        if event:
+            event('verify_start',{})
+            event('tool_start',{'name':'verify','target':path})
+        check=ws.call('verify',{})
+        self.receipts.append('verify: '+str(check)[-500:])
+        if event:event('tool_result',{'name':'verify','target':path,'result':str(check)[-1600:]})
+        if ws.verified and ws.verified['exit']==0 and ws.verified['hashes']==ws.snapshot():
+            self.accept_test_pass=True
+        return str(result)+'\nAuthorized verification for '+path+':\n'+str(check)
+
     def finish_after_tool(self,name):
         from jarvis_intent import dashboard_only
         path=getattr(self.ws,'rendered_page',None)

@@ -155,9 +155,13 @@ def ask(api, system, task, limit, schema=None):
 
 def minesweeper_checks(task):
     """Acceptance checks for a new standard Minesweeper board."""
+    # Explicit standard dimensions can use the same checks. Preserve custom
+    # dimensions and rules for the model to plan separately.
+    remaining=re.sub(r'\b9\s*(?:[x×]|by)\s*9\b|\b10\s+mines\b|'
+                     r'\b9\s+(?:rows|columns|cols)\b','',task,flags=re.I)
     if (not re.search(r'\bminesweeper\b',task,re.I) or
-            re.search(r'\b\d+\s*[x×]\s*\d+|\b\d+\s*(?:mines|rows|columns|cols|cells)\b|'
-                      r'\b(?:custom (?:size|rules)|variant|hexagonal|triangular|no flags|without flags)\b',task,re.I)):
+            re.search(r'\b\d+\s*(?:[x×]|by)\s*\d+|\b\d+\s*(?:mines|rows|columns|cols|cells)\b|'
+                      r'\b(?:custom (?:size|rules)|variant|hexagonal|triangular|no flags|without flags)\b',remaining,re.I)):
         return None
     cell='.cell[data-index="0"]'
     return check_plan([
@@ -209,6 +213,9 @@ def normalize_plan(document):
         for step in case['steps']:
             op=step['op']
             value=step.get('value')
+            # An empty check has no observable expectation. Other assertions
+            # must still satisfy check_plan for the case to be accepted.
+            if op=='check' and value=='':continue
             # Models sometimes use "check" to mean an assertion. A nonboolean
             # expected value describes the displayed result or input value.
             if op in ('check','valid') and isinstance(value,str) and value.strip().lower() not in ('','true','false'):
@@ -233,6 +240,7 @@ def normalize_plan(document):
 
 def normalize_generated_checks(plan, task):
     """Correct unambiguous formatting and reference values before checks are frozen."""
+    plan=normalize_output_validity(plan,task)
     wcag=bool(re.search(r'\bWCAG\b',task,re.I) and re.search(r'\bcontrast\b',task,re.I))
     two_decimals=bool(re.search(r'\b(?:two|2)\s+decimal(?:s| places)?\b',task,re.I))
 
@@ -279,6 +287,56 @@ def normalize_generated_checks(plan, task):
     return normalize_bill_checks(plan,task)
 
 
+def invalid_requested_input(field,value,task):
+    if not value.is_finite():return False
+    negative=value<0 and re.search(r'\bnegative\b',task,re.I)
+    nonpositive=(value==0 and re.search(r'\b(?:nonpositive|non-positive|positive)\b',task,re.I)
+                 and re.search(r'people|persons?|count|quantity',field,re.I))
+    return bool(negative or nonpositive)
+
+
+def normalize_output_validity(plan,task):
+    """Move generated validity checks off explicitly named output elements."""
+    outputs=set(re.findall(r'\b(?:output|result|display)\s+(?:element\s+)?(#[\w-]+)',task,re.I))
+    if not outputs:return plan
+    for _,steps in plan:
+        fills={}
+        for step in steps:
+            op,selector,*args=step
+            if op=='fill' and args:
+                try:fills[selector]=Decimal(args[0])
+                except (InvalidOperation,TypeError,ValueError):fills.pop(selector,None)
+        for step in list(steps):
+            op,selector,*args=step
+            if (op in ('text','contains','value') and selector in fills and args and
+                    re.search(r'\b(?:valid|invalid|positive|negative|required|must|enter|at least|greater)\b',str(args[0]),re.I) and
+                    invalid_requested_input(selector,fills[selector],task)):
+                # A filled input's value cannot equal a validation message.
+                step[:]=['valid',selector,False]
+                continue
+            if (op=='check' and selector in outputs and args==[False] and
+                    any(s[0] in ('text','contains','value','valid') and s[1]!=selector for s in steps)):
+                steps.remove(step)
+                continue
+            if op!='valid' or selector not in outputs or not args:continue
+            if args[0] is True and any(s[0] in ('text','contains','value') and s[1]==selector for s in steps):
+                steps.remove(step)
+                continue
+            invalid=[]
+            if args[0] is False and re.search(r'\b(?:validat\w*|invalid|negative|nonpositive|non-positive)\b',task,re.I):
+                for field,value in fills.items():
+                    if invalid_requested_input(field,value,task):invalid.append(field)
+            if len(invalid)!=1:
+                raise ValueError('Check native validity on the filled input, not the output '+selector)
+            step[1]=invalid[0]
+            # A validation test need not also require a fabricated zero result.
+            if not re.search(r'\b(?:show|display|return|set)\b[^.!\n]{0,40}\b(?:zero|0(?:\.0+)?)\b',task,re.I):
+                for other in list(steps):
+                    if (other[0] in ('text','contains','value') and other[1]==selector and
+                            len(other)==3 and re.fullmatch(r'0(?:\.0+)?',str(other[2]))):steps.remove(other)
+    return plan
+
+
 def normalize_bill_checks(plan, task):
     """Calculate expected single-share values from explicit bill, people and tip inputs."""
     if (not re.search(r'\bper[- ]person amount\b',task,re.I) or
@@ -308,6 +366,19 @@ def normalize_bill_checks(plan, task):
                     share=((bill+tip)/values['people']/100).quantize(Decimal('.01'),rounding=ROUND_HALF_UP)
                 except InvalidOperation:continue
                 match=matches[0];step[2]=args[0][:match.start()]+format(share,'.2f')+args[0][match.end():]
+                # Generated checks can allow a currency symbol or label around
+                # the amount unless the user explicitly requests exact text.
+                if (op=='text' and re.fullmatch(r'\d+\.\d{2}',args[0]) and
+                        not re.search(r'\bexact(?:ly)?\b.{0,35}\b(?:text|format|output)\b',task,re.I)):
+                    step[0]='contains'
+    # Explicitly named bill controls permit an independent rounding check.
+    # Keep model-generated cases and stay within the browser plan limit.
+    selectors=('#bill','#people','#tip','#split','#share')
+    if (0<len(plan)<4 and all(re.search(re.escape(s)+r'(?![\w-])',task,re.I) for s in selectors) and
+            not any(all(s in steps for s in (['fill','#bill','100'],['fill','#people','3'],
+                                             ['fill','#tip','10'])) for _,steps in plan)):
+        plan.append(['Uneven split rounding',[['fill','#bill','100'],['fill','#people','3'],
+            ['fill','#tip','10'],['click','#split'],['contains','#share','36.67']]])
     return plan
 
 
@@ -408,12 +479,31 @@ def script_repair(api, html, task, plan, summary, diagnostic=None):
     prompt=(f'{task}\n{behavior_guidance(task)}\nBrowser checks: {plan}\nBrowser results: {summary}\n'
             f'Markup: {markup[:4000]}\nCurrent JavaScript:\n{html[start:end]}')
     replacement=ask(api,SCRIPT_REPAIR_PROMPT,prompt,1200).strip()
-    fence=re.fullmatch(r'\x60\x60\x60(?:javascript|js)?\s*\n(.*?)\n?\x60\x60\x60',replacement,re.S|re.I)
-    if fence:replacement=fence[1].strip()
+    replacement=extract_fenced_javascript(replacement) or replacement
     if (not replacement or len(replacement)>16000 or re.search(r'</?script\b|<!doctype\b',replacement,re.I)
             or replacement==html[start:end].strip()):
         raise ValueError('The replacement JavaScript was empty, unchanged or contained HTML script tags')
     return html[:start]+'\n'+replacement+'\n'+html[end:]
+
+
+def extract_fenced_javascript(text):
+    """Extract one JavaScript fence when the rest is brief explanatory prose."""
+    matches=list(re.finditer(r'(?im)^\s*```(?:javascript|js)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$',text))
+    if len(matches)!=1:return None
+    match=matches[0];outside=text[:match.start()]+text[match.end():]
+    outside=re.sub(r'`[^`\r\n]{1,80}`','',outside)
+    if len(outside)>350 or re.search(r'[{};<>`]',outside):return None
+    return match[1].strip() or None
+
+
+def fenced_script_repair(html,failures):
+    if not any('JavaScript syntax error' in r.get('error','') for r in failures):return None
+    window=script_window(html)
+    if window is None:return None
+    start,end=window
+    script=extract_fenced_javascript(html[start:end])
+    if not script or re.search(r'</?script\b|<!doctype\b',script,re.I):return None
+    return html[:start]+'\n'+script+'\n'+html[end:]
 
 
 def decimal_format_repair(html, failures):
@@ -427,6 +517,34 @@ def decimal_format_repair(html, failures):
     pattern=r'''(\.toFixed\(\s*2\s*\))\s*\.replace\(\s*(['"])\.\2\s*,\s*(['"]),\3\s*\)'''
     if len(list(re.finditer(pattern,script)))!=1:return None
     fixed=re.sub(pattern,r'\1',script,count=1)
+    return html[:start]+fixed+html[end:]
+
+
+def literal_division_format_repair(html,failures):
+    """Parenthesize a cents conversion before formatting after a syntax error."""
+    if not any('JavaScript syntax error' in r.get('error','') for r in failures):return None
+    window=script_window(html)
+    if window is None:return None
+    start,end=window;script=html[start:end]
+    matches=list(re.finditer(r'\b([A-Za-z_$][\w$]*)\s*/\s*100\s*\.toFixed\(\s*2\s*\)',script))
+    if len(matches)!=1:return None
+    match=matches[0]
+    fixed=script[:match.start()]+'('+match[1]+' / 100).toFixed(2)'+script[match.end():]
+    return html[:start]+fixed+html[end:]
+
+
+def duplicate_fraction_repair(html,failures):
+    """Remove a duplicated decimal fraction from a formatted integer amount."""
+    if not any(re.search(r'found "[^"\n]*\d+\.00\.\d{2}',r.get('error','')) for r in failures):return None
+    window=script_window(html)
+    if window is None:return None
+    start,end=window;script=html[start:end]
+    if not re.search(r'Math\.floor\(\s*[\w$]+\s*/\s*100\s*\)',script):return None
+    pattern=r'(toLocaleString\([^\n;]{0,160}?)(minimumFractionDigits\s*:\s*)2(\s*,\s*maximumFractionDigits\s*:\s*)2'
+    matches=list(re.finditer(pattern,script))
+    if len(matches)!=1:return None
+    match=matches[0]
+    fixed=script[:match.start()]+match[1]+match[2]+'0'+match[3]+'0'+script[match.end():]
     return html[:start]+fixed+html[end:]
 
 
@@ -491,6 +609,29 @@ def percentage_tip_repair(html, failures, task):
     return html[:start]+fixed+html[end:]
 
 
+def percentage_units_repair(html,failures,task):
+    """Correct adding a percentage as money when both inputs use cents."""
+    if (not re.search(r'\btip\b[^.\n]{0,35}(?:\bpercent(?:age)?\b|%)',task,re.I) or
+            not any('Expected "' in r.get('error','') for r in failures)):return None
+    window=script_window(html)
+    if window is None:return None
+    start,end=window;script=html[start:end]
+    if not re.search(r'function\s+toCents\b[\s\S]{0,400}?\*\s*100\b',script):return None
+    bindings=list(re.finditer(r'\b(?:const|let|var)\s+([\w$]+)\s*=\s*toCents\(\s*([\w$]+)\.value\s*\)',script))
+    bills={m[1] for m in bindings if 'bill' in (m[1]+m[2]).lower()}
+    tips={m[1] for m in bindings if 'tip' in (m[1]+m[2]).lower()}
+    if len(bills)!=1 or len(tips)!=1:return None
+    bill=next(iter(bills));tip=next(iter(tips))
+    scaled=re.compile(r'(\b'+re.escape(bill)+r'\s*\*\s*\(?\s*'+re.escape(tip)+r'\s*/\s*)100\b')
+    if len(list(scaled.finditer(script)))==1:
+        return html[:start]+scaled.sub(lambda m:m[1]+'10000',script,count=1)+html[end:]
+    totals=list(re.finditer(r'\b(?:const|let|var)\s+[\w$]+\s*=\s*('+re.escape(bill)+r')\s*\+\s*('+re.escape(tip)+r')\b',script))
+    if len(totals)!=1:return None
+    match=totals[0];a,b=match.span(2)
+    fixed=script[:a]+'Math.round('+bill+' * '+tip+' / 10000)'+script[b:]
+    return html[:start]+fixed+html[end:]
+
+
 def single_share_repair(html, failures, task):
     """Display a single average when a cents-based share list fails the browser check."""
     if (not re.search(r'\bper[- ]person amount\b',task,re.I) or
@@ -539,6 +680,28 @@ def negative_input_repair(html, failures, task):
         else:value=value[:-1].rstrip('/')+' min="0">'
         fixed=fixed[:tag.start()]+value+fixed[tag.end():];changed=True
     return fixed if changed else None
+
+
+def positive_count_repair(html,failures,task):
+    """Enforce an explicitly requested positive integer count on a number input."""
+    if not re.search(r'\b(?:nonpositive|non-positive|positive)\s+(?:people|persons?|count|quantity)\b',task,re.I):
+        return None
+    ids={m[1] for r in failures for m in re.finditer(
+        r'\["valid","#([\w-]+)",false\]: Expected validity false, found true',r.get('error',''))
+        if re.search(r'people|persons?|count|quantity',m[1],re.I)}
+    if len(ids)!=1:return None
+    id_=next(iter(ids));tags=list(re.finditer(r'(?is)<input\b[^>]*>',html))
+    matches=[m for m in tags if re.search(r'''\bid\s*=\s*(['"])'''+re.escape(id_)+r'''\1''',m[0])
+             and re.search(r'''\btype\s*=\s*(['"])number\1''',m[0],re.I)]
+    if len(matches)!=1:return None
+    tag=matches[0];value=tag[0];minimum=re.search(r'''\bmin\s*=\s*(['"])([^'"]*)\1''',value,re.I)
+    if minimum:
+        try:
+            if float(minimum[2])>=1:return None
+        except ValueError:return None
+        value=value[:minimum.start(2)]+'1'+value[minimum.end(2):]
+    else:value=value[:-1].rstrip('/')+' min="1">'
+    return html[:tag.start()]+value+html[tag.end():]
 
 
 def average_share_repair(html, failures, task):
@@ -694,12 +857,12 @@ def verify_and_repair(api, html, task, cases, emit, *, max_model_repairs=2):
         emit('tool_result', {'name': 'browser_check', 'result': summary[:2500]})
         if not failures and len(results) == len(cases):
             return {'html':html, 'passed':len(results), 'repairs':repairs}
-        for rule in (constant_assignment_repair,duplicate_id_repair,decimal_format_repair,
-                     percentage_tip_repair,single_share_repair,negative_input_repair,
+        for rule in (fenced_script_repair,literal_division_format_repair,duplicate_fraction_repair,constant_assignment_repair,duplicate_id_repair,decimal_format_repair,
+                     percentage_units_repair,percentage_tip_repair,single_share_repair,negative_input_repair,positive_count_repair,
                      percent_scale_repair,cent_scale_repair,average_share_repair,floor_share_repair,allocation_rounding_repair):
             if rule in used_rules:continue
-            candidate=(rule(html,failures,task) if rule in (percentage_tip_repair,single_share_repair,
-                       negative_input_repair,average_share_repair,floor_share_repair) else rule(html,failures))
+            candidate=(rule(html,failures,task) if rule in (percentage_units_repair,percentage_tip_repair,single_share_repair,
+                       negative_input_repair,positive_count_repair,average_share_repair,floor_share_repair) else rule(html,failures))
             if candidate is not None:
                 used_rules.add(rule);repairs+=1;html=candidate;report=None
                 names={constant_assignment_repair:'Correcting a JavaScript variable',

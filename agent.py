@@ -294,6 +294,9 @@ class Agent:
     def finish_after_tool(self, name):
         return None
 
+    def observe_tool_result(self, name, arguments, result):
+        return result
+
     def save(self):
         self.receipts=self.receipts[-128:]
         if len(self.seen)>1024:self.seen=dict(list(self.seen.items())[-768:])
@@ -566,7 +569,7 @@ class Agent:
                 delivered=None
                 self.pending={'tool_batch':self.turn}; self.save()
                 for i,call in enumerate(calls):
-                    key='';self.tool_calls+=1;fn=call.get('function',{}); n=fn.get('name',''); raw=fn.get('arguments','{}')
+                    key='';args={};self.tool_calls+=1;fn=call.get('function',{}); n=fn.get('name',''); raw=fn.get('arguments','{}')
                     target=''
                     try:
                         args=json.loads(raw) if isinstance(raw,str) else raw
@@ -697,6 +700,7 @@ class Agent:
                             if self.discovery_failures>=4:
                                 self.blocked_reason='Four file searches returned no usable matches. Specify a filename or directory to continue.'
                         elif self.ws.epoch!=before_epoch:self.discovery_failures=0
+                    result=self.observe_tool_result(n,args,result)
                     if not str(result).startswith(('ERROR','Repeated','No matches','No ranked','(empty)')) and self.seen.get(key,0)==1 and (not self.smart or not str(result).startswith(('No matching notes.','Denied.','Plan recorded:'))):useful=True
                     self.receipts.append(f'{n}: {clip(str(result),350)}'); print(f'[{self.turn}] {n}: {preview(str(result))}',flush=True)
                     if getattr(self,'on_event',None):self.on_event('tool_result',{'name':n,'target':target,'result':clip(str(result),1600)})

@@ -1,6 +1,6 @@
 # Local LLM Agentic Harness: V7
 
-For the browser-based local assistant, voice controls and autonomous tools, see [JARVIS.md](JARVIS.md).
+For the browser-based local assistant, voice controls and autonomous tools, see [JARVIS.md](JARVIS.md). For K2 launch and comparison commands, see [K2_TESTING.md](K2_TESTING.md).
 
 Source-only repository. Keep models, runtimes, caches, benchmarks, agent state and logs under E:\LocalAI outside this checkout. Do not commit local secrets or MCP credentials.
 

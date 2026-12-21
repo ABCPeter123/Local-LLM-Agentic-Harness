@@ -53,6 +53,8 @@ def eligible(task,root,read_only,verify):
                  '',scope,flags=re.I)
     scope=re.sub(r'\b(?:in|within|inside)\s+(?:this|the|an?)\s+existing\s+'
                  r'(?:workspace|repository|repo|project)\b','',scope,flags=re.I)
+    # Common prose such as win/loss is not a workspace path.
+    scope=re.sub(r'\bwin\s*/\s*(?:loss|lose)\b','win and loss',scope,flags=re.I)
     if re.search(r'\b(existing|update|modify|edit|refactor|react|nextjs|next\.js|vue|svelte|backend|database|api|login|auth|deploy|publish|email|upload|commit|push|full[- ]?stack|persistent|localStorage|indexedDB|multi[- ]?(?:file|page|service|user))\b|[/\\]|https?:',scope,re.I):
         return False
     # Named source files and other repair targets need the workspace agent.
