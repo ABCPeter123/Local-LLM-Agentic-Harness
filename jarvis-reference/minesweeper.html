@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Minesweeper</title>
+    <link rel="stylesheet" href="minesweeper.css">
+</head>
+<body>
+    <div class="game-container">
+        <div class="header">
+            <h1>💣 Minesweeper 💣</h1>
+            <div class="controls">
+                <select id="difficulty" aria-label="Difficulty">
+                    <option value="easy">Easy (9x9, 10 mines)</option>
+                    <option value="medium">Medium (16x16, 40 mines)</option>
+                    <option value="hard">Hard (16x30, 99 mines)</option>
+                </select>
+                <button id="new-game" class="btn">New Game</button>
+                <button id="reset-game" class="btn">Reset</button>
+                <button id="flag-mode" class="btn" aria-pressed="false">Flag mode</button>
+            </div>
+        </div>
+
+        <div class="game-info">
+            <div class="mines-count">💣 <span id="mines-left">10</span></div>
+            <div class="timer">⏱️ <span id="timer">0</span>s</div>
+        </div>
+
+        <div class="board-scroll">
+            <div id="game-board" class="game-board" role="group" aria-label="Minesweeper board"></div>
+        </div>
+
+        <p class="instructions">Click to reveal. Right-click, press F, or use Flag mode to flag.
+            Use arrow keys to move between cells. Reset keeps the current layout.</p>
+
+        <div id="message" class="message" role="status" aria-live="polite"></div>
+    </div>
+
+    <script src="minesweeper.js"></script>
+</body>
+</html>

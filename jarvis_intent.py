@@ -13,8 +13,18 @@ def dashboard_only(task):
         r'\b(?:verify|validate|audit|tests?|benchmark|deploy|publish|email|commit|upload|push|attach|export)\b', task, re.I)
 
 
+def browser_game_request(task):
+    """New games with an unspecified UI can run in the browser by default."""
+    if re.search(r'\b(?:python|pygame|tkinter|qt|unity|unreal|godot|native|desktop|terminal|'
+                 r'command.line|android|ios|swift|java|existing|backend|database|refactor)\b|'
+                 r'c\+\+|\b[\w.-]+\.(?:py|js|jsx|ts|tsx|html?|css|rs|go|cs)\b',task,re.I):return False
+    return bool(re.search(r'\b(?:build|create|make|design)\b',task,re.I) and re.search(
+        r'\bgame\b.{0,45}\b(?:ui|interface|graphical)\b|'
+        r'\b(?:ui|interface|graphical)\b.{0,45}\bgame\b',task,re.I|re.S))
+
+
 def app_preview_request(task):
-    return bool(re.search(r'\b(?:browser|web)\s+app(?:lication)?\b',task,re.I) and re.search(
+    return browser_game_request(task) or bool(re.search(r'\b(?:browser|web)\s+app(?:lication)?\b',task,re.I) and re.search(
         r'\b(?:build|create|make|run|design|open)\b',task,re.I))
 
 

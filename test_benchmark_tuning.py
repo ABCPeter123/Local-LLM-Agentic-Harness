@@ -62,6 +62,26 @@ class TuningTests(unittest.TestCase):
         self.assertTrue(json_smoke('{"answer":42}'))
         self.assertFalse(json_smoke('The answer is 42'))
 
+    def test_merge_behavior_rejects_wrong_and_unsupported_code(self):
+        self.assertFalse(code_smoke('def merge_sorted(left,right):\n    """Merge."""\n    return []'))
+        self.assertFalse(code_smoke('def merge_sorted(left,right):\n    """Merge."""\n    return left + right'))
+        self.assertFalse(code_smoke('def merge_sorted(left,right):\n    """Merge."""\n    while True:\n        pass'))
+        self.assertFalse(code_smoke('def merge_sorted(left,right):\n    """Merge."""\n    return __import__("os")'))
+        loop='''def merge_sorted(left, right):
+    """Merge."""
+    result = []
+    i = j = 0
+    while i < len(left) and j < len(right):
+        if left[i] <= right[j]:
+            result.append(left[i])
+            i += 1
+        else:
+            result.append(right[j])
+            j += 1
+    return result + left[i:] + right[j:]
+'''
+        self.assertTrue(code_smoke(loop))
+
     def test_sequential_latency_selection_excludes_quality_failures(self):
         clock=Clock();runtime=FakeRuntime(clock);runtime.bad_depth=4
         report=run_tuning('root',8081,candidates(['auto']),runs=3,budget_seconds=100,

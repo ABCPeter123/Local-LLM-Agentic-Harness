@@ -19,6 +19,14 @@ def speed_metrics(count,elapsed,timings=None,first_output=None):
             'request_tps':count/max(.001,elapsed)}
 
 
+def completed_speed_metrics(count,elapsed,timings=None,first_output=None):
+    """Identify a completed request and retain the server's timing counters."""
+    timings=timings or {}
+    return {'final':True,**speed_metrics(count,elapsed,timings,first_output),
+            **{key:timings.get(key) for key in ('prompt_n','cache_n','predicted_n',
+                                                'prompt_ms','predicted_ms','draft_n','draft_n_accepted')}}
+
+
 def stream_chat(port, key, path, data, timeout=300, on_delta=None):
     if not on_delta:return _stream_chat(port,key,path,data,timeout,None)
     messages=queue.Queue();stopped=threading.Event();started=time.monotonic();last_count=0
@@ -56,7 +64,7 @@ def _stream_chat(port, key, path, data, timeout=300, on_delta=None):
                 n=int(result.get('usage',{}).get('completion_tokens',0))
                 elapsed=max(.001,time.monotonic()-started)
                 on_delta(n,elapsed,result['choices'][0]['message'].get('content') or '',
-                         speed_metrics(n,elapsed,result.get('timings')))
+                         completed_speed_metrics(n,elapsed,result.get('timings')))
             return result
         for raw in response:
             if time.monotonic()-started>timeout:raise TimeoutError('Model request exceeded its time budget')
@@ -94,10 +102,10 @@ def _stream_chat(port, key, path, data, timeout=300, on_delta=None):
                 announced=announced or count>0
                 last=now
     elapsed=max(.001,time.monotonic()-started)
+    if finish is None:raise RuntimeError('Local model stream ended before a finish reason')
     if on_delta:
         n=int(usage.get('completion_tokens') or timings.get('predicted_n') or count)
-        on_delta(n,elapsed,''.join(content)[-16000:],speed_metrics(n,elapsed,timings,first_output))
-    if finish is None:raise RuntimeError('Local model stream ended before a finish reason')
+        on_delta(n,elapsed,''.join(content)[-16000:],completed_speed_metrics(n,elapsed,timings,first_output))
     message={'role':'assistant','content':''.join(content)}
     if calls:message['tool_calls']=[calls[i] for i in sorted(calls)]
     return {'choices':[{'message':message,'finish_reason':finish}],

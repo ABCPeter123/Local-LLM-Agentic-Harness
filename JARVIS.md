@@ -1,5 +1,20 @@
 # Jarvis local assistant
 
+## Explicit JSON requests
+
+JARVIS can use a supplied JSON Schema for a self-contained answer. For example
+
+~~~text
+Return only JSON. The box is named pens and contains 3 items.
+JSON Schema: {"type":"object","properties":{"name":{"type":"string"},"count":{"type":"integer"}},"required":["name","count"],"additionalProperties":false}
+~~~
+
+It checks supported schema constraints locally and retries once if needed.
+Schema checks establish the shape of an answer. They cannot establish the
+meaning of arbitrary generated values. Explicit signed-cent ledgers and active
+record filtering and sorting can run directly without a model call. Requests
+that need files, tools, or an unsupported schema use the normal agent.
+
 ## Mobile access
 
 From PowerShell, run
@@ -366,7 +381,10 @@ commits and changed-file summaries. Telemetry stays on the local machine.
 
 Decode speed, prefill speed and request throughput are separate readings.
 A tilde marks estimated streaming speed. Server-reported timing replaces the
-estimate when available. The profile panel lists the actual requested model,
+estimate when available. Completed requests append timing counters to
+`speed-metrics.jsonl` beside the workspace's `operations.jsonl` in the local
+JARVIS state directory. The speed log omits prompts and responses and records
+whether decode speed was estimated. The profile panel lists the actual requested model,
 GPU layer count, MTP depth and launch settings. These settings describe the requested launch.
 Actual offload and optimal speed depend on the runtime and hardware. GPU
 telemetry requires the NVIDIA driver and nvidia-smi.
@@ -595,6 +613,102 @@ python jarvis_benchmark.py --ssd-cache-dir "E:\JarvisCache" --runs 3
 SSD staging can improve model loading. Prompt caching can reduce repeated
 prefill work. More CPU threads or RAM do not guarantee faster GPU decoding.
 Use the benchmark and Monitor to compare results on your hardware.
+
+### SSD lookup experiment
+
+The native lookup cache can save token statistics to the SSD and reload them
+when the server starts. It still uses memory during inference. The default
+JARVIS configuration keeps the faster measured prompt lookup mode on this PC.
+The separate experiment compares that mode with cold and saved lookup caches.
+Close JARVIS and other model servers first, then run
+
+~~~powershell
+Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+python -B .\jarvis_ssd_lookup_probe.py
+~~~
+
+The experiment runs several requests with a GPU temperature cutoff of 85 C.
+Results and server logs are saved in a new `E:\LocalAI\jarvis-state\ssd-lookup-probe-*`
+folder. Cache files are saved under `E:\LocalAI\jarvis-cache\ssd-lookup-probes`.
+The experiment may stop early if the GPU is too hot or monitoring fails.
+The files contain token-derived data, so keep them private. Normal JARVIS startup
+remains `.\start_jarvis.ps1` from the project folder.
+
+### Speed and accuracy checks
+
+JARVIS answers explicit arithmetic expressions using its exact calculator.
+Decimals are read from the original text to preserve their precision.
+
+The automatic workspace verifier reports exit code 3 when it only has static
+checks or cannot find associated tests for all changed files. The task remains
+unverified in that case. Standalone apps can still be verified by their browser
+interaction checks. Associated unit tests are selected by imports, so their
+passing does not establish complete code coverage.
+
+To compare actual model outputs and browser interactions, close JARVIS and run
+
+~~~powershell
+Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+python -B .\jarvis_quality_probe.py --runs 2
+~~~
+
+The probe records each response, timing and correctness result in
+`E:\LocalAI\jarvis-state\quality-probe-*`. It uses the GPU temperature guard
+and may wait for cooling. Node.js, the JARVIS web dependencies and Chrome or
+Edge are required for the browser check.
+
+### Reusing verified apps
+
+JARVIS saves up to eight browser-verified standalone apps in the workspace's
+local state. An identical request can reuse its saved HTML and browser plan.
+JARVIS reruns the browser checks before saving a new copy. Supplied checks
+take precedence. If the saved app fails, JARVIS builds a fresh draft. The
+saved source and request text stay in the local state directory.
+
+To disable this feature for a PowerShell session, set
+`$env:JARVIS_APP_MEMORY='0'` before starting JARVIS.
+The feature applies to identical standalone browser app requests. New code and
+prose still depend on the model's measured generation speed.
+
+The opt-in lookup experiment compares cold and warmed prediction pools.
+After closing JARVIS and other model servers, run
+
+~~~powershell
+Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+python -B .\jarvis_lookup_tuning_probe.py
+python -B .\jarvis_lookup_tuning_probe.py --suite edits --modes default_cold short_cold
+python -B .\jarvis_lookup_tuning_probe.py --suite edits --modes default_cold long_cold extended_cold
+~~~
+
+The long modes use larger batches to fit their draft tokens. In the local
+measurements they gave no consistent gain, so normal startup retains
+the original settings.
+
+Each run writes timings, output samples and server logs under
+`E:\LocalAI\jarvis-state\lookup-tuning-*`. The GPU cutoff is 85 C.
+The app reference experiment can be repeated with a related color-contrast
+reference using
+
+~~~powershell
+python -B .\jarvis_app_reuse_probe.py --reference E:\LocalAI\jarvis-apps\app-90d5fcc0\index.html --tasks aaa --repair
+python -B .\jarvis_app_reuse_probe.py --reference E:\LocalAI\jarvis-apps\app-90d5fcc0\index.html --integration
+~~~
+
+The first command tests a related reference and logs browser results and
+repairs. Results vary by how much code the new request can reuse. The second
+command tests exact reuse in an isolated workspace without loading the model.
+
+The separate draft-model experiment uses the locally downloaded
+Qwen3.5-0.8B Q4_K_M file in E:\LocalAI\models\speculative-draft.
+Close JARVIS and run
+
+~~~powershell
+python -B .\jarvis_draft_probe.py
+~~~
+
+It compares the current MTP setup with GPU and CPU draft-model modes and saves
+logs under E:\LocalAI\jarvis-state\draft-probe-*. It checks the downloaded
+model's SHA-256 before running. The normal launcher continues using MTP.
 
 ## Save changes
 
@@ -847,12 +961,47 @@ For an interactive app, ask JARVIS to build a standalone browser app and open
 it in a new tab. Describe the inputs, interactions, and visual design. JARVIS
 can generate an HTML entry file with inline CSS and JavaScript. It plans browser
 checks, runs them in an isolated browser, and uses failures to try up to two
-repairs. It reuses the same checks after each repair and opens the preview tab
-only when they pass. Include example inputs and exact expected outcomes in your
+model repairs. New standalone apps can use this path in an existing workspace
+because each is written to a new directory. Existing projects and requests for
+backends or publishing still use the workspace tools. Browser diagnostics identify
+JavaScript syntax errors and show observed values for failed checks. A proven
+decimal separator mismatch, double-scaled percentage, or missing integer
+rounding can be corrected without a model call when the observed values and
+source expression agree.
+JARVIS runs independent cases in separate browser contexts in parallel, reuses
+the same checks after each repair, and opens the preview tab only when they pass.
+Checks can read form input values as well as rendered text. Include example inputs and exact expected outcomes in your
 request. The browser checks use Node.js and Chrome or Edge. Install the web
 dependencies with `npm.cmd --prefix jarvis-web ci` if they are missing.
 You can open a generated `index.html` directly in a browser. Apps that require a
 server or external assets need their own runtime verification.
+
+### Checking workspace browser apps
+
+For a local HTML app, save interaction checks beside the page as
+`index.browser.json` for `index.html`. Each case starts in a fresh browser and
+must include an action and an outcome assertion. For example,
+
+```json
+[["Submit updates the result", [["click", "#submit"], ["text", "#result", "Saved"]]]]
+```
+
+Run `python .\jarvis_verify.py --workspace . --changed index.html` from the
+workspace. Exit code 0 means the selected checks passed, 1 means a check failed,
+and 3 means some behavior remains unverified. Include the app's actual file paths
+when checking another project. JARVIS also checks pages that reference changed
+local scripts and styles. Browser checks cover only the cases listed. Server
+features and external services need their own checks.
+
+JARVIS saves browser checks beside generated apps and reuses them when asked to
+test the app again. A standard Minesweeper game with a UI uses the included
+tested example and checks it before opening. Custom designs and rules use the
+app generation and repair process.
+
+To play the repaired Minesweeper locally, run
+`python .\jarvis-games\minesweeper.py` or open
+`jarvis-games\minesweeper.html` in a browser. Run its logic tests with
+`node --test .\jarvis-games\minesweeper.test.cjs`.
 
 The stock example saves a self-contained dashboard using the latest available
 daily closes. Refresh it by running the script again. Network access and the

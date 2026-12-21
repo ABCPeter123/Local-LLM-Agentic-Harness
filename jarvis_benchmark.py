@@ -31,16 +31,20 @@ def reuse_prompt(index):
 
 
 def code_smoke(text):
-    """Check code shape without executing model-generated code."""
+    """Check shape and bounded merge behavior without executing generated code."""
     text=(text or '').strip()
+    if len(text)>16000:return False
     fence=re.fullmatch(r'```(?:python)?\s*\n(.*?)\n```',text,re.S|re.I)
     if fence:text=fence.group(1)
     try:body=ast.parse(text).body
-    except (SyntaxError,ValueError):return False
+    except (SyntaxError,ValueError,RecursionError):return False
     if len(body)!=1 or not isinstance(body[0],ast.FunctionDef):return False
     fn=body[0]
-    return (fn.name=='merge_sorted' and [a.arg for a in fn.args.args]==['left','right']
-            and bool(ast.get_docstring(fn)) and any(isinstance(n,ast.Return) for n in ast.walk(fn)))
+    shape=(fn.name=='merge_sorted' and [a.arg for a in fn.args.args]==['left','right']
+           and bool(ast.get_docstring(fn)) and any(isinstance(n,ast.Return) for n in ast.walk(fn)))
+    if not shape:return False
+    from jarvis_code_oracle import merge_behavior
+    return merge_behavior(fn)
 
 
 def json_smoke(text):

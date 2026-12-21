@@ -59,11 +59,11 @@ class CoolingAPI:
         started=time.monotonic()
         result=self.api.request(path, data, timeout=timeout)
         if path=='/v1/chat/completions' and callback:
-            from jarvis_stream import speed_metrics
+            from jarvis_stream import completed_speed_metrics
             count=int(result.get('usage',{}).get('completion_tokens',0))
             elapsed=max(.001,time.monotonic()-started)
             callback(count,elapsed,result.get('choices',[{}])[0].get('message',{}).get('content') or '',
-                     speed_metrics(count,elapsed,result.get('timings')))
+                     completed_speed_metrics(count,elapsed,result.get('timings')))
         return result
 
 

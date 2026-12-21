@@ -1,7 +1,7 @@
 {
   "calculator": {
-    "command": "E:\\LocalAI\\local-agent-v4\\.venv\\Scripts\\python.exe",
-    "args": ["E:\\LocalAI\\local-agent-v4\\mcp_demo.py"],
+    "command": "python",
+    "args": ["E:\\LocalAI\\Local-LLM-Agentic-Harness\\mcp_demo.py"],
     "allow_tools": ["arithmetic"]
   }
 }

@@ -1,0 +1,24 @@
+[
+  ["Initial board and keyboard flags", [
+    ["count", ".cell", 81], ["text", "#mines-left", "10"],
+    ["press", ".cell[data-index=\"0\"]", "f"],
+    ["count", ".cell.flagged", 1], ["text", "#mines-left", "9"],
+    ["press", ".cell[data-index=\"0\"]", "f"], ["count", ".cell.flagged", 0]
+  ]],
+  ["Reveal and reset", [
+    ["click", ".cell[data-index=\"0\"]"], ["at_least", ".cell.revealed", 1],
+    ["click", "#reset-game"], ["count", ".cell.revealed", 0], ["text", "#timer", "0"],
+    ["click", "#new-game"], ["count", ".cell", 81]
+  ]],
+  ["Hard board", [
+    ["select", "#difficulty", "hard"], ["count", ".cell", 480],
+    ["text", "#mines-left", "99"], ["click", ".cell[data-index=\"479\"]"],
+    ["at_least", ".cell.revealed", 1]
+  ]],
+  ["Mobile flag mode", [
+    ["select", "#difficulty", "medium"], ["count", ".cell", 256],
+    ["click", "#flag-mode"], ["click", ".cell[data-index=\"0\"]"],
+    ["count", ".cell.flagged", 1], ["text", "#mines-left", "39"],
+    ["click", "#flag-mode"], ["count", ".cell.revealed", 0]
+  ]]
+]

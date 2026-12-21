@@ -65,6 +65,28 @@ class Reliability(unittest.TestCase):
         self.assertEqual(live['decode_tps'],2)
         self.assertTrue(live['decode_estimated'])
 
+    def test_completed_speed_logs_are_local_and_exclude_content(self):
+        from jarvis_speed_log import append_completed
+        from jarvis_stream import completed_speed_metrics
+        metrics=completed_speed_metrics(100,10,{'predicted_per_second':25,'prompt_per_second':80,
+                                               'predicted_n':100,'draft_n':40})
+        metrics['text']='private prompt'
+        path=self.state/'speed-metrics.jsonl'
+        self.assertFalse(append_completed(path,{'decode_tps':999}))
+        self.assertTrue(append_completed(path,metrics,{'model':r'E:\\models\\test.gguf',
+                                                       'mtp_depth':2,'prompt_lookup':True}))
+        row=json.loads(path.read_text(encoding='utf8'))
+        self.assertEqual(row['decode_tps'],25)
+        self.assertEqual(row['model'],'test.gguf')
+        self.assertEqual(row['draft_n'],40)
+        self.assertFalse(row['decode_estimated'])
+        self.assertNotIn('private',str(row))
+        hub=Hub();hub.operation_log=self.state/'operations.jsonl';hub.profile={'prompt_lookup':True}
+        hub.progress('model_metrics',metrics)
+        self.assertTrue((self.state/'speed-metrics.jsonl').is_file())
+        self.assertTrue(append_completed(path,metrics,{}))
+        self.assertEqual(len(path.read_text(encoding='utf8').splitlines()),3)
+
     def test_scoped_checks_do_not_discover_unrelated_tests(self):
         (self.root/'a.py').write_text('value=1\n')
         (self.root/'test_a.py').write_text('import a\n')
@@ -102,7 +124,8 @@ class Reliability(unittest.TestCase):
                          '<!doctype html><html><body><h1>Test</h1></body></html>'}}]}])
         api=SimpleNamespace(request=lambda *a,**kw:next(responses));events=[]
         result=run(api,ws,'make a website',lambda k,d:events.append((k,d)))
-        self.assertEqual(result['status'],'verified')
+        self.assertEqual(result['status'],'completed_unverified')
+        self.assertIn('behavioral checks',result['answer'])
         path=next(iter(ws.changed))
         self.assertTrue((self.root/path).is_file())
         self.assertTrue(any(k=='tool_result' and d.get('target')==path for k,d in events))
@@ -120,7 +143,7 @@ class Reliability(unittest.TestCase):
         html='<!doctype html><html><body><button id="sort">Sort</button><output id="result">wrong</output></body></html>'
         plan=[['sorts',[['click','#sort'],['text','#result','sorted']]]]
         responses=iter([json.dumps(plan),html,json.dumps([['>wrong<','>sorted<']])])
-        api=SimpleNamespace(request=lambda *a,**k:{'choices':[{'finish_reason':'stop','message':{'content':next(responses)}}]})
+        api=SimpleNamespace(manual_thermal=True,request=lambda *a,**k:{'choices':[{'finish_reason':'stop','message':{'content':next(responses)}}]})
         hub=Hub();hub.workspace=self.root;hub.attach_chats(self.state)
         job=hub.submit(task,request_id='a'*32)
         checks=[]
@@ -157,6 +180,153 @@ class Reliability(unittest.TestCase):
         self.assertEqual(apply_edits('<output>wrong</output>',edits),'<output>correct</output>')
         edits={'edits':[{'start':3,'end':3,'text':'third'}, {'start':1,'end':1,'text':'first'}]}
         self.assertEqual(apply_edits('one\ntwo\nthree\n',edits),'first\ntwo\nthird\n')
+
+    def test_new_app_routes_in_an_existing_workspace(self):
+        (self.root/'index.html').write_text('Existing site',encoding='utf8')
+        (self.root/'package.json').write_text('{}',encoding='utf8')
+        task=('Build and open a standalone browser app. Leave existing files unchanged. '
+              'Browser checks JSON: [["test",[["fill","#x","api/path"],["text","#out","existing"]]]]')
+        self.assertTrue(eligible(task,self.root,False,None))
+        self.assertTrue(eligible('Build a standalone web app in this existing workspace.',self.root,False,None))
+        self.assertTrue(eligible('Build a standalone browser app. Test it and fix bugs.',self.root,False,None))
+        for request in (
+            'Build a standalone browser app using the existing project code.',
+            'Build a standalone browser app and update the existing site.',
+            'Build a standalone browser app and fix src.py.',
+            'Build a standalone browser app and publish it.',
+            'Build a standalone browser app with a backend.',
+            'Update the existing website.',
+            'Build a website.',
+        ):
+            with self.subTest(request=request):
+                self.assertFalse(eligible(request,self.root,False,None))
+        self.assertFalse(eligible(task,self.root,True,None))
+        self.assertFalse(eligible(task,self.root,False,['custom','verify.py']))
+
+    def test_browser_plan_checks_input_values_and_wcag_guidance(self):
+        from jarvis_app_check import behavior_guidance,check_plan,normalize_plan
+        plan=normalize_plan({'cases':[{'name':'Swap','steps':[
+            {'op':'click','selector':'#swap'},
+            {'op':'value','selector':'#foreground','value':'#000000'},
+        ]}]})
+        self.assertEqual(check_plan(plan),[['Swap',[
+            ['click','#swap'],['value','#foreground','#000000']]]])
+        self.assertIn('linearize',behavior_guidance('Build a WCAG contrast checker'))
+        self.assertEqual(behavior_guidance('Build a timer'), '')
+        for value in ('False', ' false ', False):
+            with self.subTest(value=value):
+                plan=normalize_plan({'cases':[{'name':'Invalid','steps':[
+                    {'op':'fill','selector':'#count','value':'0'},
+                    {'op':'valid','selector':'#count','value':value},
+                ]}]})
+                self.assertIs(plan[0][1][1][2],False)
+        verdict=normalize_plan({'cases':[{'name':'Verdict','steps':[
+            {'op':'click','selector':'#go'},
+            {'op':'valid','selector':'#verdict','value':'PASS'},
+            {'op':'check','selector':'#ratio','value':'21.00:1'},
+        ]}]})
+        self.assertEqual(verdict[0][1][1],['text','#verdict','PASS'])
+        self.assertEqual(verdict[0][1][2],['text','#ratio','21.00:1'])
+
+    def test_planning_retry_includes_the_previous_plan(self):
+        from jarvis_app_check import plan_app
+        invalid=json.dumps({'cases':[{'name':'Check','steps':[
+            {'op':'click','selector':'#go'},
+            {'op':'valid','selector':'#verdict'},
+        ]}]})
+        valid=json.dumps({'cases':[{'name':'Check','steps':[
+            {'op':'click','selector':'#go'},
+            {'op':'text','selector':'#verdict','value':'PASS'},
+        ]}]})
+        with patch('jarvis_app_check.ask',side_effect=[invalid,valid]) as ask:
+            plan=plan_app(None,'Build a browser app',lambda *a:None)
+        self.assertEqual(plan[0][1][1],['text','#verdict','PASS'])
+        self.assertIn('Previous plan:',ask.call_args.args[2])
+        self.assertIn('#verdict',ask.call_args.args[2])
+
+    def test_generated_contrast_checks_use_requested_precision_and_reference_values(self):
+        from jarvis_app_check import normalize_generated_checks
+        plan=[
+            ['Maximum',[['fill','#foreground','#000000'],['fill','#background','#ffffff'],
+                        ['value','#ratio','21:1']]],
+            ['Gray',[['fill','#foreground','#888888'],['fill','#background','#ffffff'],
+                     ['value','#ratio','contains: 1.0']]],
+            ['Other',[['click','#swap'],['text','#label','Ready']]],
+        ]
+        result=normalize_generated_checks(plan,'WCAG contrast. Display the ratio to two decimals followed by :1.')
+        self.assertEqual(result[0][1][-1],['value','#ratio','21.00:1'])
+        self.assertEqual(result[1][1][-1],['contains','#ratio','3.54:1'])
+        self.assertEqual(result[2][1][-1],['text','#label','Ready'])
+
+    def test_script_repairs_preserve_markup_and_best_tested_version(self):
+        from jarvis_app_check import script_window,verify_and_repair
+        html='<html><body><button id="go">Go</button><script>wrong()</script></body></html>'
+        self.assertIsNotNone(script_window(html))
+        self.assertIsNone(script_window('<script type="application/json">{}</script>'))
+        cases=[['click',[['click','#go'],['text','#out','ok']]]]
+        reports=[{'cases':[{'name':'click','passed':False,'error':'wrong'}]},
+                 {'cases':[{'name':'click','passed':False,'error':'syntax'}],
+                  'diagnostic':{'kind':'javascript-syntax','line':1}}]
+        responses=iter(['broken(', 'stillWrong()'])
+        api=SimpleNamespace(request=lambda *a,**kw:{'choices':[{'message':{'content':next(responses)}}]})
+        with patch('jarvis_app_check.run_checks',side_effect=reports+reports[:1]) as checks:
+            result=verify_and_repair(api,html,'Build an app',cases,lambda *a:None)
+        self.assertIn('<button id="go">Go</button>',result['html'])
+        self.assertNotIn('broken(',result['html'])
+        self.assertIn('stillWrong()',result['html'])
+        self.assertEqual(checks.call_count,3)
+
+    def test_invalid_repair_does_not_repeat_browser_checks(self):
+        from jarvis_app_check import verify_and_repair
+        html='<html><body><script>wrong()</script></body></html>'
+        cases=[['click',[['click','#go'],['text','#out','ok']]]]
+        api=SimpleNamespace(request=lambda *a,**kw:{'choices':[{'message':{'content':'<script>bad</script>'}}]})
+        with patch('jarvis_app_check.run_checks',return_value={'cases':[{'name':'click','passed':False,'error':'wrong'}]}) as checks:
+            result=verify_and_repair(api,html,'Build an app',cases,lambda *a:None)
+        self.assertEqual(result['html'],html)
+        self.assertIn('error',result)
+        checks.assert_called_once()
+
+    def test_decimal_repair_requires_consistent_browser_evidence(self):
+        from jarvis_app_check import decimal_format_repair,verify_and_repair
+        html="<html><body><script>function money(n){return n.toFixed(2).replace('.', ',')}</script></body></html>"
+        mismatch={'expected':'.','observed':','}
+        failure={'name':'amount','passed':False,'error':'decimal','decimal_separator':mismatch}
+        self.assertIsNone(decimal_format_repair(html,[failure,{'error':'wrong amount'}]))
+        self.assertIsNone(decimal_format_repair(html,[{'decimal_separator':{'expected':',','observed':'.'}}]))
+        fixed=decimal_format_repair(html,[failure])
+        self.assertIn('toFixed(2)',fixed)
+        self.assertNotIn('.replace(',fixed)
+        def no_model(*a,**kw):self.fail('Formatting should not require a model call')
+        reports=[{'cases':[failure]},{'cases':[{'name':'amount','passed':True}]}]
+        with patch('jarvis_app_check.run_checks',side_effect=reports) as checks:
+            result=verify_and_repair(SimpleNamespace(request=no_model),html,'Show an amount',
+                                     [['amount',[['click','#go'],['text','#out','$8.50']]]],lambda *a:None)
+        self.assertEqual(result['html'],fixed)
+        self.assertEqual(result['passed'],1)
+        self.assertEqual(checks.call_count,2)
+
+    def test_percentage_repair_requires_observed_scale_and_unique_conversion(self):
+        from jarvis_app_check import percent_scale_repair
+        html=('<script>const ratePercentCents=Math.round(ratePercent*100);'
+              'const amount=Math.round(baseCents * ratePercentCents / 100);</script>')
+        failure={'numeric_scale':100}
+        self.assertIn('/ 10000',percent_scale_repair(html,[failure,{'error':'other failure'}]))
+        self.assertIsNone(percent_scale_repair(html,[{'numeric_scale':0.01}]))
+        self.assertIn('/ 10000',percent_scale_repair(html,[failure]))
+        repeated=percent_scale_repair(html.replace('</script>','* ratePercentCents / 100;</script>'),[failure])
+        self.assertEqual(repeated.count('/ 10000'),2)
+        ambiguous=html.replace('</script>','const otherPct=Math.round(other*100);x*otherPct/100;</script>')
+        self.assertIsNone(percent_scale_repair(ambiguous,[failure]))
+
+    def test_allocation_repair_requires_integer_remainder_distribution(self):
+        from jarvis_app_check import allocation_rounding_repair
+        html=('<script>const remainder=totalCents % people;const shares=[];'
+              'shares.push(totalCents / people);if(i < remainder){shareCents++;}</script>')
+        self.assertIsNone(allocation_rounding_repair(html,[{'error':'wrong'}]))
+        fixed=allocation_rounding_repair(html,[{'allocation_rounding':True}])
+        self.assertIn('Math.floor(totalCents / people)',fixed)
+        self.assertIsNone(allocation_rounding_repair(fixed,[{'allocation_rounding':True}]))
 
     def test_preview_is_separate_from_api_and_blocks_traversal(self):
         (self.root/'index.html').write_text('<html><body>Hello</body></html>')

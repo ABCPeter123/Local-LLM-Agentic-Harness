@@ -9,3 +9,9 @@
 !/jarvis-web/phone_audio_worklet.js
 !/jarvis-web/phone_voice.test.cjs
 !/jarvis-web/verify_app.cjs
+!/jarvis-reference/
+!/jarvis-reference/minesweeper.html
+!/jarvis-reference/minesweeper.css
+!/jarvis-reference/minesweeper.js
+!/jarvis-reference/minesweeper.browser.json
+!/jarvis-reference/minesweeper.test.cjs

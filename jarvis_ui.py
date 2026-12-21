@@ -224,6 +224,9 @@ class Hub:
                 self.milestones.record(kind,data,self.current_job.text if self.current_job else '')
             if kind=='model_metrics':
                 tokens=max(0,int(data.get('tokens',0)))
+                if data.get('final') and self.operation_log:
+                    from jarvis_speed_log import append_completed
+                    append_completed(self.operation_log.with_name('speed-metrics.jsonl'),data,self.profile)
                 self.turn_tokens=tokens
                 self.session_tokens=self.session_total+tokens
                 if isinstance(data.get('decode_tps'),(int,float)):
@@ -678,12 +681,13 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                         raise ValueError('Links are not supported')
                     path=raw.resolve(strict=True)
                     if not path.is_relative_to(root) or path.suffix.lower() not in (
-                        '.html','.htm','.css','.js','.svg','.png','.jpg','.jpeg','.webp','.gif','.ico','.woff2','.pdf'):
+                        '.html','.htm','.css','.js','.mjs','.svg','.png','.jpg','.jpeg','.webp','.gif','.ico','.woff2','.pdf'):
                         raise ValueError('Invalid asset')
                     from jarvis_visuals import document_limit
                     if path.stat().st_size>document_limit(path.suffix):raise ValueError('Asset too large')
                     body=path.read_bytes()
-                    content_type=mimetypes.guess_type(str(path))[0] or 'application/octet-stream'
+                    content_type=('text/javascript' if path.suffix.lower()=='.mjs' else
+                                  mimetypes.guess_type(str(path))[0] or 'application/octet-stream')
                     if content_type.startswith('text/') or content_type in ('application/javascript','image/svg+xml'):
                         content_type+='; charset=utf-8'
                     return self.send(200,body,content_type,preview=True)

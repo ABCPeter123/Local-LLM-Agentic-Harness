@@ -1,0 +1,198 @@
+/* Minesweeper Game Styles */
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 20px;
+}
+
+.game-container {
+    background: #fff;
+    border-radius: 15px;
+    padding: 25px;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.3);
+    max-width: 100%;
+    min-width: 0;
+}
+
+.header {
+    text-align: center;
+    margin-bottom: 20px;
+}
+
+.header h1 {
+    color: #333;
+    margin-bottom: 15px;
+    font-size: 2em;
+}
+
+.controls {
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+select, button {
+    padding: 10px 20px;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    cursor: pointer;
+    transition: all 0.3s ease;
+}
+
+select {
+    background: #f0f0f0;
+    color: #333;
+}
+
+select:hover {
+    background: #e0e0e0;
+}
+
+select:focus {
+    outline: none;
+    box-shadow: 0 0 0 2px #667eea;
+}
+
+.btn {
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    font-weight: bold;
+}
+
+.btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+}
+
+.btn:active {
+    transform: translateY(0);
+}
+
+.game-info {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 15px;
+    padding: 10px;
+    background: #f5f5f5;
+    border-radius: 8px;
+    font-weight: bold;
+    font-size: 18px;
+}
+
+.mines-count, .timer {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.game-board {
+    display: grid;
+    gap: 2px;
+    margin: 0 auto;
+    background: #ccc;
+    padding: 5px;
+    border-radius: 5px;
+    grid-template-columns: repeat(var(--cols), 30px);
+    width: max-content;
+}
+
+.board-scroll { max-width: 100%; overflow: auto; }
+.instructions { margin-top: 12px; color: #454b60; font-size: 0.85rem; line-height: 1.4; }
+#flag-mode[aria-pressed="true"] { background: #34336b; }
+
+.cell {
+    width: 30px;
+    height: 30px;
+    background: #e0e0e0;
+    border: 1px solid #999;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    font-weight: bold;
+    font-size: 16px;
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.1s ease;
+    padding: 0;
+    border-radius: 3px;
+}
+
+.cell:focus-visible { outline: 3px solid #333; outline-offset: -3px; }
+
+.cell:hover:not(.revealed):not(.flagged) {
+    background: #d0d0d0;
+}
+
+.cell.revealed {
+    background: #f0f0f0;
+    cursor: default;
+}
+
+.cell.flagged {
+    background: #ffeb3b;
+}
+
+.cell.mine {
+    background: #ff5252;
+}
+
+.cell.wrong { background: #ffd6d6; color: #a00000; }
+
+.cell.number-1 { color: #0000ff; }
+.cell.number-2 { color: #008000; }
+.cell.number-3 { color: #ff0000; }
+.cell.number-4 { color: #0000ff; }
+.cell.number-5 { color: #ff0000; }
+.cell.number-6 { color: #008000; }
+.cell.number-7 { color: #000000; }
+.cell.number-8 { color: #808080; }
+
+.message {
+    text-align: center;
+    margin-top: 15px;
+    padding: 10px;
+    border-radius: 8px;
+    font-weight: bold;
+    font-size: 18px;
+}
+
+.message.win {
+    background: #4caf50;
+    color: white;
+}
+
+.message.lose {
+    background: #f44336;
+    color: white;
+}
+
+@media (max-width: 600px) {
+    .game-board { grid-template-columns: repeat(var(--cols), 25px); }
+    .game-container { padding: 12px; }
+    .cell {
+        width: 25px;
+        height: 25px;
+        font-size: 14px;
+    }
+
+    .game-board {
+        gap: 1px;
+    }
+
+    .header h1 {
+        font-size: 1.5em;
+    }
+}

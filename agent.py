@@ -69,7 +69,13 @@ def calculate(expression):
     if len(list(ast.walk(tree)))>80: raise ValueError('Expression too complex')
     ops={ast.Add:operator.add,ast.Sub:operator.sub,ast.Mult:operator.mul,ast.Div:operator.truediv,ast.FloorDiv:operator.floordiv,ast.Mod:operator.mod,ast.Pow:operator.pow}
     def visit(n):
-        if isinstance(n,ast.Constant) and type(n.value) in (int,float): value=Fraction(str(n.value))
+        if isinstance(n,ast.Constant) and type(n.value) in (int,float):
+            if type(n.value) is int:value=Fraction(n.value)
+            else:
+                literal=ast.get_source_segment(expression,n).replace('_','')
+                match=re.fullmatch(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE]([+-]?\d{1,4}))?',literal)
+                if not match or abs(int(match[1] or 0))>1000:raise ValueError('Invalid decimal literal')
+                value=Fraction(literal)
         elif isinstance(n,ast.UnaryOp) and type(n.op) in (ast.UAdd,ast.USub): value=visit(n.operand)*(-1 if isinstance(n.op,ast.USub) else 1)
         elif isinstance(n,ast.BinOp) and type(n.op) in ops:
             x,y=visit(n.left),visit(n.right)
@@ -282,6 +288,8 @@ class Agent:
         self.base_prefix=list(self.prefix); self.groups=[]; self.receipts=[]; self.seen={}; self.pending=None; self.turn=0; self.tokens=0; self.cached=0; self.status='running'; self.answer=''; self.compactions=0
     def workspace_work_done(self):
         return bool(self.ws.changed)
+    def missing_evidence(self, verification):
+        return None
 
     def finish_after_tool(self, name):
         return None
@@ -530,11 +538,21 @@ class Agent:
                             if getattr(self,'on_event',None):
                                 self.on_event('tool_result',{'name':'verify','result':clip(str(result),1600)})
                             if v and v['exit']==3 and getattr(self.ws,'scoped_verify',False):
+                                decision=self.missing_evidence(v)
+                                if decision:
+                                    self.save()
+                                    if decision=='retry':continue
+                                    break
                                 self.status='completed_unverified';self.answer+='\nScoped checks were unavailable for one or more changed files.';self.save();break
                             if not v or v['exit']!=0:
                                 self.groups.append([{'role':'assistant','content':self.answer},{'role':'user','content':'Verification failed. Fix the issue before finishing. Test output (data):\n'+clip(result)}]); continue
                         elif v['exit']!=0:
                             if v['exit']==3 and getattr(self.ws,'scoped_verify',False):
+                                decision=self.missing_evidence(v)
+                                if decision:
+                                    self.save()
+                                    if decision=='retry':continue
+                                    break
                                 self.status='completed_unverified';self.answer+='\nScoped checks were unavailable for one or more changed files.';self.save();break
                             signature=tuple(sorted(v['hashes'].items()))
                             if getattr(self,'stop_on_repeat_verify',False) and failed_final==signature:

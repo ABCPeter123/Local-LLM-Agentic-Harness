@@ -77,7 +77,7 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
         tools.extend([spec('list_workspace_tools','List project-local Python tools in .jarvis-tools.json.',{},[]),
                       spec('run_workspace_tool','Run a registered project-local Python tool with a JSON object on stdin.',
                            {'name':'string','arguments_json':'string'},['name','arguments_json'])])
-        project=spec('run_project','Run a Python or JavaScript script by its workspace-relative path. Optionally show a generated document at a workspace-relative display_path. For dashboards, omit display_path to detect new or changed HTML.',
+        project=spec('run_project','Run a Python or JavaScript script by its workspace-relative path, or open a checked HTML page. Optionally show a generated document at a workspace-relative display_path. For dashboards, omit display_path to detect new or changed HTML.',
                      {'path':'string','arguments':'array','display_path':'string','title':'string','timeout':'integer'},['path'])
         project['function']['parameters']['properties']['arguments']['items']={'type':'string'}
         tools.append(project)
@@ -234,8 +234,11 @@ class JarvisWorkspace(Workspace):
             self.rendered_page=None
             if not self.commands:raise ValueError('Command execution is disabled')
             path=self.path(a['path'])
+            if path.is_file() and path.suffix.lower() in ('.html','.htm'):
+                return self._call('show_visual',{'kind':'document','title':a.get('title') or path.stem,
+                                                'path':path.relative_to(self.root).as_posix()})
             if not path.is_file() or path.suffix.lower() not in ('.py','.js','.mjs','.cjs'):
-                raise ValueError('Select a workspace Python or JavaScript script')
+                raise ValueError('Select a workspace HTML page, Python script, or JavaScript script')
             arguments=a.get('arguments',[])
             if (not isinstance(arguments,list) or len(arguments)>32 or
                     any(not isinstance(x,str) or not x or chr(0) in x for x in arguments)):
@@ -274,10 +277,25 @@ class JarvisWorkspace(Workspace):
             return result
         if n=='show_visual':
             self.rendered_page=None
+            self.opened_page=None
             from jarvis_visuals import visual
             if not getattr(self,'visual_event',None):raise ValueError('The floating display is unavailable in this session')
             kind=a['kind'];path=a.get('path','')
             dashboard=kind=='dashboard'
+            checked=None
+            if kind=='document' and self.path(path).suffix.lower() in ('.html','.htm'):
+                from jarvis_browser_workspace import check_page,interactive_task
+                report,behavioral,files=check_page(self.root,self.path(path))
+                failures=[c.get('error','failed') for c in report.get('cases',[]) if not c.get('passed')]
+                if report.get('error') or failures or not report.get('cases'):
+                    raise ValueError('Browser check failed: '+str(report.get('error') or '; '.join(failures)
+                                     or 'No browser results')[:1200])
+                changed_files={self.path(p) for p in self.changed}
+                if not behavioral and files & changed_files and (interactive_task(getattr(self,'task','')) or
+                        re.search(r"doesn['’]?t work|does not work|not working|broken|blank",getattr(self,'task',''),re.I)):
+                    raise ValueError('Add '+str(Path(path).with_suffix('.browser.json'))+
+                                     ' with interaction checks before opening this changed page')
+                checked='Browser behavior checks passed' if behavioral else 'Page loaded; interactions unverified'
             if kind=='dashboard':
                 from jarvis_dashboard_builder import build_series
                 if not self.allow_write:raise ValueError('Workspace writes are disabled')
@@ -290,9 +308,12 @@ class JarvisWorkspace(Workspace):
                 path=create_pdf(self,a['title'],a.get('data_json',''),path);kind='document'
             item=visual(self,kind,a['title'],a.get('data_json',''),path)
             self.visual_event('visual',item)
+            if checked:
+                self.opened_page={'path':item['path'],'evidence':checked,'behavioral':behavioral}
             if item.get('extension') in ('.html','.htm') and (dashboard or item['path'] in self.changed):
                 self.rendered_page=item['path']
-            return 'Opened floating display: '+item['title']+(' at '+path if dashboard else '')
+            return ('Opened floating display: '+item['title']+(' at '+path if dashboard else '')+
+                    (' ('+checked+')' if checked else ''))
         if n=='write_files':
             if not self.allow_write:raise ValueError('Workspace writes are disabled')
             files=a.get('files')

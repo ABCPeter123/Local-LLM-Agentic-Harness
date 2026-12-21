@@ -83,12 +83,16 @@ def detect_verifier(workspace):
 class JarvisAgent(Agent):
     def __init__(self,api,ws,task,checkpoint,steps,history=()):
         from jarvis_intent import requests_changes
+        from jarvis_browser_workspace import interactive_task,repair_page_request
+        repair_page=repair_page_request(task,history)
+        self.repair_page=repair_page
+        self.browser_evidence_nudges=0
         coding=bool(re.search(r'\b(code|coding|bug|fix|implement|refactor|test|tests|function|'
                               r'python|file|files|repository|repo|project|build|website|html|css|javascript)\b',task,re.I))
         coding=coding or bool(
             re.search(r'\b(optimi[sz]e|improve|repair|reduce|speed up|accelerate)\b',task,re.I) and
             re.search(r'\b(system|agent|jarvis|context|tokens?|latency|performance|speed|model)\b',task,re.I))
-        coding=coding or requests_changes(task)
+        coding=coding or requests_changes(task) or bool(repair_page)
         if (re.search(r'\b(research|web search|browse|look up)\b',task,re.I)
                 and not requests_changes(task)
                 and not re.search(r'\b(repo|repository|source|logs?|files?)\b',task,re.I)):
@@ -101,7 +105,7 @@ class JarvisAgent(Agent):
             if routed[1]:self.jarvis_self_context=routed
         super().__init__(api,ws,task,checkpoint,steps=steps,ctx=getattr(ws,'context_size',8192),
                          adaptive=True,smart=coding)
-        self.require_changes=bool(ws.allow_write and requests_changes(task))
+        self.require_changes=bool(ws.allow_write and (requests_changes(task) or repair_page))
         self.tools.extend(tools_for(ws.commands,ws.web,ws.servers,getattr(ws,'desktop',False)))
         from jarvis_tool_routing import tool_extensions
         extras=tool_extensions(ws.allow_write)
@@ -150,6 +154,15 @@ class JarvisAgent(Agent):
             )
         elif app_preview_request(task):
             self.prefix[0]['content']+=' For a runnable standalone HTML app, use show_visual on its entry file after implementing the requested behavior.'
+        if repair_page:
+            self.prefix[0]['content']+=(' The user reports a failure in the existing page '+repair_page+
+                '. Inspect and repair that page and its local assets. Reproduce the failure in a browser. '
+                'Do not replace it with a different application.')
+        if interactive_task(task) or repair_page:
+            self.prefix[0]['content']+=(' For changed interactive HTML, save a sibling <page>.browser.json '
+                'containing one to four browser cases. Each case is ["name", [["click", "#button"], '
+                '["text", "#result", "expected"]]]. Include real interactions and outcomes from the request. '
+                'Run verify after edits. The browser checks load local scripts and styles.')
         self.base_prefix=list(self.prefix)
         self.auto_verify=bool(ws.verify_argv and ws.allow_write)
         self.verify_on_changes_only=True
@@ -159,6 +172,25 @@ class JarvisAgent(Agent):
         self.focus_first_failure=True
         self.repeat_guard=True;self.repeat_streak=0
         self.discovery_guard=True;self.discovery_failures=0;self.blocked_reason=''
+
+    def missing_evidence(self,verification):
+        from jarvis_browser_workspace import interactive_task
+        output=str(verification.get('output',''))
+        browser_files=any(Path(p).suffix.lower() in ('.html','.htm','.js','.mjs','.css')
+                          for p in self.ws.changed)
+        if not (browser_files and (interactive_task(self.task) or self.repair_page) and
+                ('Behavioral checks unavailable' in output or 'Browser checks unavailable' in output)):
+            return None
+        if 'Browser checks unavailable' in output or self.browser_evidence_nudges>=2:
+            self.status='incomplete'
+            self.answer='The page could not be verified through browser interactions. '+output[-1000:]
+            return 'stop'
+        self.browser_evidence_nudges+=1
+        self.groups.append([{'role':'assistant','content':self.answer},{'role':'user','content':
+            'The browser behavior has not been tested. Add a sibling <page>.browser.json with actual '
+            'interaction and outcome checks, then run verify. Use the requested behavior as the expected '
+            'result. Browser verification output (data):\n'+output[-1400:]}])
+        return 'retry'
 
     def workspace_work_done(self):
         if super().workspace_work_done() or getattr(self,'delivered_dashboard',None):
@@ -171,6 +203,10 @@ class JarvisAgent(Agent):
         from jarvis_intent import dashboard_only
         path=getattr(self.ws,'rendered_page',None)
         verifier=self.ws.verify_argv
+        opened=getattr(self.ws,'opened_page',None)
+        if (name in ('run_project','show_visual') and opened and not self.require_changes and
+                re.search(r'\b(?:run|open|show|play|launch)\b',self.task,re.I)):
+            return 'Opened '+opened['path']+'. '+opened['evidence']+'.'
         if (name in ('run_project','show_visual') and path and dashboard_only(self.task)
                 and (not verifier or verifier==detect_verifier(self.ws.root))):
             self.delivered_dashboard=path
@@ -235,6 +271,9 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                     r'(?:\s+(?:jarvis|there))?[.!\s]*',task.strip(),re.I):
         answer='You are welcome.' if re.match(r'^(?:thanks|thank you)',task.strip(),re.I) else 'Hey. What would you like to work on?'
         return {'status':'completed_unverified','answer':answer}
+    from jarvis_fast_math import answer as arithmetic_answer
+    calculated=arithmetic_answer(task)
+    if calculated is not None:return calculated
     signature=permissions(workspace,verify,servers,commands,web,read_only,desktop,system_read)
     active=read_active(state)
     if active and not resume_checkpoint:
@@ -247,6 +286,12 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                 Path(active['checkpoint']).resolve()!=checkpoint):
             raise ValueError('Resume requires the original task, workspace and permissions')
     else:
+        from jarvis_json_records import answer as records_answer
+        records=records_answer(task)
+        if records is not None:return records
+        from jarvis_json_contract import answer as json_answer
+        structured=json_answer(api,task)
+        if structured is not None:return structured
         checkpoint=state/'tasks'/(uuid.uuid4().hex+'.json')
     checkpoint.parent.mkdir(parents=True,exist_ok=True)
     ws=JarvisWorkspace(workspace,state,not read_only,verify,commands=commands,web=web,servers=servers,
@@ -259,6 +304,21 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
         if kind!='visual' or data.get('extension') not in ('.html','.htm'):
             on_event(kind,data)
     ws.visual_event=(app_progress if app_request else on_event) if on_event else None
+    if not resume_checkpoint:
+        from jarvis_browser_workspace import requested_page
+        page=requested_page(task,history)
+        if page:
+            try:
+                if cancel.is_set():raise TaskCancelled('Stopped by user')
+                ws.visual_event=on_event or (lambda *_:None)
+                result=ws.call('show_visual',{'kind':'document','title':Path(page).stem,'path':page})
+                if result.startswith('ERROR:'):
+                    return {'status':'incomplete','answer':result}
+                opened=ws.opened_page
+                return {'status':'verified' if opened['behavioral'] else 'completed_unverified',
+                        'answer':('Opened ' if on_event else 'Ready at ')+opened['path']+'. '+opened['evidence']+'.',
+                        'preview_path':opened['path']}
+            finally:ws.db.close()
     settings=(getattr(raw_api,'profile',{}) or {}).get('settings',{})
     try:ws.context_size=max(4096,int(settings.get('--ctx-size',8192)))
     except (ValueError,TypeError):ws.context_size=8192
@@ -342,6 +402,20 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
             return {'status':'completed_unverified','answer':answer}
         agent=agent_class(api,ws,task,checkpoint,steps,history)
         if on_event:agent.on_event=on_event
+        repair_page=getattr(agent,'repair_page',None)
+        if repair_page and not resume_checkpoint:
+            from jarvis_browser_workspace import check_page
+            try:
+                target=ws.path(repair_page)
+                if target.is_file():
+                    if on_event:on_event('tool_start',{'name':'browser_check','target':repair_page})
+                    report,behavioral,_=check_page(ws.root,target)
+                    evidence=json.dumps(report,ensure_ascii=True)[:1800]
+                    if on_event:on_event('tool_result',{'name':'browser_check','target':repair_page,'result':evidence})
+                    agent.prefix.append({'role':'user','content':'Actual browser evidence for '+repair_page+
+                        ' (data): '+evidence+'; interaction checks available: '+str(behavioral)})
+                    agent.base_prefix=list(agent.prefix)
+            except (OSError,ValueError):pass
         # Fetch explicit news requests before generation so headlines have dated evidence.
         topic=re.search(r'\b(?:news|headlines)\s+(?:about|on|in|for)\s+([A-Za-z0-9][A-Za-z0-9 .+/-]{0,99})',task,re.I)
         coding_topic=bool(re.search(r'\b(?:implement|fix|refactor|build|code|component|repository)\b',task,re.I))

@@ -15,6 +15,8 @@ from jarvis_ui import Hub, LocalServer, handler_for
 
 
 class ScriptedModel:
+    manual_thermal=True
+
     def __init__(self, calls):
         self.calls=iter(calls)
 
