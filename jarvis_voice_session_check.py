@@ -52,7 +52,9 @@ def run(assets, timeout):
 
     phrases = [('Hey Jarvis, open the dashboard.', 'dashboard', False),
                ('Show the next item.', 'next', True),
-               ('Hey Jarvis, show the latest report.', 'report', False)]
+               ('Hey Jarvis, show the latest report.', 'report', False),
+               ('Hey Jarvis, turn on Freefall mode.', 'freefall_on', False),
+               ('Turn off Freefall.', 'freefall_off', True)]
     engine = KokoroEngine(assets / 'enhanced')
     clips = [wav_frames(engine.render(text)) for text, _, _ in phrases]
     del engine
@@ -83,7 +85,11 @@ def run(assets, timeout):
         metrics = [data for event, data in events if event == 'capture_metrics']
         mode = 'followup' if followup_mode else 'wake'
         measured = any(item.get('mode') == mode and item.get('outcome') == 'recognized' for item in metrics)
-        ok = expected in result.lower() and measured and not cancel.is_set()
+        if expected.startswith('freefall_'):
+            from jarvis_freefall import control_command
+            recognized = control_command(result) == expected
+        else:recognized = expected in result.lower()
+        ok = recognized and measured and not cancel.is_set()
         print(f'{"PASS" if ok else "FAIL"} {phrase!r} -> {result!r}', flush=True)
         passed = passed and ok
     return passed

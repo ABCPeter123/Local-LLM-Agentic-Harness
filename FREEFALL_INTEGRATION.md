@@ -28,10 +28,23 @@ Requests queue in order while the screen agent is working. When spoken replies
 are enabled, listening pauses during playback to avoid hearing the speakers.
 
 The local Qwen model and its vision projector are loaded once by JARVIS. The
-screen agent and normal JARVIS requests share that server. Startup selects free
-local ports and reduces GPU layers when memory is occupied. It can fall back to
-CPU, which is slower. Stop an older JARVIS instance before the first start of
-this revision so both versions do not listen to the microphone.
+screen agent and normal JARVIS requests share the same single-slot server and
+the same saved chat history. JARVIS serializes its model requests, including
+requests from research workers. The Freefall worker uses that server directly.
+Startup selects free local ports and reduces GPU layers when memory is occupied.
+It can fall back to CPU, which is slower. Close older JARVIS instances before
+starting this revision so they do not compete for the microphone or GPU.
+
+Wake detection retains audio from before the wake event, including commands
+spoken in the same breath. The recognizer uses one final Parakeet pass per
+accepted utterance. Unrelated speech does not normally trigger a Parakeet pass.
+The control parser accepts the observed Parakeet spelling “freeful” for
+Freefall. An incomplete “turn on” or “turn off” still asks for clarification.
+
+Conversational questions use a short prompt. Coding tasks that name workspace
+files read those files first. Other coding tasks reuse the repository index
+when accessible file contents are unchanged. Changing files invalidates it.
+Model prefill can still take time for large tasks and screen images.
 
 Desktop and paired phone transcription use NVIDIA Parakeet TDT 0.6B v3 through
 sherpa-onnx. The launcher installs the pinned CPU int8 runtime and downloads

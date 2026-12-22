@@ -1,4 +1,4 @@
-"""Streaming local wake detection. Whisper confirms the phrase before a command runs."""
+"""Streaming local wake detection with a bounded transcription fallback."""
 from collections import deque
 import json
 
@@ -12,7 +12,7 @@ class WakeDetector:
             for word in wake.lower().split():
                 if model.vosk_model_find_word(word)<0:raise ValueError('Wake word is outside the Vosk vocabulary')
             recognizer=KaldiRecognizer(model,16000,json.dumps([wake.lower(),'[unk]']))
-        self.rec=recognizer;self.wake=wake;self.stable=0
+        self.rec=recognizer;self.wake=wake;self.stable=0;self.possible=False
     def push(self,frame):
         import numpy as np
         pcm=(np.clip(frame,-1,1)*32767).astype('<i2').tobytes()
@@ -20,11 +20,48 @@ class WakeDetector:
         result=json.loads(self.rec.Result() if final else self.rec.PartialResult())
         text=result.get('text' if final else 'partial','')
         matched,_=split_wake(text,self.wake)
+        # A partial first word can justify a bounded final pass if Vosk misses
+        # the rest of the phrase. The final pass still has to confirm the name.
+        words=self.wake.lower().split()
+        self.possible=self.possible or matched or bool(words and text.lower().split()[:1]==words[:1])
         self.stable=self.stable+1 if matched else 0
-        if matched and (final or self.stable>=6):
-            self.rec.Reset();self.stable=0;return True
+        if matched and (final or self.stable>=3):
+            self.reset();return True
         return False
-    def reset(self):self.rec.Reset();self.stable=0
+    def reset(self):self.rec.Reset();self.stable=0;self.possible=False
+
+
+def command_after_wake(text,wake,confirmed=False):
+    """Strip the wake phrase once. A confirmed wake need not be transcribed twice."""
+    matched,command=split_wake(text,wake)
+    if matched:return matched,command
+    import re
+    if wake.casefold().strip()=='hey jarvis':
+        alias=re.match(r'^\s*hey[\s,]+(?:jervis|jarvus|jarves)\b',text,re.I)
+        if alias:return True,text[alias.end():].lstrip(' ,.!?:;-').strip()
+    if not confirmed:return False,''
+    if wake.casefold().strip()=='hey jarvis':
+        # Parakeet can spell the name differently from the streaming detector.
+        match=re.search(r'\b(?:hey[\s,]+)?(?:jarvis|jarvus|jervis|jarves)\b',text[:80],re.I)
+        if match and len(text[:match.start()].split())<=3:
+            return True,text[match.end():].lstrip(' ,.!?:;-').strip()
+        if text.strip(' ,.!?:;-').casefold()=='hey':return True,''
+    return True,text.strip()
+
+
+def wake_preroll(frames):
+    """Keep the latest speech onset with a short lead-in for the final decode."""
+    import numpy as np
+    frames=list(frames)
+    quiet=0;heard=False
+    for i in range(len(frames)-1,-1,-1):
+        level=float(np.sqrt(np.mean(frames[i]*frames[i])))
+        if level>=.001:heard=True
+        if not heard:continue
+        quiet=quiet+1 if level<.001 else 0
+        if quiet>=8:
+            return frames[max(0,i+quiet-5):]
+    return frames
 
 
 class PrefixMic:

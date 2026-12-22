@@ -1,0 +1,43 @@
+"""Serialize local model requests across JARVIS tools and research workers."""
+from contextlib import contextmanager, nullcontext
+import threading
+import time
+
+
+class SharedModelAPI:
+    def __init__(self,api):
+        self.api=api
+        self.inference_lock=threading.Lock()
+
+    def __getattr__(self,name):
+        return getattr(self.api,name)
+
+    @contextmanager
+    def inference(self,timeout):
+        start=time.monotonic()
+        if not self.inference_lock.acquire(timeout=max(0,timeout)):
+            raise TimeoutError('The shared model is busy')
+        try:
+            left=timeout-(time.monotonic()-start)
+            if left<=0:raise TimeoutError('The shared model is busy')
+            yield left
+        finally:self.inference_lock.release()
+
+    def request(self,path,data=None,timeout=300):
+        if path!='/v1/chat/completions':return self.api.request(path,data,timeout=timeout)
+        with self.inference(timeout) as left:
+            return self.api.request(path,data,timeout=left)
+
+    def stream_chat(self,path,data,timeout=300,on_delta=None):
+        with self.inference(timeout) as left:
+            return self.api.stream_chat(path,data,timeout=left,on_delta=on_delta)
+
+    @contextmanager
+    def external_inference(self,timeout=300):
+        """Reserve the same model while the Freefall process calls it directly."""
+        slot=getattr(self.api,'slot_cache',None)
+        with self.inference(timeout):
+            try:
+                with (slot.inference() if slot else nullcontext()):yield
+            finally:
+                if slot:slot.schedule()

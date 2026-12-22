@@ -13,19 +13,17 @@ from jarvis_ui import Hub, NativeVoice
 
 
 class ConversationTests(unittest.TestCase):
-    def test_off_does_not_enable_or_clear_active_history_when_already_off(self):
+    def test_mode_controls_preserve_shared_chat(self):
         mode=FreefallMode('.')
-        mode.history['saved']=['context']
         self.assertIn('already off',mode.control('turn off Freefall'))
         self.assertFalse(mode.enabled)
-        self.assertIn('saved',mode.history)
         self.assertEqual(control_command('Hey Jarvis, turn on free fall mode'),'freefall_on')
         self.assertEqual(control_command('turn off'),'clarify')
         hub=Hub();hub.freefall=mode
         self.assertIn('Which',hub.freefall_control('turn off'))
         mode.control('Freefall on')
         mode.control('Freefall off')
-        self.assertFalse(mode.history)
+        self.assertFalse(mode.enabled)
 
     def test_native_switches_between_wake_and_conversation(self):
         hub=Hub();hub.freefall=FreefallMode('.')

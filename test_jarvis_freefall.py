@@ -88,13 +88,13 @@ class FreefallTests(unittest.TestCase):
         mode=FreefallMode('.')
         self.assertEqual(control_command('Hey Jarvis, turn on Freefall mode!'),'freefall_on')
         self.assertEqual(control_command('Turn on free fall mode'),'freefall_on')
+        self.assertEqual(control_command('Turn on freeful mode'),'freefall_on')
+        self.assertIsNone(control_command('Explain freeful mode'))
         self.assertIsNone(control_command('Explain how to turn on Freefall'))
         self.assertEqual(mode.control('Freefall on'),'Freefall mode is on.')
         self.assertTrue(mode.enabled)
-        mode.history['chat']=[{'role':'user','content':'hello'}]
         self.assertEqual(mode.control('Freefall off'),'Freefall mode is off.')
         self.assertFalse(mode.enabled)
-        self.assertFalse(mode.history)
 
     def test_voice_toggle_and_response_only(self):
         hub=Hub();hub.freefall=FreefallMode('.')
@@ -146,16 +146,20 @@ class FreefallTests(unittest.TestCase):
             hub=SimpleNamespace(stop=threading.Event(),response_overlay=overlay,
                 approve_external=lambda *a,**kw:approvals.append(a) or True)
             api=SimpleNamespace(port=8081,key='local-key')
-            job=SimpleNamespace(text='First question',chat_id='chat',cancel=threading.Event())
+            job=SimpleNamespace(text='First question',chat_id='chat',cancel=threading.Event(),
+                                history=[{'request':'Earlier JARVIS question','answer':'Earlier answer'}])
             with patch.dict(os.environ,env):
                 result=mode.run(api,job,hub)
-                job.text='Follow up';mode.run(api,job,hub)
+                job.text='Follow up'
+                job.history.append({'request':'First question','answer':'First answer'})
+                mode.run(api,job,hub)
             self.assertEqual(result,{'status':'completed','answer':'First answer'})
             first=[json.loads(s) for s in processes[0].sent.splitlines()]
             second=[json.loads(s) for s in processes[1].sent.splitlines()]
-            self.assertTrue(first[0]['live']);self.assertEqual(first[0]['history'],[])
+            self.assertTrue(first[0]['live'])
+            self.assertEqual(first[0]['history'][0]['content'],'Earlier JARVIS question')
             self.assertEqual(first[1],{'kind':'confirm','id':'x','approved':True})
-            self.assertEqual(second[0]['history'][0]['content'],'First question')
+            self.assertEqual(second[0]['history'][-2]['content'],'First question')
             self.assertEqual(len(approvals),2)
             self.assertEqual(overlay.responses,['First answer','First answer'])
 

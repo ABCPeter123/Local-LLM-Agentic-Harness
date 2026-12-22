@@ -16,8 +16,9 @@ def parse_document(item):
             'imports':import_refs(rel,content)}
 
 
-def fingerprint(st):
-    return '|'.join(str(getattr(st,k,0)) for k in ('st_size','st_mtime_ns','st_ctime_ns','st_dev','st_ino'))
+def fingerprint(st,raw):
+    return '|'.join([*(str(getattr(st,k,0)) for k in ('st_size','st_mtime_ns','st_ctime_ns','st_dev','st_ino')),
+                     hashlib.sha256(raw).hexdigest()])
 
 
 def should_parallelize(inputs,options):
@@ -49,7 +50,7 @@ def refresh(index,options,cache_dir):
                 rel=path.relative_to(ws.root).as_posix();path=ws.path(rel);st=path.stat()
                 if st.st_size>min(remaining,180000):index.partial=True;continue
                 remaining-=st.st_size
-                candidates.append((rel,path,fingerprint(st)))
+                candidates.append((rel,path,fingerprint(st,path.read_bytes())))
             except (OSError,ValueError):continue
         cached={p:(stamp,content,meta) for p,stamp,content,meta in
                 db.execute('select path,stamp,content,meta from docs')}
@@ -73,8 +74,8 @@ def refresh(index,options,cache_dir):
         def read(item):
             rel,path,stamp=item
             try:
-                _,content=ws.read(path)
-                if fingerprint(path.stat())!=stamp:return None
+                raw,content=ws.read(path)
+                if fingerprint(path.stat(),raw)!=stamp:return None
                 return rel,stamp,content
             except (OSError,ValueError,UnicodeError):return None
         if missing:

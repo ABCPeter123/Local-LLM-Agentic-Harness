@@ -200,7 +200,8 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
                         api.slot_cache=SlotCache(api,slot_path,storage)
                         storage['restored']=api.slot_cache.restore()
                     print('Fallback inference server ready.' if model else 'Winning inference server ready.',flush=True)
-                    yield api
+                    from jarvis_inference import SharedModelAPI
+                    yield SharedModelAPI(api)
                 except Exception:
                     check_guard(guard)
                     raise

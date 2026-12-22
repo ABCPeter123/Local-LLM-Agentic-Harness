@@ -148,7 +148,7 @@ class ForegroundCapture:
 
 class FastForegroundCapture:
     """Silero endpointing with pre-roll and a short settling period."""
-    def __init__(self, dt=.03, silence=.48, settle=.17, maximum=60):
+    def __init__(self, dt=.03, silence=.39, settle=.12, maximum=60):
         self.dt=dt;self.silence=silence;self.settle=settle;self.maximum=maximum
         self.pre=deque(maxlen=12);self.votes=deque(maxlen=3)
         self.floor=.0007

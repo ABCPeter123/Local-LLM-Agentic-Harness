@@ -5,12 +5,34 @@ import json
 import sqlite3
 import math
 import re
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, OrderedDict
+import threading
 from pathlib import Path
 from project_graph import DependencyGraph, import_refs
 
 STOP=set('a an the to of in for and or is be it on as by with from that this must should do not your code file files project implementation implement fix add change update return use make function preserve behavior existing test tests'.split())
 EXT=set('.py .js .jsx .ts .tsx .mjs .c .cpp .h .hpp .rs .go .java .cs .lua .luau .sql .rb .php .sh .ps1 .md .txt .json .toml .yaml .yml .html .css .vue .svelte .kt .swift .r'.split())
+_recent_indexes=OrderedDict()
+_index_lock=threading.Lock()
+
+def index_snapshot(ws,limit,byte_limit):
+    """Hash indexed source so same-size edits with preserved timestamps invalidate it."""
+    rows=[];remaining=byte_limit
+    for i,path in enumerate(ws.files(ws.root)):
+        if i>=limit:break
+        try:
+            st=path.stat()
+            revision=''
+            if (path.suffix.lower() in EXT or path.name in ('Makefile','Dockerfile')) and st.st_size<=min(remaining,180000):
+                raw=path.read_bytes();revision=hashlib.sha256(raw).hexdigest()
+                try:
+                    if '\0' not in raw.decode('utf8'):remaining-=len(raw)
+                except UnicodeError:pass
+            rows.append((path.relative_to(ws.root).as_posix(),st.st_size,st.st_mtime_ns,st.st_ctime_ns,
+                         getattr(st,'st_ino',0),revision))
+        except OSError:return None
+    return tuple(rows)
+
 def terms(s):
     s=re.sub(r'([a-z0-9])([A-Z])',r'\1 \2',str(s))
     return [w for w in re.findall(r'[a-z0-9]+',s.lower()) if len(w)>1 and w not in STOP]
@@ -30,6 +52,27 @@ class RepoIndex:
         self.graph=DependencyGraph({});self.cache_hits=0;self.cache_misses=0
         self.postings={};self.idf={};self.path_lookup={}
     def refresh(self):
+        # Reuse derived data between tasks only when the accessible files are unchanged.
+        acceleration=getattr(self.ws,'index_acceleration',None)
+        key=(str(self.ws.root),self.limit,self.byte_limit,repr(acceleration))
+        budget=acceleration[0].get('index_bytes',self.byte_limit) if acceleration else self.byte_limit
+        snapshot=index_snapshot(self.ws,self.limit,budget)
+        with _index_lock:
+            cached=_recent_indexes.get(key)
+            if snapshot is not None and cached and cached[0]==snapshot:
+                _recent_indexes.move_to_end(key)
+                for name,value in cached[1].items():setattr(self,name,value)
+                self.cache_hits=len(self.docs);self.cache_misses=0
+                return
+        self._refresh()
+        if snapshot is not None:
+            fields=('docs','graph','postings','idf','path_lookup','total','partial')
+            with _index_lock:
+                _recent_indexes[key]=(snapshot,{name:getattr(self,name) for name in fields})
+                _recent_indexes.move_to_end(key)
+                while len(_recent_indexes)>2:_recent_indexes.popitem(last=False)
+
+    def _refresh(self):
         acceleration=getattr(self.ws,'index_acceleration',None)
         if acceleration:
             from jarvis_fast_index import refresh as fast_refresh

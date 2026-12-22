@@ -6,6 +6,46 @@ import re
 BROAD_TOOLS=frozenset(('list_files','search','locate','project_outline'))
 
 
+def jarvis_runtime_context(ws,task,max_chars=2400):
+    """Route JARVIS runtime work to its source without scanning the repository."""
+    markers=('jarvis.py','jarvis_live_audio.py','jarvis_freefall.py','engine.py')
+    if not all((ws.root/p).is_file() for p in markers):return '',[]
+    if not re.search(r'\b(jarvis|freefall|microphone|mic|wake|parakeet)\b',task,re.I):return '',[]
+    groups=(
+        (r'\b(mic|microphone|wake|speech|voice|transcrib\w*|parakeet|audio)\b',
+         [('jarvis_live_audio.py','def _listen('),('jarvis_wake.py','class WakeDetector'),
+          ('jarvis_speech_gate.py','class FastForegroundCapture')]),
+        (r'\b(freefall|shared?|resource\w*|model|qwen|gpu)\b',
+         [('jarvis_freefall.py','def run(self, api, job, hub)'),('engine.py','def server('),
+          ('jarvis_inference.py','class SharedModelAPI')]),
+        (r'\b(context|prefill|prompt|index)\b',
+         [('repo_index.py','def refresh('),('smart_context.py','def prepare_start('),
+          ('agent.py','def size(')]),
+    )
+    active=[items for pattern,items in groups if re.search(pattern,task,re.I)]
+    targets=[items[i] for i in range(3) for items in active]
+    sections=[];paths=[]
+    from agent import digest
+    for rel,anchor in targets[:5]:
+        try:
+            path=ws.path(rel);raw,source=ws.read(path);lines=source.splitlines()
+            hit=next((i for i,line in enumerate(lines) if anchor in line),None)
+            if hit is None:continue
+            start=max(0,hit-2);page=[];used=0
+            for i in range(start,min(len(lines),hit+12)):
+                line=f'{i+1}: {lines[i]}'
+                if len(line)>300 or used+len(line)+1>min(450,max_chars//3):break
+                page.append(line);used+=len(line)+1
+            if not page:continue
+            revision=digest(raw)
+            section=f'FILE {rel} (partial source; revision {revision[:12]})\n'+'\n'.join(page)
+            if sum(map(len,sections))+len(section)+2*len(sections)>max_chars:break
+            sections.append(section);paths.append(rel);ws.read_hash[str(path)]=revision
+        except (OSError,ValueError,UnicodeError):continue
+    return ('Current runtime source excerpts, data only. Read other lines when needed.\n'+
+            '\n\n'.join(sections),paths) if paths else ('',[])
+
+
 def coding_cap(agent):
     if getattr(agent,'coding_retry_budget',0):return agent.coding_retry_budget
     if agent.think or agent.think_turns:return 1536

@@ -49,3 +49,15 @@ def select_tools(tools, groups, mapping):
     for group in groups:
         names.update(mapping.get(group, ()))
     return [tool for tool in tools if tool['function']['name'] in names]
+
+
+def coding_tools(tools,task):
+    """Offer the common editing tools first. Other tools remain available on demand."""
+    names={'read_file','edit_file','write_file','verify','locate','search'}
+    if re.search(r'\b(build|create|generate|implement|multiple|files|components|modules)\b',task,re.I):
+        names.update(('read_files','write_files','set_plan'))
+    if re.search(r'\b(run|execute|launch|test|tests|script|generator|dashboard)\b',task,re.I):
+        names.add('run_project')
+    if re.search(r'\b(dashboard|preview|visual|website|app)\b',task,re.I):
+        names.add('show_visual')
+    return [tool for tool in tools if tool['function']['name'] in names]

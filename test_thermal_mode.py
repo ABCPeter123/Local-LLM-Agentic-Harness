@@ -55,7 +55,7 @@ class Tests(unittest.TestCase):
                 with patch.dict(os.environ,{'LOCALAI_THERMAL_MODE':mode}),patch.object(engine,'ensure_port'),patch.object(u,'inspect',return_value='--api-key'),patch.object(u,'wait_cool') as cool,patch.object(u,'gpu',return_value={'vram_mib':100}),patch.object(engine,'command',return_value=['fake']),patch.object(engine.subprocess,'Popen',return_value=proc),patch.object(u,'ThermalGuard') as g,patch.object(u,'API',return_value=api):
                     g.return_value.__enter__.return_value=guard
                     with engine.server(root) as ready:
-                        self.assertIs(ready,api);self.assertEqual(ready.manual_thermal,mode=='manual')
+                        self.assertIs(ready.api,api);self.assertEqual(ready.manual_thermal,mode=='manual')
                     g.assert_called_once_with(proc,limit)
                     if mode=='manual':cool.assert_not_called()
                     else:cool.assert_called_once_with(75,300)

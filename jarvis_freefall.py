@@ -1,6 +1,6 @@
 """Persistent Freefall mode for the JARVIS request loop."""
-from collections import OrderedDict
 import json
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import queue
@@ -13,7 +13,8 @@ import time
 def control_command(text):
     words = re.sub(r"[^a-z0-9 ]", " ", str(text).lower()).split()
     phrase = " ".join(words)
-    phrase = re.sub(r"\bfree fall\b", "freefall", phrase)
+    # Parakeet sometimes renders the mode name as "freeful".
+    phrase = re.sub(r"\b(?:free fall|free full|freeful)\b", "freefall", phrase)
     if phrase.startswith("hey jarvis "):
         phrase = phrase[len("hey jarvis "):]
     if phrase in {"turn on","turn off","switch on","switch off","freefall mode"}:
@@ -47,7 +48,6 @@ class FreefallMode:
         self.allow_control = allow_control
         self.enabled = False
         self.lock = threading.RLock()
-        self.history = OrderedDict()
 
     def control(self, text):
         command = control_command(text)
@@ -61,11 +61,16 @@ class FreefallMode:
                 if not self.enabled:
                     return "Freefall is already off. Say “turn on Freefall” to start."
                 self.enabled = False
-                self.history.clear()
                 return "Freefall mode is off."
         return command
 
     def run(self, api, job, hub):
+        from jarvis_inference import SharedModelAPI
+        reservation=api.external_inference() if isinstance(api,SharedModelAPI) else nullcontext()
+        with reservation:
+            return self._run(api,job,hub)
+
+    def _run(self, api, job, hub):
         self.state.mkdir(parents=True, exist_ok=True)
         python = os.environ.get("JARVIS_FREEFALL_PYTHON", r"C:\Users\a\AppData\Local\Programs\Python\Python313\python.exe")
         checkout = os.environ.get("JARVIS_FREEFALL_CHECKOUT", r"E:\freefall")
@@ -75,10 +80,9 @@ class FreefallMode:
         env = os.environ.copy()
         env.update(JARVIS_FREEFALL_CHECKOUT=checkout, JARVIS_FREEFALL_STATE=str(self.state),
                    PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
-        key = job.chat_id or "default"
-        with self.lock:
-            history = list(self.history.get(key, []))
         context=getattr(api,'profile',{}).get('settings',{}).get('--ctx-size','8192')
+        from jarvis_chats import chat_messages
+        history=chat_messages(getattr(job,'history',[]),min(int(context),4096),job.text)
         request = {"text":job.text, "port":api.port, "api_key":api.key,
                    "live":self.allow_control, "history":history,
                    "max_edge":768 if int(context)<=4096 else 1280}
@@ -145,13 +149,5 @@ class FreefallMode:
         answer = "\n\n".join(replies).strip() or summary
         if not answer:
             return {"status":"incomplete", "answer":error or "Freefall ended without a response. Check its log."}
-        if outcome in ("", "done", "asked"):
-            with self.lock:
-                if self.enabled:
-                    items = self.history.setdefault(key, [])
-                    items.extend([{"role":"user", "content":job.text}, {"role":"assistant", "content":answer}])
-                    del items[:-12]
-                    self.history.move_to_end(key)
-                    while len(self.history) > 16:self.history.popitem(last=False)
         status = "completed" if outcome in ("done", "asked") else "incomplete"
         return {"status":status, "answer":answer}

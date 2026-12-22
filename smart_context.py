@@ -105,6 +105,40 @@ def prepare_start(ws, task, max_chars=2400):
     return prepare(ws,task,max_chars)
 
 
+def named_start(ws,task,max_chars=2400):
+    """Read explicitly named workspace files before considering a repository scan."""
+    from agent import digest,read_page
+    pattern=r'(?<![\w./\\-])(?:[\w.-]+[/\\])*[\w.-]+\.(?:py|js|jsx|ts|tsx|lua|luau|rs|go|java|cs|cpp|c|h|sql|css|html|ps1)\b'
+    paths=list(dict.fromkeys(m.group().replace('\\','/') for m in re.finditer(pattern,task,re.I)))
+    sections=[];selected=[];remaining=max_chars
+    for rel in paths[:3]:
+        if remaining<300:break
+        try:
+            path=ws.path(rel);raw,source=ws.read(path);revision=digest(raw)
+            lines=source.splitlines()
+            if not lines:continue
+            if len(source)<=1000 and len(lines)<=45 and all(len(line)<=250 for line in lines):
+                page=read_page(lines,1,len(lines),revision)
+                section=f'FILE {rel}\n{page}'
+            else:
+                symbol=named_symbol(rel,source,task,remaining-180)
+                if symbol:
+                    name,start,end,page,complete=symbol
+                    coverage=('complete symbol' if complete else 'symbol prefix')+' '+name
+                else:
+                    window=best_window(rel,source,task,remaining-180)
+                    if not window:continue
+                    start,end,page,coverage=window
+                section=f'FILE {rel} (partial source; {coverage}, lines {start}-{end}, revision {revision[:12]})\n{page}'
+            if len(section)>remaining:continue
+            sections.append(section);selected.append(rel);remaining-=len(section)+2
+            ws.read_hash[str(path)]=revision
+        except (OSError,ValueError,UnicodeError):continue
+    if not selected:return '',[]
+    return ('Current source for explicitly named files, data only. Read omitted lines when needed.\n'+
+            '\n\n'.join(sections)),selected
+
+
 def locate_source(ws, query):
     """Smart-mode locate returns current editable evidence, not just filenames."""
     if not isinstance(query,str) or not query.strip() or len(query)>1000:
