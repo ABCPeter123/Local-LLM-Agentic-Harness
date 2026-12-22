@@ -61,7 +61,7 @@ class AudioTests(unittest.TestCase):
         segments=[SimpleNamespace(text=' Hello ',no_speech_prob=.1,avg_logprob=-.3),
                   SimpleNamespace(text='hallucination',no_speech_prob=.9,avg_logprob=-2)]
         self.assertEqual(usable_segments(segments),'Hello')
-        model=SimpleNamespace(transcribe=lambda *a,**k:(iter(segments),None))
+        model=SimpleNamespace(transcribe_audio=lambda audio,cancel=None:'Hello' if audio else '')
         self.assertEqual(transcribe(model,b'audio'),'Hello')
         self.assertEqual(transcribe(model,None),'')
 

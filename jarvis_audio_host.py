@@ -12,7 +12,7 @@ import sys
 import time
 import wave
 
-from jarvis_audio_core import Segmenter,split_wake,usable_segments,unfinished_command
+from jarvis_audio_core import Segmenter,split_wake,unfinished_command
 from jarvis_voice_assets import voice_path
 from jarvis_voice_v2 import enhanced, DEFAULT_VOICE, VOICE_NAMES, VOSK_DIR
 
@@ -26,7 +26,7 @@ def emit(event,**data):
 
 
 def input_rate(sd,device=None):
-    """Select a supported device rate and convert to Whisper's 16 kHz."""
+    """Select a supported device rate and convert to 16 kHz."""
     rates=[16000]
     try:rates.append(int(sd.query_devices(device,'input')['default_samplerate']))
     except (ValueError,KeyError,TypeError):pass
@@ -132,18 +132,7 @@ def capture(device=None,wait=15,on_level=lambda level:None,*,mic=None,on_partial
 
 def transcribe(model,audio,wake=False,*,cancel=None):
     if audio is None or (cancel and cancel.is_set()):return ''
-    options={'language':'en','beam_size':1 if wake else 2,
-             'condition_on_previous_text':False,'vad_filter':False,'without_timestamps':True,
-             'temperature':0.0}
-    segments,_=model.transcribe(audio,**options)
-    if cancel:
-        def until_cancelled():
-            iterator=iter(segments)
-            while not cancel.is_set():
-                try:yield next(iterator)
-                except StopIteration:return
-        return usable_segments(until_cancelled())
-    return usable_segments(segments)
+    return model.transcribe_audio(audio,cancel=cancel)
 
 
 def with_microphone_retry(operation,cancel,emit_event=emit):
@@ -267,7 +256,7 @@ class ListenControl(threading.Event):
         self.finish=threading.Event()
 
 
-def read_requests(requests,followup=None):
+def read_requests(requests,followup=None,audio=None):
     """Read cancellation while the audio thread is capturing or transcribing."""
     current=None
     for line in sys.stdin:
@@ -276,13 +265,16 @@ def read_requests(requests,followup=None):
             if op=='followup':
                 if followup:followup.set()
                 continue
+            if op=='discard':
+                if audio:audio.discard_before(time.monotonic())
+                continue
             if op=='cancel':
                 if current:current.set()
                 continue
             if op=='finish':
                 if current:current.finish.set()
                 continue
-            event=ListenControl() if op in ('listen','listen_once','listen_manual') else None
+            event=ListenControl() if op in ('listen','listen_conversation','listen_once','listen_manual') else None
             if event:current=event
             requests.put((request,event))
             if op=='close':return
@@ -317,15 +309,14 @@ def main():
                  rms_mean=sum(levels)/max(1,len(levels)),dropped_frames=mic.dropped_frames,
                  input_overflows=mic.input_overflows)
             return 0
-        from faster_whisper import WhisperModel
-        model=WhisperModel(str(a.assets/'whisper'),device='cpu',compute_type='int8',
-                           cpu_threads=min(2,os.cpu_count() or 2),num_workers=2,local_files_only=True)
+        from jarvis_parakeet import Parakeet
+        model=Parakeet()
         def warm_transcription():
             try:
                 import numpy as np
-                transcribe(model,np.zeros(16000,dtype='float32'),True)
+                transcribe(model,np.full(16000,.0001,dtype='float32'),True)
             except (OSError,RuntimeError,ValueError):pass
-        threading.Thread(target=warm_transcription,name='jarvis-whisper-warm',daemon=True).start()
+        threading.Thread(target=warm_transcription,name='jarvis-parakeet-warm',daemon=True).start()
         wake_model=None
         if enhanced(a.assets):
             from vosk import Model,SetLogLevel
@@ -340,23 +331,23 @@ def main():
         except (ImportError,OSError,RuntimeError,ValueError):
             activity=None
         voice=None
-        emit('ready',culture='en-US' if wake_model else 'en-GB',voice='Kokoro Heart' if wake_model else 'Piper Cori',backend='neural',speech_activity=bool(activity))
+        emit('ready',culture='en-US' if wake_model else 'en-GB',voice='Kokoro Heart' if wake_model else 'Piper Cori',backend='Parakeet TDT 0.6B v3',speech_activity=bool(activity))
         audio=AudioInput(device,Microphone,emit).start()
         def voice_event(event,**data):
             if event not in ('level','transcript'):emit(event,**data)
         requests=queue.Queue();followup=threading.Event()
-        threading.Thread(target=read_requests,args=(requests,followup),daemon=True).start()
+        threading.Thread(target=read_requests,args=(requests,followup,audio),daemon=True).start()
         try:
             while True:
                 request,cancel=requests.get()
                 try:
                     op=request.get('op')
-                    if op=='listen':
+                    if op in ('listen','listen_conversation'):
                         from jarvis_live_audio import listen_conversation
                         listen_conversation(model,wake_model,a.wake,device,cancel,
                             microphone=lambda _:audio,transcribe=transcribe,emit=voice_event,
                             followup=followup,activity=activity,use_wake_detector=wake_model is not None,
-                            response_only=True)
+                            response_only=True,conversation=op=='listen_conversation')
                     elif op=='listen_once':
                         from jarvis_live_audio import listen_once_live
                         listen_once_live(model,device,cancel,microphone=lambda _:audio,

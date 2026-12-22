@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>JARVIS dashboard</title>
+  <style>
+    :root{color-scheme:dark;--background:#10141c;--surface:#181f2b;--border:#2a3546;--text:#ebf2fd;--muted:#a5b3c8;--accent:#69e5c4}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--background);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+    main{max-width:1260px;margin:auto;padding:clamp(16px,4vw,48px)}
+    h1,h2,p{margin:0;overflow-wrap:anywhere}
+    h1{font-size:clamp(28px,5vw,50px);line-height:1.08;letter-spacing:-.045em}
+    h2{font-size:19px}p{color:var(--muted)}
+    #source{margin-top:8px}
+    .selector{display:flex;gap:8px;flex-wrap:wrap;margin:24px 0 16px}
+    button,input{font:inherit;color:inherit;border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:8px 12px}
+    button{cursor:pointer;overflow-wrap:anywhere;max-width:100%}
+    button[aria-pressed="true"]{background:#173a36;border-color:#4baf99;color:#9bf3dc}
+    :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+    .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}
+    .metrics div,.panel{border:1px solid var(--border);border-radius:14px;background:var(--surface);padding:clamp(12px,2.4vw,22px)}
+    .metrics span{display:block;color:var(--muted)}
+    .metrics strong{font-size:clamp(16px,3vw,28px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+    .layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(235px,1fr);gap:14px;align-items:start}
+    .panel{min-width:0}
+    canvas{display:block;width:100%;height:clamp(220px,40vw,390px);margin-top:14px}
+    #range{display:flex;justify-content:space-between;gap:16px;font-size:13px}
+    #range span{min-width:0;overflow-wrap:anywhere}
+    #range span:last-child{text-align:right}
+    input{width:100%;margin:12px 0;background:var(--background)}
+    .rows{max-height:390px;overflow:auto}
+    table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+    th,td{padding:8px 4px;text-align:left;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+    th:last-child,td:last-child{text-align:right}
+    th{color:var(--muted);position:sticky;top:0;background:var(--surface)}
+    @media(max-width:710px){.layout{grid-template-columns:1fr}.rows{max-height:290px}}
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1 id="title"></h1><p id="source" hidden></p></header>
+    <div id="selector" class="selector" role="group" aria-label="Choose chart"></div>
+    <div class="metrics">
+      <div><span>Last value</span><strong id="last"></strong></div>
+      <div><span>Minimum</span><strong id="min"></strong></div>
+      <div><span>Maximum</span><strong id="max"></strong></div>
+    </div>
+    <div class="layout">
+      <section class="panel" aria-labelledby="chart-title">
+        <h2 id="chart-title"></h2>
+        <canvas id="chart" role="img" aria-labelledby="chart-title"></canvas>
+        <p id="range"><span id="first-date"></span><span id="last-date"></span></p>
+      </section>
+      <section class="panel" aria-labelledby="table-title">
+        <h2 id="table-title">Data</h2>
+        <input id="filter" type="search" placeholder="Filter labels" aria-label="Filter labels">
+        <div class="rows"><table><thead><tr><th scope="col">Label</th><th scope="col">Value</th></tr></thead><tbody id="rows"></tbody></table></div>
+      </section>
+    </div>
+  </main>
+  <script id="dashboard-data" type="application/json">__DATA__</script>
+  <script>
+    const element = id => document.getElementById(id);
+    const data = JSON.parse(element('dashboard-data').textContent);
+    const canvas = element('chart');
+    const selector = element('selector');
+    const filter = element('filter');
+    const decimals = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 8});
+    const tick = new Intl.NumberFormat(undefined, {notation: 'compact', maximumSignificantDigits: 4});
+    let active = 0;
+
+    document.title = data.title;
+    element('title').textContent = data.title;
+    element('source').textContent = data.source;
+    element('source').hidden = !data.source;
+    selector.style.visibility = data.charts.length > 1 ? 'visible' : 'hidden';
+    selector.style.minHeight = data.charts.length > 1 ? '' : '1px';
+
+    const buttons = data.charts.map((chart, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = chart.title;
+      button.addEventListener('click', () => select(index));
+      selector.append(button);
+      return button;
+    });
+
+    function format(value, unit) {
+      return decimals.format(value) + (unit ? ' ' + unit : '');
+    }
+
+    function draw() {
+      const {values, kind} = data.charts[active];
+      const {width, height} = canvas.getBoundingClientRect();
+      if (!width || !height) return;
+      const scale = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.scale(scale, scale);
+      let low = Math.min(...values), high = Math.max(...values);
+      if (kind === 'bar') { low = Math.min(0, low); high = Math.max(0, high); }
+      if (low === high) { const pad = Math.abs(low) * 0.05 || 1; low -= pad; high += pad; }
+      ctx.font = '12px system-ui';
+      const ticks = Array.from({length: 5}, (_, i) => tick.format(high - i * (high - low) / 4));
+      const left = Math.max(...ticks.map(label => ctx.measureText(label).width)) + 12;
+      const right = width - 10, top = 14, bottom = height - 14;
+      const y = value => bottom - (value - low) / (high - low) * (bottom - top);
+      const barStep = (right - left) / values.length;
+      const x = i => kind === 'bar' || values.length === 1 ? left + (i + .5) * barStep : left + i * (right - left) / (values.length - 1);
+      ctx.textBaseline = 'middle';
+      ticks.forEach((label, i) => {
+        const gridY = top + i * (bottom - top) / 4;
+        ctx.fillStyle = '#a5b3c8';
+        ctx.fillText(label, 0, gridY);
+        ctx.strokeStyle = '#354355';
+        ctx.beginPath(); ctx.moveTo(left, gridY); ctx.lineTo(right, gridY); ctx.stroke();
+      });
+      if (kind === 'bar') {
+        values.forEach((value, i) => {
+          ctx.fillStyle = value < 0 ? '#f2a2a5' : '#69e5c4';
+          ctx.fillRect(x(i) - barStep * .32, Math.min(y(0), y(value)), Math.max(1, barStep * .64), Math.abs(y(0) - y(value)));
+        });
+        return;
+      }
+      ctx.strokeStyle = '#69e5c4'; ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.beginPath();
+      values.forEach((value, i) => i ? ctx.lineTo(x(i), y(value)) : ctx.moveTo(x(i), y(value)));
+      ctx.stroke();
+      ctx.fillStyle = '#69e5c4'; ctx.beginPath();
+      ctx.arc(x(values.length - 1), y(values.at(-1)), 4, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function renderRows() {
+      const {labels, values, unit} = data.charts[active];
+      const query = filter.value.trim().toLowerCase();
+      const rows = labels.flatMap((label, index) => {
+        if (!label.toLowerCase().includes(query)) return [];
+        const row = document.createElement('tr');
+        row.insertCell().textContent = label;
+        row.insertCell().textContent = format(values[index], unit);
+        return [row];
+      });
+      element('rows').replaceChildren(...rows);
+    }
+
+    function select(index) {
+      active = index;
+      const {title, labels, values, unit} = data.charts[index];
+      buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
+      element('chart-title').textContent = title;
+      element('last').textContent = format(values.at(-1), unit);
+      element('min').textContent = format(Math.min(...values), unit);
+      element('max').textContent = format(Math.max(...values), unit);
+      element('first-date').textContent = labels[0];
+      element('last-date').textContent = labels.length > 1 ? labels.at(-1) : '';
+      filter.value = '';
+      renderRows();
+      draw();
+    }
+
+    filter.addEventListener('input', renderRows);
+    new ResizeObserver(draw).observe(canvas);
+    select(0);
+  </script>
+</body>
+</html>

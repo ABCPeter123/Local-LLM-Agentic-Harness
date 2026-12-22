@@ -164,11 +164,12 @@ function clock() {
 }
 function render(s) {
   state=s;
+  document.body.dataset.freefall=String(!!s.freefall);
   if(typeof s.speak_replies==="boolean")$("speak").checked=s.speak_replies;
   const engines={loading:"Loading model",ready:s.busy?"Working":"Model ready",error:"Model unavailable"};
   $("engine-label").textContent=engines[s.engine] || s.engine;
   dot($("engine-dot"),s.engine==="error"?"bad":s.engine==="loading" || s.busy?"wait":"live");
-  const labels={off:"Off",starting:"Starting",listening:"Listening for wake phrase",hearing:"Hearing command",
+  const labels={off:"Off",starting:"Starting",listening:s.freefall?"Conversation listening":"Listening for wake phrase",waiting:"Conversation listening",hearing:"Hearing command",
     working:"Working",error:"Unavailable"};
   $("voice-label").textContent=browserListening?"Browser listening":labels[s.voice] || s.voice;
   dot($("voice-dot"),browserListening || ["listening","hearing"].includes(s.voice)?"live":
@@ -176,7 +177,8 @@ function render(s) {
   const push=s.voice_mode==="push" && ["starting","hearing","working"].includes(s.voice);
   $("native").textContent=push?"Enable wake word":["starting","listening","hearing","working"].includes(s.voice)?"Turn off wake word":"Enable wake word";
   const help={off:"Use Talk or enable wake listening.",starting:"Loading the local speech engine.",
-    listening:"Say "+(s.wake || "Hey Jarvis")+". The mic will capture your request.",
+    listening:s.freefall?"Freefall conversation is active. Speak directly.":"Say "+(s.wake || "Hey Jarvis")+". The mic will capture your request.",
+    waiting:s.freefall?"Freefall is listening. No wake word needed.":"Listening.",
     hearing:"Wake detected. Listening for your request.",working:"Voice request is running.",
     error:"Speech could not start. Check the operation log."};
   $("voice-help").textContent=browserListening?"Speak now.":help[s.voice] || "";

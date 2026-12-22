@@ -7,9 +7,13 @@ Set-Location E:\workspace\jarvis-freefall
 .\start_jarvis.ps1
 ```
 
-Say “Hey Jarvis, turn on Freefall.” Continue speaking without repeating the wake
-phrase. Say “Freefall off” to return to normal JARVIS mode. Say “voice on” or
-“voice off” to change spoken replies. Text replies appear in the floating window.
+Say “Hey Jarvis, turn on Freefall.” The floating window changes to blue and
+conversation listening starts immediately. Speak directly for subsequent turns.
+Say “Freefall off” to return to wake-word listening. Say “voice on” or “voice off”
+to change spoken replies. The default is text only. Use the window's Mic button
+to mute or unmute the microphone. A muted microphone cannot hear an unmute command.
+Use the button to unmute it.
+
 The window shows responses and action approvals. It never shows a live transcript.
 Drag its title to move it. Close the window to hide it until the next response.
 Right-click the title to quit JARVIS. Ctrl+C in its terminal also stops it.
@@ -17,14 +21,35 @@ Right-click the title to quit JARVIS. Ctrl+C in its terminal also stops it.
 Freefall can interact with the screen while enabled. Its safety gate can ask for
 approval in the floating window. Say “yes” or “no” while an approval is pending,
 or use the buttons. Press Escape twice within one second to stop Freefall input.
-JARVIS keeps listening for mode commands while Freefall runs.
+JARVIS keeps listening for mode commands while Freefall runs in text mode.
+Requests queue in order while the screen agent is working. When spoken replies
+are enabled, listening pauses during playback to avoid hearing the speakers.
 
 The local Qwen model and its vision projector are loaded once by JARVIS. The
 screen agent and normal JARVIS requests share that server. Startup selects free
 local ports and reduces GPU layers when memory is occupied. It can fall back to
 CPU, which is slower. Stop an older JARVIS instance before the first start of
-this revision so both versions do not listen to the microphone. No model download
-is performed here.
+this revision so both versions do not listen to the microphone.
+
+Desktop and paired phone transcription use NVIDIA Parakeet TDT 0.6B v3 through
+sherpa-onnx. The launcher installs the pinned CPU int8 runtime and downloads
+about 671 MB of model files on first start. Files are verified with SHA-256
+before use and stored in `E:\workspace\jarvis-parakeet`. Set
+`JARVIS_PARAKEET_HOME` to change the location. Setup requires internet access.
+The runtime stays separate from the original JARVIS voice environment and
+leaves the Freefall checkout unchanged. Speech recognition runs locally.
+
+To install separately, run the following in PowerShell.
+
+```powershell
+Set-Location E:\workspace\jarvis-freefall
+& E:\LocalAI\jarvis-voice\venv\Scripts\python.exe -B .\install_jarvis_parakeet.py
+```
+
+The Freefall worker uses the upstream screen agent, safety gate, and input
+monitor with local Qwen. The speech flow uses local turn-based recognition and
+optional speech synthesis. Upstream's provider-specific realtime audio service
+requires a compatible realtime model, which local Qwen does not provide.
 
 Use `-Dashboard` to open the browser dashboard. Use `-NoFreefall` to start the
 original JARVIS model and interface. Set `-Workspace` to select a different project.

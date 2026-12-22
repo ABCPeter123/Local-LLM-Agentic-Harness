@@ -47,7 +47,7 @@ def run(assets, timeout):
     from jarvis_audio_host import transcribe
     from jarvis_live_audio import listen_conversation
     from jarvis_voice_v2 import VOSK_DIR
-    from faster_whisper import WhisperModel
+    from jarvis_parakeet import Parakeet
     from vosk import Model, SetLogLevel
 
     phrases = [('Hey Jarvis, open the dashboard.', 'dashboard', False),
@@ -57,8 +57,7 @@ def run(assets, timeout):
     clips = [wav_frames(engine.render(text)) for text, _, _ in phrases]
     del engine
     gc.collect()
-    model = WhisperModel(str(assets / 'whisper'), device='cpu', compute_type='int8',
-                         cpu_threads=3, num_workers=2, local_files_only=True)
+    model = Parakeet()
     SetLogLevel(-1)
     wake_model = Model(str(assets / 'enhanced' / VOSK_DIR))
     activity_model = load_activity_model()
@@ -76,7 +75,8 @@ def run(assets, timeout):
         try:
             listen_conversation(model, wake_model, 'Hey Jarvis', None, cancel,
                 microphone=lambda _:mic, transcribe=transcribe, activity=activity,
-                followup=followup, emit=lambda event, **data:events.append((event, data)))
+                followup=followup, conversation=followup_mode,
+                emit=lambda event, **data:events.append((event, data)))
         finally:
             timer.cancel()
         result = next((data.get('text', '') for event, data in events if event == 'utterance'), '')

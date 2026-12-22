@@ -4,6 +4,7 @@
 !/*.example.json
 !/.gitignore
 !/jarvis_favicon.svg
+!/jarvis_dashboard_template.html
 !/jarvis-web/
 !/jarvis-web/phone_mic.jsx
 !/jarvis-web/phone_audio_worklet.js

@@ -50,6 +50,9 @@ class Hub:
         self.jobs=queue.Queue();self.stop=threading.Event()
         self.engine='loading';self.voice='off';self.busy=False;self.speak_replies=False
         self.freefall=None;self.response_overlay=None
+        self.mic_muted=False;self.mic_control=None;self.mode_changed=None
+        self.mic_lock=threading.Lock()
+        self.last_overlay_level=0.
         self.ack_enabled=True;self.speech=None;self.prepared=None;self.switch_workspace=None
         self.current_job=None;self.recovery=None;self.capability_options=None
         self.stage='Idle';self.level=0;self.audio_health='';self.started=None;self.wake='Hey Jarvis';self.backend=''
@@ -107,13 +110,16 @@ class Hub:
     def state(self,**changes):
         with self.lock:
             previous_engine=self.engine
+            previous_voice,previous_busy=self.voice,self.busy
             for key,value in changes.items():setattr(self,key,value)
             self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
+            if previous_voice!=self.voice or previous_busy!=self.busy:self.refresh_overlay()
             if self.response_overlay and self.engine=='ready' and previous_engine!='ready':
                 self.response_overlay.publish('JARVIS is ready. Say “Hey Jarvis, turn on Freefall.”')
     def snapshot(self,after,compact=False):
         with self.lock:
             return {'mobile_access':bool(getattr(self,'mobile_access',False)),'version':VERSION,'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
+                    'freefall':bool(self.freefall and self.freefall.enabled),'mic_muted':self.mic_muted,
                     'chat_id':self.chat_id,'chat_revision':self.chat_revision,
                     'workspace':str(self.workspace or ''),'native_audio':bool(self.speech),
                     'recovery':self.recovery,
@@ -169,6 +175,7 @@ class Hub:
             if not (self.freefall and source=='native'):
                 self.event('user',{'text':text,'source':source,'chat_id':job.chat_id,'turn_id':job.turn_id})
             self.state();self.jobs.put(job)
+            self.refresh_overlay()
             return job
     def finish(self,job,result):
         with self.lock:
@@ -208,6 +215,11 @@ class Hub:
         from jarvis_freefall import control_command
         command=control_command(text)
         if not command:return None
+        if command=='clarify':
+            return 'Which should I change? Say Freefall on, Freefall off, voice on, or voice off.'
+        if command in ('mic_on','mic_off'):
+            return self.set_mic_muted(command=='mic_off')
+        changed=False
         with self.lock:
             if command in ('voice_on','voice_off'):
                 if command=='voice_on' and not self.speech:return 'Voice output is unavailable.'
@@ -215,20 +227,45 @@ class Hub:
                 if not self.speak_replies and self.speech:self.speech.begin(False)
                 answer='Voice output is on.' if self.speak_replies else 'Voice output is off.'
             else:
+                previous=self.freefall.enabled
                 answer=self.freefall.control(text)
+                changed=previous!=self.freefall.enabled
                 if command=='freefall_off' and self.current_job and getattr(self.current_job,'is_freefall',False):
                     self.current_job.suppress_overlay=True
                     self.current_job.cancel.set()
             self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
-            return answer
+        if changed and self.mode_changed:self.mode_changed()
+        self.refresh_overlay()
+        return answer
+
+    def refresh_overlay(self):
+        refresh=getattr(self.response_overlay,'refresh',None)
+        if refresh:refresh()
+
+    def set_mic_muted(self,muted):
+        if not self.mic_control:return 'Microphone control is unavailable.'
+        with self.lock:
+            self.mic_muted=bool(muted)
+        self.refresh_overlay()
+        def apply():
+            with self.mic_lock:
+                with self.lock:
+                    if self.mic_muted!=bool(muted):return
+                self.mic_control(bool(muted))
+        threading.Thread(target=apply,daemon=True).start()
+        return 'Microphone muted.' if muted else 'Microphone unmuted.'
 
     def present_control(self,text):
+        generation=None
         with self.lock:
             self.event('answer',{'text':text,'status':'completed','source':'native'})
             if self.response_overlay:self.response_overlay.publish(text)
             if self.speech and self.speak_replies:
                 generation=self.speech.begin(False)
                 self.speech.reply(text,generation)
+        if generation is not None and self.freefall and self.freefall.enabled and self.mode_changed:
+            self.mode_changed()
+        return generation
 
     def stop_task(self):
         with self.lock:
@@ -382,7 +419,13 @@ class Hub:
     def live_transcript(self,text):
         with self.lock:self.transcript='' if self.freefall else str(text)[:12000]
     def audio_level(self,level):
-        with self.lock:self.level=max(0,min(1,float(level)))
+        with self.lock:
+            self.level=max(0,min(1,float(level)))
+            now=time.monotonic()
+            if (self.response_overlay and self.freefall and self.freefall.enabled
+                    and now-self.last_overlay_level>.2):
+                self.last_overlay_level=now
+                self.response_overlay.level(self.level)
 
 
 class NativeVoice:
@@ -393,6 +436,7 @@ class NativeVoice:
     def mode(self,enabled,once=False,manual=False):
         once=once or manual
         with self.lock:
+            self.hub.mic_muted=not enabled
             if self.cancel:self.cancel.set()
             previous=self.voice;old_worker=self.worker
             reuse=bool(enabled and previous and self.info and old_worker and
@@ -405,6 +449,7 @@ class NativeVoice:
             with self.hub.lock:self.hub.audio_health=''
             self.hub.audio_level(0)
             self.hub.state(voice='starting' if enabled else 'off')
+            self.hub.refresh_overlay()
         if reuse:
             try:previous.interrupt()
             except (VoiceError,OSError,ValueError):
@@ -423,6 +468,11 @@ class NativeVoice:
         if voice and cancel and not cancel.is_set() and callable(getattr(voice,'arm_followup',None)):
             try:voice.arm_followup()
             except (VoiceError,OSError,ValueError):pass
+    def refresh_listening(self):
+        with self.lock:voice=self.voice;cancel=self.cancel
+        if voice and cancel and not cancel.is_set() and callable(getattr(voice,'interrupt',None)):
+            try:voice.interrupt()
+            except (VoiceError,OSError,ValueError):pass
     def finish_listening(self):
         with self.lock:
             voice=self.voice
@@ -431,7 +481,9 @@ class NativeVoice:
             voice.finish_listening()
     def _state(self,cancel,state):
         with self.lock:
-            if self.cancel is cancel and not cancel.is_set():self.hub.state(voice=state)
+            if self.cancel is cancel and not cancel.is_set():
+                if state=='off':self.hub.mic_muted=True
+                self.hub.state(voice=state)
     def _supervise(self,cancel,once=False,reuse=None,previous_worker=None,manual=False):
         delay=1;notified=False
         while not cancel.is_set() and not self.hub.stop.is_set():
@@ -440,6 +492,8 @@ class NativeVoice:
             if not error or cancel.is_set():return
             if not notified:
                 self.hub.event('notice',{'text':'Voice interrupted: '+error})
+                if self.hub.response_overlay:
+                    self.hub.response_overlay.publish('Microphone input could not start. Retrying. '+error)
                 notified=True
             if self.args.voice_required:
                 self._state(cancel,'error');self.hub.stop.set();return
@@ -452,6 +506,8 @@ class NativeVoice:
             delay=min(8,delay*2)
     def _run(self,cancel,once=False,reuse=None,previous_worker=None,manual=False):
         voice=reuse
+        pending=queue.Queue()
+        dispatch_stop=threading.Event()
         try:
             if previous_worker:previous_worker.join()
             if cancel.is_set():return
@@ -471,7 +527,7 @@ class NativeVoice:
             info=self.info if reuse else voice.start()
             if cancel.is_set():return
             with self.lock:self.info=info
-            self.hub.state(backend=info.get('voice','Windows speech'))
+            self.hub.state(backend=' / '.join(filter(None,(info.get('backend'),info.get('voice')))) or 'Windows speech')
             self._state(cancel,'hearing' if once else 'listening')
             def on_event(event):
                 kind=event.get('event')
@@ -497,27 +553,39 @@ class NativeVoice:
                 elif kind=='wake_rejected':
                     self.hub.audio_diagnostic('health',{'status':'wake_rejected'})
                     self.hub.live_transcript('');self._state(cancel,'listening')
-            def arm_after_reply(job):
-                while not job.done.wait(.1):
-                    if cancel.is_set() or self.hub.stop.is_set():return
-                speech=self.hub.speech
-                if self.hub.freefall and self.hub.freefall.enabled and not self.hub.speak_replies:
-                    try:voice.arm_followup()
-                    except (VoiceError,OSError,ValueError):pass
-                    return
-                if (speech and self.hub.speak_replies and job.speech_generation is not None
-                        and speech.wait_idle(job.speech_generation,cancel)
-                        and not cancel.is_set()):
-                    try:voice.arm_followup()
-                    except (VoiceError,OSError,ValueError):pass
-            def rearm_freefall():
-                if self.hub.freefall and self.hub.freefall.enabled and callable(getattr(voice,'arm_followup',None)):
-                    if not self.hub.speech or not self.hub.speech.play_active:
-                        try:voice.arm_followup()
-                        except (VoiceError,OSError,ValueError):pass
+            def dispatch_conversation():
+                while not (dispatch_stop.is_set() or cancel.is_set() or self.hub.stop.is_set()):
+                    try:command=pending.get(timeout=.1)
+                    except queue.Empty:continue
+                    while self.hub.busy and not (dispatch_stop.is_set() or cancel.is_set()):
+                        cancel.wait(.1)
+                    if dispatch_stop.is_set() or cancel.is_set():return
+                    with self.hub.lock:
+                        if not self.hub.freefall or not self.hub.freefall.enabled:continue
+                        try:job=self.hub.submit(command,'native')
+                        except ValueError as exc:
+                            self.hub.present_control('Request could not start. '+str(exc))
+                            continue
+                    while not job.done.wait(.1):
+                        if dispatch_stop.is_set() or cancel.is_set():return
+                    if self.hub.speech and self.hub.speak_replies and job.speech_generation is not None:
+                        self.hub.speech.wait_idle(job.speech_generation,cancel)
+            threading.Thread(target=dispatch_conversation,name='jarvis-conversation-queue',daemon=True).start()
             while not cancel.is_set() and not self.hub.stop.is_set():
-                command=(voice.listen_manual(on_event=on_event) if manual else
-                         voice.listen_once(on_event=on_event) if once else voice.listen(on_event=on_event))
+                conversation=bool(self.hub.freefall and self.hub.freefall.enabled)
+                if conversation and not once:
+                    if self.hub.speak_replies and self.hub.speech:
+                        self.hub.speech.wait_idle(self.hub.speech.generation,cancel)
+                        if cancel.is_set():break
+                        if callable(getattr(voice,'discard_pending',None)):voice.discard_pending()
+                    listen=getattr(voice,'listen_conversation',None)
+                    if not listen:raise VoiceError('Freefall requires the local neural voice host.')
+                    self.hub.voice_mode='conversation'
+                else:
+                    listen=voice.listen
+                    self.hub.voice_mode='manual' if manual else 'push' if once else 'wake'
+                command=(voice.listen_manual(on_event=on_event) if manual
+                         else voice.listen_once(on_event=on_event) if once else listen(on_event=on_event))
                 if cancel.is_set():break
                 if not command:
                     self.hub.live_transcript('')
@@ -526,8 +594,6 @@ class NativeVoice:
                         self._state(cancel,'listening');continue
                     if once:self._state(cancel,'off');break
                     self._state(cancel,'listening');continue
-                if command.lower().strip(' .!?') in ('stop listening','quit','exit','goodbye'):
-                    self.hub.live_transcript('');self._state(cancel,'off');break
                 if self.hub.freefall:
                     with self.hub.lock:
                         approval=self.hub.approval_request
@@ -535,15 +601,19 @@ class NativeVoice:
                     if approval and decision in ('yes','approve','allow','no','deny','cancel'):
                         try:self.hub.decide_external(approval['public']['id'],decision in ('yes','approve','allow'))
                         except ValueError:pass
-                        rearm_freefall()
                         self._state(cancel,'listening');continue
-                    if self.hub.busy:
-                        answer=self.hub.freefall_control(command)
-                        if answer:
-                            self.hub.present_control(answer)
-                            rearm_freefall()
-                            self._state(cancel,'listening');continue
-                # Keep listening during work. A new request waits for the current task.
+                    answer=self.hub.freefall_control(command)
+                    if answer:
+                        generation=self.hub.present_control(answer)
+                        if generation is not None and self.hub.speech:
+                            self.hub.speech.wait_idle(generation,cancel)
+                        self._state(cancel,'listening');continue
+                if command.lower().strip(' .!?') in ('stop listening','quit','exit','goodbye'):
+                    self.hub.live_transcript('');self._state(cancel,'off');break
+                if conversation and not once:
+                    pending.put(command)
+                    self._state(cancel,'listening')
+                    continue
                 while self.hub.busy and not cancel.is_set() and not self.hub.stop.is_set():
                     cancel.wait(.1)
                 if cancel.is_set() or self.hub.stop.is_set():break
@@ -557,20 +627,20 @@ class NativeVoice:
                         manual=once=False;self.hub.voice_mode='wake'
                         self._state(cancel,'listening');continue
                     self._state(cancel,'off');break
-                if callable(getattr(voice,'arm_followup',None)):
-                    if self.hub.freefall and self.hub.freefall.enabled and not self.hub.speak_replies:
-                        try:voice.arm_followup()
-                        except (VoiceError,OSError,ValueError):pass
-                    threading.Thread(target=arm_after_reply,args=(job,),daemon=True).start()
+                if self.hub.freefall and not self.hub.speak_replies:
                     self._state(cancel,'listening')
                 else:
                     self._state(cancel,'working')
                     while not job.done.wait(.2):
                         if cancel.is_set() or self.hub.stop.is_set():return
+                    if conversation and self.hub.speech and self.hub.speak_replies:
+                        generation=job.speech_generation
+                        if generation is not None:self.hub.speech.wait_idle(generation,cancel)
                     self._state(cancel,'listening')
         except (RuntimeError,OSError,ValueError) as exc:
             if not cancel.is_set():return str(exc) or type(exc).__name__
         finally:
+            dispatch_stop.set()
             with self.lock:
                 handoff=bool(voice and self.voice is voice and self.cancel is not cancel)
                 if self.voice is voice and not handoff:self.voice=None;self.info=None
@@ -1101,6 +1171,9 @@ def serve(args,prepare,execute,server_factory,spoken):
 
 def _serve(args,prepared,execute,server_factory,spoken):
     hub=Hub();hub.wake=args.wake_word;hub.workspace=prepared[0];voice=NativeVoice(hub,args)
+    hub.mic_muted=bool(args.no_voice or getattr(args,'mobile',False))
+    hub.mic_control=lambda muted:voice.mode(not muted)
+    hub.mode_changed=voice.refresh_listening
     if getattr(args,'freefall',False):
         from jarvis_freefall import FreefallMode
         from jarvis_response_overlay import ResponseOverlay
@@ -1128,7 +1201,10 @@ def _serve(args,prepared,execute,server_factory,spoken):
     if hub.neural and enhanced(assets):
         hub.speech=SpeechOutput(assets,speaker,precache_common=True)
         hub.barge_enabled=bool(getattr(args,'hands_free_barge_in',False))
-        hub.speech.on_play=lambda:voice.arm_barge() if hub.barge_enabled else None
+        def on_speech_play():
+            if hub.barge_enabled:voice.arm_barge()
+            elif hub.freefall and hub.freefall.enabled:voice.refresh_listening()
+        hub.speech.on_play=on_speech_play
         hub.speak_replies=not bool(hub.freefall)
     def switch_workspace(value):
         if not isinstance(value,str) or not value.strip():raise ValueError('Enter an absolute directory path')

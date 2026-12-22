@@ -45,6 +45,14 @@ if ($PSBoundParameters.ContainsKey("PromptLookup") -or $K2) {
 }
 $previousData = $env:JARVIS_DATA_DIR
 try {
+    if (-not $Text) {
+        $voicePython = Join-Path $Root "jarvis-voice\venv\Scripts\python.exe"
+        if (-not (Test-Path -LiteralPath $voicePython)) {
+            throw "JARVIS voice environment missing. Run install_jarvis_voice.py for your LocalAI root first."
+        }
+        & $voicePython -B (Join-Path $PSScriptRoot "install_jarvis_parakeet.py")
+        if ($LASTEXITCODE -ne 0) { throw "Parakeet setup failed. Check the error above." }
+    }
     if (-not $NoFreefall -and -not $Text) { $env:JARVIS_DATA_DIR = $Data }
     $python = $null
     if (-not $NoFreefall -and -not $Text) {

@@ -26,6 +26,10 @@ class NeuralVoice(WindowsVoice):
         self._send('finish')
     def listen_manual(self,on_event=None):
         return self._listen('listen_manual',on_event)
+    def listen_conversation(self,on_event=None):
+        return self._listen('listen_conversation',on_event)
+    def discard_pending(self):
+        self._send('discard')
 
 
 class NeuralSpeaker:

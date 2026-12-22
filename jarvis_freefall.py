@@ -16,11 +16,15 @@ def control_command(text):
     phrase = re.sub(r"\bfree fall\b", "freefall", phrase)
     if phrase.startswith("hey jarvis "):
         phrase = phrase[len("hey jarvis "):]
+    if phrase in {"turn on","turn off","switch on","switch off","freefall mode"}:
+        return "clarify"
     if phrase in {"freefall on", "freefall mode on", "turn on freefall", "turn on freefall mode",
-                  "enable freefall", "enable freefall mode", "activate freefall", "activate freefall mode"}:
+                  "enable freefall", "enable freefall mode", "activate freefall", "activate freefall mode",
+                  "start freefall", "start freefall mode"}:
         return "freefall_on"
     if phrase in {"freefall off", "freefall mode off", "turn off freefall", "turn off freefall mode",
-                  "disable freefall", "disable freefall mode", "deactivate freefall mode"}:
+                  "disable freefall", "disable freefall mode", "deactivate freefall mode",
+                  "stop freefall", "stop freefall mode"}:
         return "freefall_off"
     if phrase in {"voice on", "turn on voice", "turn your voice on", "turn on your voice",
                   "turn the voice on", "enable voice", "speak aloud", "unmute yourself"}:
@@ -28,6 +32,11 @@ def control_command(text):
     if phrase in {"voice off", "turn off voice", "turn your voice off", "turn off your voice",
                   "turn the voice off", "disable voice", "text only", "mute yourself"}:
         return "voice_off"
+    if phrase in {"microphone on", "mic on", "unmute microphone", "unmute mic"}:
+        return "mic_on"
+    if phrase in {"microphone off", "mic off", "mute microphone", "mute mic",
+                  "turn off microphone", "turn off mic"}:
+        return "mic_off"
     return None
 
 
@@ -49,6 +58,8 @@ class FreefallMode:
                 self.enabled = True
                 return "Freefall mode is on."
             if command == "freefall_off":
+                if not self.enabled:
+                    return "Freefall is already off. Say “turn on Freefall” to start."
                 self.enabled = False
                 self.history.clear()
                 return "Freefall mode is off."

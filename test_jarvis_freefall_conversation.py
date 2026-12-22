@@ -1,0 +1,137 @@
+import hashlib
+from pathlib import Path
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from jarvis_freefall import FreefallMode, control_command
+from jarvis_parakeet import Parakeet
+from jarvis_ui import Hub, NativeVoice
+
+
+class ConversationTests(unittest.TestCase):
+    def test_off_does_not_enable_or_clear_active_history_when_already_off(self):
+        mode=FreefallMode('.')
+        mode.history['saved']=['context']
+        self.assertIn('already off',mode.control('turn off Freefall'))
+        self.assertFalse(mode.enabled)
+        self.assertIn('saved',mode.history)
+        self.assertEqual(control_command('Hey Jarvis, turn on free fall mode'),'freefall_on')
+        self.assertEqual(control_command('turn off'),'clarify')
+        hub=Hub();hub.freefall=mode
+        self.assertIn('Which',hub.freefall_control('turn off'))
+        mode.control('Freefall on')
+        mode.control('Freefall off')
+        self.assertFalse(mode.history)
+
+    def test_native_switches_between_wake_and_conversation(self):
+        hub=Hub();hub.freefall=FreefallMode('.')
+        cancel=threading.Event();calls=[]
+        class Voice:
+            def start(self):return {'voice':'test'}
+            def listen(self,on_event):
+                calls.append('wake')
+                if len(calls)==1:return 'turn on Freefall'
+                cancel.set();return ''
+            def listen_conversation(self,on_event):
+                calls.append('conversation')
+                return 'Freefall off'
+            def close(self):pass
+        args=SimpleNamespace(wake_word='Hey Jarvis',culture='',voice_name='',confidence=.55)
+        controller=NativeVoice(hub,args,lambda *args:Voice())
+        controller.cancel=cancel
+        hub.mode_changed=controller.refresh_listening
+        controller._run(cancel)
+        self.assertEqual(calls,['wake','conversation','wake'])
+        self.assertFalse(hub.freefall.enabled)
+
+    def test_mic_and_voice_are_independent(self):
+        hub=Hub();hub.freefall=FreefallMode('.')
+        changed=threading.Event();values=[]
+        def control(muted):values.append(muted);changed.set()
+        hub.mic_control=control
+        hub.speech=SimpleNamespace(begin=lambda _:1)
+        hub.freefall_control('Freefall on')
+        hub.freefall_control('voice on')
+        self.assertEqual(hub.freefall_control('mute mic'),'Microphone muted.')
+        self.assertTrue(changed.wait(2))
+        self.assertEqual(values,[True])
+        self.assertTrue(hub.speak_replies)
+        self.assertTrue(hub.freefall.enabled)
+        self.assertEqual(hub.freefall_control('voice off'),'Voice output is off.')
+        self.assertTrue(hub.mic_muted)
+
+    def test_conversation_accepts_speech_without_wake(self):
+        try:import numpy as np
+        except ImportError:self.skipTest('NumPy unavailable')
+        from jarvis_live_audio import listen_conversation
+        cancel=threading.Event();events=[]
+        class Mic:
+            def __init__(self,_):self.n=0
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def read(self):
+                self.n+=1;time.sleep(.002)
+                if self.n>500:cancel.set()
+                return np.full(480,.04 if self.n<=18 else .001,dtype='float32')
+        with patch('jarvis_wake.WakeDetector',side_effect=AssertionError('Wake detector used')):
+            listen_conversation(None,object(),'Hey Jarvis',None,cancel,microphone=Mic,
+                transcribe=lambda *a,**kw:'Open the calendar',conversation=True,response_only=True,
+                emit=lambda event,**data:events.append((event,data)))
+        self.assertIn(('utterance',{'text':'Open the calendar'}),events)
+        self.assertFalse(any(e=='wake' for e,_ in events))
+
+
+class ParakeetTests(unittest.TestCase):
+    def test_decode_normalizes_and_respects_cancellation(self):
+        try:import numpy as np
+        except ImportError:self.skipTest('NumPy unavailable')
+        received=[]
+        class Stream:
+            result=SimpleNamespace(text=' Turn on Freefall ')
+            def accept_waveform(self,rate,samples):received.append((rate,samples.copy()))
+        model=Parakeet.__new__(Parakeet)
+        model.lock=threading.Lock()
+        model.recognizer=SimpleNamespace(create_stream=Stream,decode_stream=lambda stream:None)
+        self.assertEqual(model.transcribe_audio(np.array([.01,-.01])),'Turn on Freefall')
+        self.assertEqual(received[0][0],16000)
+        self.assertAlmostEqual(float(received[0][1][0]),.08,places=5)
+        cancel=threading.Event();cancel.set()
+        self.assertEqual(model.transcribe_audio(np.ones(4),cancel),'')
+        self.assertEqual(model.transcribe_audio(np.array([float('nan')])),'')
+        self.assertEqual(len(received),1)
+
+    def test_installer_verifies_local_model_files(self):
+        from install_jarvis_parakeet import download
+        payload=b'parakeet test'
+        metadata={'tokens.txt':(len(payload),hashlib.sha256(payload).hexdigest())}
+        with tempfile.TemporaryDirectory() as tmp, patch('install_jarvis_parakeet.FILES',metadata):
+            root=Path(tmp);source=root/'source';source.mkdir()
+            dest=root/'model';dest.mkdir()
+            (source/'tokens.txt').write_bytes(payload)
+            download('tokens.txt',dest,source)
+            self.assertEqual((dest/'tokens.txt').read_bytes(),payload)
+            (source/'tokens.txt').write_bytes(b'corrupt')
+            (dest/'tokens.txt').unlink()
+            with self.assertRaises(RuntimeError):download('tokens.txt',dest,source)
+            self.assertFalse((dest/'tokens.txt').exists())
+
+    def test_model_requires_a_current_verification_marker(self):
+        import json
+        from jarvis_parakeet import asset_signature,assets_ready,model_dir
+        payload=b'test model'
+        files={'tokens.txt':(len(payload),hashlib.sha256(payload).hexdigest())}
+        with tempfile.TemporaryDirectory() as tmp,patch('jarvis_parakeet.FILES',files):
+            root=Path(tmp);folder=model_dir(root);folder.mkdir()
+            (folder/'tokens.txt').write_bytes(payload)
+            self.assertFalse(assets_ready(root))
+            (folder/'verified.json').write_text(json.dumps(asset_signature(root)),encoding='utf8')
+            self.assertTrue(assets_ready(root))
+            (folder/'tokens.txt').write_bytes(b'bad')
+            self.assertFalse(assets_ready(root))
+
+
+if __name__=='__main__':unittest.main()

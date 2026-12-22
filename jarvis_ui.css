@@ -98,3 +98,7 @@ textarea{width:100%;resize:vertical;min-height:65px;max-height:200px;padding:11p
 #activity{font-size:12px}.activity-panel{min-width:0}
 @media(max-width:850px){.workspace{grid-template-columns:1fr}.messages{max-height:75vh}}
 @media(prefers-reduced-motion:reduce){.messages{scroll-behavior:auto}}
+body[data-freefall="true"]{--cyan:#68aaff;--bright:#c4dfff;--amber:#79baff;--line2:#375d89;--line:#233f60}
+body[data-freefall="true"] .hud{animation:freefall-enter .45s ease-out}
+@keyframes freefall-enter{from{box-shadow:inset 0 0 0 2px #68aaff99;filter:brightness(1.5)}to{box-shadow:inset 0 0 0 0 transparent;filter:brightness(1)}}
+@media(prefers-reduced-motion:reduce){body[data-freefall="true"] .hud{animation:none}}

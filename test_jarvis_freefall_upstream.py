@@ -23,12 +23,23 @@ def fixture_worker():
         return image
     ImageGrab.grab=grab
     import jarvis_freefall_worker
+    # The fixture never emits input. Keep its lock inside the test directory
+    # so the test does not require write access to the user's home.
+    from importlib import import_module
+    acting=import_module('freefall.safety.acting')
+    acting.lock_path=lambda:Path(os.environ['JARVIS_FREEFALL_STATE'])/'fixture-lock'/'acting.lock'
     return jarvis_freefall_worker.main()
 
 
 @unittest.skipUnless(os.environ.get('JARVIS_TEST_FREEFALL_UPSTREAM')=='1','Optional upstream smoke test')
 class UpstreamSmokeTest(unittest.TestCase):
     def test_synthetic_screen_and_local_model(self):
+        self.check_synthetic_screen(live=False)
+
+    def test_live_monitor_with_synthetic_screen_and_no_actions(self):
+        self.check_synthetic_screen(live=True)
+
+    def check_synthetic_screen(self,live):
         seen=[]
         class Model(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -46,7 +57,7 @@ class UpstreamSmokeTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 env=os.environ.copy()
                 env['JARVIS_FREEFALL_STATE']=tmp
-                request={'port':server.server_port,'api_key':'test','live':False,
+                request={'port':server.server_port,'api_key':'test','live':live,
                          'text':'What color is the rectangle?','history':[]}
                 proc=subprocess.Popen([sys.executable,'-B','-u',str(Path(__file__).resolve()),'--worker'],
                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,

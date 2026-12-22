@@ -21,7 +21,7 @@ def checked_audio(data):
     raw=base64.b64decode(data,validate=True)
     if not raw or len(raw)>MAX_AUDIO_BYTES:raise ValueError('Invalid recording size')
     # The phone sends mono 16 kHz PCM WAV. Validate its header and length without
-    # decoding it twice before Whisper reads it.
+    # decoding it twice before recognition.
     try:
         with wave.open(io.BytesIO(raw),'rb') as media:
             if (media.getnchannels()!=1 or media.getsampwidth()!=2 or
@@ -39,34 +39,22 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--assets',type=Path,required=True)
     args=parser.parse_args()
     try:
-        from jarvis_voice_assets import get_model
-        from jarvis_audio_core import usable_segments
-        model=get_model(args.assets)
+        import numpy as np
+        from jarvis_parakeet import Parakeet
+        model=Parakeet()
         emit('ready')
         for line in sys.stdin:
             try:
                 request=json.loads(line)
                 if request.get('op')=='close':break
                 if request.get('op')=='warm':
-                    # Cached local replies exercise both speech detection and decoding.
-                    cache=args.assets/'reply-cache-v1'
-                    sample=next((p for p in sorted(cache.glob('*.wav')) if 32000<p.stat().st_size<2_000_000),None)
-                    try:
-                        if not sample:raise ValueError('No cached speech')
-                        segments,_=model.transcribe(str(sample),language='en',beam_size=2,
-                            condition_on_previous_text=False,vad_filter=True,without_timestamps=True)
-                        for _ in segments:pass
-                    except (OSError,ValueError):
-                        import numpy as np
-                        segments,_=model.transcribe(np.zeros(16000,dtype=np.float32),language='en',beam_size=2,
-                            condition_on_previous_text=False,vad_filter=False,without_timestamps=True)
-                        for _ in segments:pass
+                    model.transcribe_audio(np.full(16000,.0001,dtype=np.float32))
                     emit('warmed');continue
                 if request.get('op')!='transcribe':raise ValueError('Unknown operation')
                 audio=checked_audio(request.get('data'))
-                segments,_=model.transcribe(audio,language='en',beam_size=2,
-                    condition_on_previous_text=False,vad_filter=True,without_timestamps=True)
-                text=usable_segments(segments)[:12000]
+                with wave.open(audio,'rb') as wav:
+                    samples=np.frombuffer(wav.readframes(wav.getnframes()),dtype='<i2').astype(np.float32)/32768.
+                text=model.transcribe_audio(samples)[:12000]
                 emit('transcript',text=text)
             except Exception as exc:emit('error',message=str(exc)[:300])
     except Exception as exc:

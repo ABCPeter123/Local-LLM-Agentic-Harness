@@ -121,20 +121,21 @@ class FinalDecoder:
 
 
 def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
-            followup=None,activity=None,once=False,use_wake_detector=True,response_only=False):
+            followup=None,activity=None,once=False,use_wake_detector=True,response_only=False,
+            conversation=False):
     import numpy as np
     from jarvis_speech_gate import ForegroundCapture,FastForegroundCapture,speech_band
     from jarvis_wake import WakeDetector
 
-    detector=WakeDetector(wake_model,wake) if wake and use_wake_detector else None
+    detector=WakeDetector(wake_model,wake) if wake and use_wake_detector and not conversation else None
     vad=activity() if activity else None
     gate=FastForegroundCapture() if response_only and vad else ForegroundCapture()
     preview=NoPreview if response_only else LiveWhisper
-    mode='command' if once or not wake else 'wake'
+    mode='followup' if conversation else 'command' if once or not wake else 'wake'
     live=None
     final=None
     decoder=None
-    armed=mode=='command'
+    armed=mode in ('command','followup')
     last_display=''
     next_level=0.
     extended=False
@@ -201,7 +202,7 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
             if hasattr(mic,'speech_gate'):
                 if mic.speech_gate is None:mic.speech_gate=gate
                 else:gate=mic.speech_gate;gate.reset()
-            if once:emit('listening_ready',mode='command')
+            if once or conversation:emit('listening_ready',mode=mode)
             while not (cancel and cancel.is_set()):
                 # Whisper confirms completed wake candidates when the fast detector misses one.
                 if wake_job and wake_job.done.is_set():
@@ -374,10 +375,12 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
 
 
 def listen_conversation(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
-                        followup=None,activity=None,use_wake_detector=True,response_only=False):
+                        followup=None,activity=None,use_wake_detector=True,response_only=False,
+                        conversation=False):
     return _listen(model,wake_model,wake,device,cancel,microphone=microphone,
                    transcribe=transcribe,emit=emit,followup=followup,activity=activity,
-                   use_wake_detector=use_wake_detector,response_only=response_only)
+                   use_wake_detector=use_wake_detector,response_only=response_only,
+                   conversation=conversation)
 
 
 def listen_once_live(model,device,cancel,*,microphone,transcribe,emit,activity=None,response_only=False):
