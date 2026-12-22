@@ -16,12 +16,13 @@ class ResponseOverlay:
         self.messages = None
         self.closed = False
 
-    def _send(self, data):
+    def _send(self, data, *, create=False):
         with self.lock:
             if self.closed:return
             if not self.process or self.process.poll() is not None:
+                if not create:return
                 script = Path(__file__).resolve()
-                state = self.hub.freefall.state / 'overlay.json'
+                state = self.hub.freefall.state / 'freefall-text-position.json'
                 state.parent.mkdir(parents=True, exist_ok=True)
                 flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                 try:
@@ -77,16 +78,21 @@ class ResponseOverlay:
                 'busy':bool(self.hub.busy)}
 
     def refresh(self):
-        self._send({'kind':'state',**self._state()})
+        state=self._state()
+        self._send({'kind':'state' if state['freefall'] else 'hide',**state})
 
     def level(self,value):
-        self._send({'kind':'level','level':value})
+        pass
 
     def publish(self, text):
-        if text:self._send({'kind':'response','text':str(text)[:100000],**self._state()})
+        state=self._state()
+        if text and state['freefall']:
+            self._send({'kind':'response','text':str(text)[:100000],**state},create=True)
 
     def confirm(self, request):
-        self._send({'kind':'confirm','request':request,**self._state()})
+        state=self._state()
+        if state['freefall']:
+            self._send({'kind':'confirm','request':request,**state},create=True)
 
     def clear_confirm(self, ident):
         self._send({'kind':'clear_confirm','id':ident})

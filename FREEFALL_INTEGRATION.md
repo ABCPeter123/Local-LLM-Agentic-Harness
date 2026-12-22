@@ -7,20 +7,22 @@ Set-Location E:\workspace\jarvis-freefall
 .\start_jarvis.ps1
 ```
 
-Say “Hey Jarvis, turn on Freefall.” The floating window changes to blue and
-conversation listening starts immediately. Speak directly for subsequent turns.
+Say “Hey Jarvis, turn on Freefall.” A transparent, borderless text overlay
+appears for Freefall responses and conversation listening starts immediately.
+Speak directly for subsequent turns. Normal JARVIS mode does not show an overlay.
 Say “Freefall off” to return to wake-word listening. Say “voice on” or “voice off”
-to change spoken replies. The default is text only. Use the window's Mic button
-to mute or unmute the microphone. A muted microphone cannot hear an unmute command.
-Use the button to unmute it.
+to change spoken replies. The default is text only. Say “mute microphone” to
+mute input. Right-click the text to unmute the microphone or change voice output.
+A muted microphone cannot hear an unmute command.
 
-The window shows responses and action approvals. It never shows a live transcript.
-Drag its title to move it. Close the window to hide it until the next response.
-Right-click the title to quit JARVIS. Ctrl+C in its terminal also stops it.
+The overlay shows responses and action approvals without a title, frame, or
+transcript. Drag the text to move it. Scroll over long responses to read more.
+Right-click to approve or deny an action, or say “yes” or “no”.
+Ctrl+C in the terminal stops JARVIS.
 
 Freefall can interact with the screen while enabled. Its safety gate can ask for
-approval in the floating window. Say “yes” or “no” while an approval is pending,
-or use the buttons. Press Escape twice within one second to stop Freefall input.
+approval in the text overlay. Say “yes” or “no” while an approval is pending,
+or right-click to decide. Press Escape twice within one second to stop Freefall input.
 JARVIS keeps listening for mode commands while Freefall runs in text mode.
 Requests queue in order while the screen agent is working. When spoken replies
 are enabled, listening pauses during playback to avoid hearing the speakers.

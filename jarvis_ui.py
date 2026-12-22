@@ -109,13 +109,10 @@ class Hub:
                 except OSError:pass
     def state(self,**changes):
         with self.lock:
-            previous_engine=self.engine
             previous_voice,previous_busy=self.voice,self.busy
             for key,value in changes.items():setattr(self,key,value)
             self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
             if previous_voice!=self.voice or previous_busy!=self.busy:self.refresh_overlay()
-            if self.response_overlay and self.engine=='ready' and previous_engine!='ready':
-                self.response_overlay.publish('JARVIS is ready. Say “Hey Jarvis, turn on Freefall.”')
     def snapshot(self,after,compact=False):
         with self.lock:
             return {'mobile_access':bool(getattr(self,'mobile_access',False)),'version':VERSION,'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
@@ -201,6 +198,8 @@ class Hub:
                     args=(self.desktop_url.rstrip('/')+preview_url,),daemon=True).start()
             if self.response_overlay and not getattr(job,'suppress_overlay',False):
                 self.response_overlay.publish(result.get('answer',''))
+                if job.source=='native' and not (self.freefall and self.freefall.enabled):
+                    print('JARVIS:',result.get('answer',''),flush=True)
             if (self.speech and self.speak_replies and not getattr(job,'suppress_overlay',False)
                     and (self.freefall or job.source in ('native','browser'))):
                 answer=str(result.get('answer',''))
@@ -260,6 +259,7 @@ class Hub:
         with self.lock:
             self.event('answer',{'text':text,'status':'completed','source':'native'})
             if self.response_overlay:self.response_overlay.publish(text)
+            if not (self.freefall and self.freefall.enabled):print('JARVIS:',text,flush=True)
             if self.speech and self.speak_replies:
                 generation=self.speech.begin(False)
                 self.speech.reply(text,generation)
@@ -1180,7 +1180,6 @@ def _serve(args,prepared,execute,server_factory,spoken):
         hub.freefall=FreefallMode(prepared[2],allow_control=not args.read_only)
         hub.ack_enabled=False
         hub.response_overlay=ResponseOverlay(hub)
-        hub.response_overlay.publish('Starting JARVIS and loading local Qwen.')
     hub.prepared=prepared;hub.capability_options=args;hub.operation_log=prepared[2]/'operations.jsonl'
     hub.attach_chats(prepared[2])
     from jarvis_milestones import Milestones
