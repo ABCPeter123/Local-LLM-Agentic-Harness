@@ -1,0 +1,166 @@
+"""Run the upstream Freefall brain against a Windows screen and local Qwen."""
+import argparse
+import asyncio
+import contextlib
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import traceback
+
+sys.dont_write_bytecode = True
+CHECKOUT = Path(os.environ.get("JARVIS_FREEFALL_CHECKOUT", r"E:\freefall"))
+STATE = Path(os.environ["JARVIS_FREEFALL_STATE"])
+ALIAS = "local-agent"
+sys.path.insert(0, str(CHECKOUT / "src"))
+WIRE = sys.__stdout__
+wire_lock = threading.Lock()
+
+
+def emit(kind, **data):
+    with wire_lock:
+        WIRE.write(json.dumps({"kind": kind, **data}, ensure_ascii=True) + "\n")
+        WIRE.flush()
+
+
+async def run(request):
+    from PIL import ImageGrab
+    from freefall import brain, capture, cli, safety, telemetry
+    from freefall.capture.gate import downscale
+    from freefall.config import Config
+
+    STATE.mkdir(exist_ok=True)
+    os.environ["FREEFALL_LOCAL_KEY"] = request["api_key"]
+
+    class WindowsCapture:
+        name = "Pillow ImageGrab"
+
+        def grab(self, display, max_edge):
+            box = (int(display.x), int(display.y),
+                   int(display.x + display.width_pt), int(display.y + display.height_pt))
+            image = ImageGrab.grab(bbox=box, all_screens=True)
+            return downscale(image.convert("RGB"), max_edge)
+
+    # The upstream Windows backend requires mss. Pillow is already installed
+    # on this laptop and implements the same grab interface.
+    import freefall.capture.backends as capture_backends
+    capture_backends.make_backend = lambda *a, **kw: WindowsCapture()
+
+    class Replies(list):
+        def append(self, value):
+            super().append(value)
+            emit("reply", text=value)
+
+    OriginalBrain = brain.Brain
+
+    class CompanionBrain(OriginalBrain):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.said = Replies()
+
+        async def run(self, task):
+            history = request.get("history", [])
+            if history:
+                self.feedback.append("Previous conversation for context only: " +
+                                     json.dumps(history, ensure_ascii=True))
+            result = await super().run(task)
+            emit("outcome", status=result.status)
+            if result.error and not self.said:
+                emit("error", text=str(result.error))
+            if not self.said and result.summary and result.summary != "done":
+                emit("summary", text=result.summary, status=result.status)
+            return result
+
+    brain.Brain = CompanionBrain
+
+    class CompanionPrinter:
+        def __init__(self, clock):
+            pass
+
+        def __call__(self, message):
+            if message.startswith(("provider=", "capture unavailable:", "warning:",
+                                   "KILL SWITCH:", "result:")):
+                emit("status", text=message)
+
+        def raw(self, message):
+            self(message)
+
+    brain.Printer = CompanionPrinter
+    OriginalTelemetry = telemetry.Telemetry
+    telemetry.Telemetry = lambda runs, clock: OriginalTelemetry(runs, clock, enabled=False)
+    loop = asyncio.get_running_loop()
+    current = asyncio.current_task()
+    pending = {}
+
+    def receive():
+        for line in sys.stdin:
+            try:
+                data = json.loads(line)
+            except ValueError:
+                continue
+            if data.get("kind") == "cancel":
+                loop.call_soon_threadsafe(current.cancel)
+            elif data.get("kind") == "confirm":
+                def resolve(data=data):
+                    fut = pending.get(data.get("id"))
+                    if fut and not fut.done():
+                        fut.set_result(data.get("approved") is True)
+                loop.call_soon_threadsafe(resolve)
+        loop.call_soon_threadsafe(current.cancel)
+
+    async def confirm(cmd, verdict):
+        from freefall.commands import describe_command
+        import uuid
+        ident = uuid.uuid4().hex
+        future = loop.create_future()
+        pending[ident] = future
+        emit("confirm", id=ident, text=describe_command(cmd), reason=verdict.reason)
+        try:
+            return await asyncio.wait_for(future, timeout=60)
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            pending.pop(ident, None)
+
+    safety.terminal_confirm = confirm
+    threading.Thread(target=receive, daemon=True).start()
+    port = int(request["port"])
+    # Do not inherit API keys or remote model endpoints.
+    cfg = Config(
+        provider=f"openai-compatible:{ALIAS}", decider="local", stt="off",
+        data_dir=str(STATE / "brain"), runs_dir=str(STATE / "runs"),
+        app_notes=False, max_tokens=600, max_seconds=300,
+        max_edge=1280, fps=2.0, reasoning_effort="none",
+        key_envs={"openai-compatible": ["FREEFALL_LOCAL_KEY"]},
+    )
+    cfg.base_urls["openai-compatible"] = f"http://127.0.0.1:{port}/v1"
+    args = argparse.Namespace(live=bool(request.get("live")), no_tap=not bool(request.get("live")),
+        quiet=True, text=request["text"], voice=False, voice_file=None,
+        capture_backend="auto", no_confirm=False)
+    # Upstream diagnostics can contain screen or task details. Keep the
+    # structured output channel limited to the events above.
+    with open(os.devnull, "w", encoding="utf-8") as null, contextlib.redirect_stdout(null):
+        return await cli._run_async(args, cfg)
+
+
+def main():
+    try:
+        request = json.loads(sys.stdin.readline())
+        code = asyncio.run(run(request))
+        emit("finished", code=code)
+        return code
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        emit("finished", code=130)
+        return 130
+    except Exception as exc:
+        STATE.mkdir(exist_ok=True)
+        with (STATE / "worker-error.log").open("a", encoding="utf-8") as log:
+            traceback.print_exc(file=log)
+        emit("error", text=f"Freefall failed: {exc}. See state/worker-error.log.")
+        emit("finished", code=1)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

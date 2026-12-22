@@ -133,8 +133,8 @@ def capture(device=None,wait=15,on_level=lambda level:None,*,mic=None,on_partial
 def transcribe(model,audio,wake=False,*,cancel=None):
     if audio is None or (cancel and cancel.is_set()):return ''
     options={'language':'en','beam_size':1 if wake else 2,
-             'condition_on_previous_text':False,'vad_filter':False,'without_timestamps':True}
-    if wake:options['temperature']=0.0
+             'condition_on_previous_text':False,'vad_filter':False,'without_timestamps':True,
+             'temperature':0.0}
     segments,_=model.transcribe(audio,**options)
     if cancel:
         def until_cancelled():
@@ -319,7 +319,13 @@ def main():
             return 0
         from faster_whisper import WhisperModel
         model=WhisperModel(str(a.assets/'whisper'),device='cpu',compute_type='int8',
-                           cpu_threads=min(3,os.cpu_count() or 2),num_workers=2,local_files_only=True)
+                           cpu_threads=min(2,os.cpu_count() or 2),num_workers=2,local_files_only=True)
+        def warm_transcription():
+            try:
+                import numpy as np
+                transcribe(model,np.zeros(16000,dtype='float32'),True)
+            except (OSError,RuntimeError,ValueError):pass
+        threading.Thread(target=warm_transcription,name='jarvis-whisper-warm',daemon=True).start()
         wake_model=None
         if enhanced(a.assets):
             from vosk import Model,SetLogLevel
@@ -337,7 +343,7 @@ def main():
         emit('ready',culture='en-US' if wake_model else 'en-GB',voice='Kokoro Heart' if wake_model else 'Piper Cori',backend='neural',speech_activity=bool(activity))
         audio=AudioInput(device,Microphone,emit).start()
         def voice_event(event,**data):
-            if event!='level':emit(event,**data)
+            if event not in ('level','transcript'):emit(event,**data)
         requests=queue.Queue();followup=threading.Event()
         threading.Thread(target=read_requests,args=(requests,followup),daemon=True).start()
         try:
@@ -349,15 +355,16 @@ def main():
                         from jarvis_live_audio import listen_conversation
                         listen_conversation(model,wake_model,a.wake,device,cancel,
                             microphone=lambda _:audio,transcribe=transcribe,emit=voice_event,
-                            followup=followup,activity=activity,use_wake_detector=wake_model is not None)
+                            followup=followup,activity=activity,use_wake_detector=wake_model is not None,
+                            response_only=True)
                     elif op=='listen_once':
                         from jarvis_live_audio import listen_once_live
                         listen_once_live(model,device,cancel,microphone=lambda _:audio,
-                                         transcribe=transcribe,emit=voice_event,activity=activity)
+                                         transcribe=transcribe,emit=voice_event,activity=activity,response_only=True)
                     elif op=='listen_manual':
                         from jarvis_live_audio import listen_manual
                         listen_manual(model,device,cancel,microphone=lambda _:audio,
-                                      transcribe=transcribe,emit=voice_event)
+                                      transcribe=transcribe,emit=voice_event,response_only=True)
                     elif op=='say':
                         if voice is None:
                             from piper_tts import PiperVoice

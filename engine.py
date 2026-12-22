@@ -6,6 +6,8 @@ from jarvis_acceleration import tuning, disk_options, slot_options, SlotCache, s
 ROOT=Path(r'E:\LocalAI')
 EXE=Path('runtimes/pascalforge-v013-b13171/llama-server.exe')
 MODEL=Path('models/tournament/unsloth--Qwen3.5-4B-MTP-GGUF/Qwen3.5-4B-Q4_0.gguf')
+VISION_MODEL=Path('models/ollama/blobs/sha256-a9d0a3e1d8c91732a3812becd31f8d4a8ff57414903f226306069f0437e2ac50')
+VISION_PROJECTOR=Path('models/ollama/blobs/sha256-e56a899b1540860385465756dd308c84417410b94dbc1c380adffd20a921ca60')
 BASE=dict(u.BASE)
 
 def thermal_mode():
@@ -85,7 +87,7 @@ def check_guard(guard):
 
 @contextlib.contextmanager
 def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cooldown_limit=300,
-           performance=None,ssd_cache_dir=None,stage=False,thermal=None,prompt_lookup=False):
+           performance=None,ssd_cache_dir=None,stage=False,thermal=None,prompt_lookup=False,vision=False):
     root=Path(root).resolve(); ensure_port(port)
     exe=root/EXE
     helptext=u.inspect(exe,'--help')
@@ -98,11 +100,23 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
     else:
         u.wait_cool(75,cooldown_limit)
     idle=u.gpu()['vram_mib']
-    if idle is None or idle>1200: raise RuntimeError('GPU memory telemetry missing or other model servers are active')
+    if idle is None or idle>1200:
+        message='GPU memory telemetry missing or other model servers are active'
+        if vision:message+='. Close other JARVIS or Freefall sessions before starting.'
+        raise RuntimeError(message)
     profile=tuning(performance) if performance else None
     cache=Path(ssd_cache_dir).resolve() if ssd_cache_dir else root/'jarvis-cache'
     settings={**(profile['settings'] if profile else {}),**(config or {})}
     source=validate_model(root,model) if model is not None else root/MODEL
+    if vision:
+        if model is not None or stage or depth or prompt_lookup:
+            raise ValueError('Freefall vision requires the bundled Qwen profile without staging or speculative decoding')
+        source=root/VISION_MODEL
+        projector=root/VISION_PROJECTOR
+        for path in (source,projector):
+            if not path.is_file():raise RuntimeError('Missing Freefall vision asset: '+str(path))
+            with path.open('rb') as f:
+                if f.read(4)!=b'GGUF':raise RuntimeError('Invalid Freefall vision asset: '+str(path))
     staged=None;storage={'enabled':False,'reason':'performance profile disabled'}
     if stage:
         try:staged=stage_model(source,cache)
@@ -122,15 +136,20 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
                            reason='Single slot saved to disk after tasks',state='ready')
     key=secrets.token_hex(24)
     cmd=command(root,port,helptext,depth=depth,model=model,layers=layers,config=settings,
-                staged_model=staged,prompt_lookup=prompt_lookup)+extra+['--api-key',key]
-    logs=root/'agent-logs'; logs.mkdir(parents=True,exist_ok=True)
+                staged_model=source if vision else staged,prompt_lookup=prompt_lookup)+extra+['--api-key',key]
+    if vision:
+        if '--mmproj' not in helptext or '--no-mmproj-offload' not in helptext:
+            raise RuntimeError('This runtime does not support the Freefall vision projector')
+        cmd+=['--mmproj',str(projector),'--no-mmproj-offload']
+        if '--reasoning-budget' in helptext:cmd+=['--reasoning-budget','0']
+    logs=Path(os.environ.get('JARVIS_DATA_DIR',str(root)))/'agent-logs'; logs.mkdir(parents=True,exist_ok=True)
     log_path=logs/(time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'-server.log')
     with log_path.open('w',encoding='utf8') as log:
         proc=subprocess.Popen(cmd,cwd=str(exe.parent),stdout=log,stderr=subprocess.STDOUT)
         try:
             with u.ThermalGuard(proc,None if manual else limit) as guard:
                 api=u.API(port,key); api.thermal_guard=guard; api.manual_thermal=manual
-                api.profile={'model':str(model or MODEL),'runtime':str(EXE),'gpu_layers_requested':layers,
+                api.profile={'model':str(VISION_MODEL if vision else model or MODEL),'vision':vision,'runtime':str(EXE),'gpu_layers_requested':layers,
                              'mtp_depth':depth,'prompt_lookup':prompt_lookup,'settings':{**BASE,**settings},
                              'acceleration':profile,'disk_cache':storage,'cache_dir':str(cache),'model_staged':bool(staged)}
                 try:

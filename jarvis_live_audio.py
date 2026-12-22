@@ -52,6 +52,12 @@ class LiveWhisper:
         self.thread.join(timeout=.02)
 
 
+class NoPreview:
+    def __init__(self,*args,**kwargs):pass
+    def push(self,*args):pass
+    def close(self):pass
+
+
 class DecodeJob:
     def __init__(self,frames):
         self.frames=frames
@@ -115,14 +121,15 @@ class FinalDecoder:
 
 
 def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
-            followup=None,activity=None,once=False,use_wake_detector=True):
+            followup=None,activity=None,once=False,use_wake_detector=True,response_only=False):
     import numpy as np
-    from jarvis_speech_gate import ForegroundCapture,speech_band
+    from jarvis_speech_gate import ForegroundCapture,FastForegroundCapture,speech_band
     from jarvis_wake import WakeDetector
 
     detector=WakeDetector(wake_model,wake) if wake and use_wake_detector else None
-    gate=ForegroundCapture()
     vad=activity() if activity else None
+    gate=FastForegroundCapture() if response_only and vad else ForegroundCapture()
+    preview=NoPreview if response_only else LiveWhisper
     mode='command' if once or not wake else 'wake'
     live=None
     final=None
@@ -147,7 +154,7 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
         elif wake:
             matched,remainder=split_wake(text,wake)
             if matched:text=remainder
-        if text!=last_display:
+        if not response_only and text!=last_display:
             last_display=text
             emit('transcript',text=text,final=False)
 
@@ -210,7 +217,7 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
                         if gate.state=='ending':start_final()
                         elif gate.state=='recording':
                             emit('transcript_status',status='warming')
-                            live=LiveWhisper(model,transcribe,display,
+                            live=preview(model,transcribe,display,
                                              lambda value:emit('transcript_status',status=value))
                 finish=getattr(cancel,'finish',None)
                 if finish and finish.is_set() and not forced:
@@ -245,12 +252,12 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
                     if now>=next_level:
                         emit('level',level=min(1.,level/.06))
                         next_level=now+.10
-                    transition=gate.push(frame,level,prob,speech_band(frame) if vad else None)
+                    transition=gate.push(frame,level,prob,speech_band(frame) if vad and not response_only else None)
                     if mode=='wake' and not armed and not detector and transition=='start':
                         # Whisper confirms the wake phrase on installations without Vosk.
                         armed=True
                         emit('transcript_status',status='warming')
-                        live=LiveWhisper(model,transcribe,display,
+                        live=preview(model,transcribe,display,
                                          lambda value:emit('transcript_status',status=value))
                     if mode=='wake' and not armed and detector and detector.push(frame):
                         armed=True
@@ -258,7 +265,7 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
                         emit('wake_detected',text=wake)
                         if gate.state=='recording':
                             emit('transcript_status',status='warming')
-                            live=LiveWhisper(model,transcribe,display,
+                            live=preview(model,transcribe,display,
                                              lambda value:emit('transcript_status',status=value))
                         if gate.state=='idle':
                             gate.frames=(list(candidate) if candidate else [])+list(gate.pre)
@@ -288,14 +295,14 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
                         emit('command_listening',followup=(mode=='followup'))
                         emit('transcript_status',status='warming')
                         if not live:
-                            live=LiveWhisper(model,transcribe,display,
+                            live=preview(model,transcribe,display,
                                              lambda value:emit('transcript_status',status=value))
                     elif transition=='resume':
                         resumes+=1
                         stop_final()
                         ready=False
                         if not live:
-                            live=LiveWhisper(model,transcribe,display,
+                            live=preview(model,transcribe,display,
                                              lambda value:emit('transcript_status',status=value))
                     elif transition=='discard':
                         stop_live()
@@ -367,18 +374,18 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
 
 
 def listen_conversation(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
-                        followup=None,activity=None,use_wake_detector=True):
+                        followup=None,activity=None,use_wake_detector=True,response_only=False):
     return _listen(model,wake_model,wake,device,cancel,microphone=microphone,
                    transcribe=transcribe,emit=emit,followup=followup,activity=activity,
-                   use_wake_detector=use_wake_detector)
+                   use_wake_detector=use_wake_detector,response_only=response_only)
 
 
-def listen_once_live(model,device,cancel,*,microphone,transcribe,emit,activity=None):
+def listen_once_live(model,device,cancel,*,microphone,transcribe,emit,activity=None,response_only=False):
     return _listen(model,None,'',device,cancel,microphone=microphone,
-                   transcribe=transcribe,emit=emit,activity=activity,once=True)
+                   transcribe=transcribe,emit=emit,activity=activity,once=True,response_only=response_only)
 
 
-def listen_manual(model,device,cancel,*,microphone,transcribe,emit):
+def listen_manual(model,device,cancel,*,microphone,transcribe,emit,response_only=False):
     """Capture until Finish is pressed, even when speech detection misses the voice."""
     frames=[];live=None
     try:
@@ -386,7 +393,7 @@ def listen_manual(model,device,cancel,*,microphone,transcribe,emit):
             if hasattr(mic,'discard_before'):mic.discard_before(time.monotonic()-.2)
             emit('command_listening',manual=True)
             emit('transcript_status',status='warming')
-            live=LiveWhisper(model,transcribe,lambda text:emit('transcript',text=text,final=False),
+            live=(NoPreview if response_only else LiveWhisper)(model,transcribe,lambda text:emit('transcript',text=text,final=False),
                              lambda value:emit('transcript_status',status=value))
             finish=getattr(cancel,'finish',None)
             while not (cancel and cancel.is_set()) and not (finish and finish.is_set()):

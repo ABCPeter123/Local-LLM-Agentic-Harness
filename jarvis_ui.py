@@ -49,6 +49,7 @@ class Hub:
         self.lock=threading.RLock();self.events=deque(maxlen=500);self.seq=0
         self.jobs=queue.Queue();self.stop=threading.Event()
         self.engine='loading';self.voice='off';self.busy=False;self.speak_replies=False
+        self.freefall=None;self.response_overlay=None
         self.ack_enabled=True;self.speech=None;self.prepared=None;self.switch_workspace=None
         self.current_job=None;self.recovery=None;self.capability_options=None
         self.stage='Idle';self.level=0;self.audio_health='';self.started=None;self.wake='Hey Jarvis';self.backend=''
@@ -157,11 +158,13 @@ class Hub:
             self.live_dashboard.start()
             self.tool_actions=0;self.model_calls=0;self.subagents.clear();self.phase_started=self.started
             job.checkpoint=checkpoint;self.current_job=job
-            if self.speech and source not in ('recovery','phone'):job.speech_generation=self.speech.begin(self.ack_enabled and source!='text')
+            if self.speech and source not in ('recovery','phone'):
+                job.speech_generation=self.speech.begin(self.speak_replies and self.ack_enabled and source!='text')
             self.session_total+=self.turn_tokens;self.turn_tokens=0
             self.metrics={'tokens':0,'seconds':0};self.total_tokens=0
             self.draft='';self.preview=None;self.transcript='';self.transcript_status='';self.source_view=None;self.desktop_frame=None
-            self.event('user',{'text':text,'source':source,'chat_id':job.chat_id,'turn_id':job.turn_id})
+            if not (self.freefall and source=='native'):
+                self.event('user',{'text':text,'source':source,'chat_id':job.chat_id,'turn_id':job.turn_id})
             self.state();self.jobs.put(job)
             return job
     def finish(self,job,result):
@@ -186,13 +189,43 @@ class Hub:
             if preview_url and job.source=='native' and getattr(self,'desktop_url',None):
                 threading.Thread(target=webbrowser.open_new_tab,
                     args=(self.desktop_url.rstrip('/')+preview_url,),daemon=True).start()
-            if self.speech and self.speak_replies and job.source in ('native','browser'):
+            if self.response_overlay and not getattr(job,'suppress_overlay',False):
+                self.response_overlay.publish(result.get('answer',''))
+            if (self.speech and self.speak_replies and not getattr(job,'suppress_overlay',False)
+                    and (self.freefall or job.source in ('native','browser'))):
                 answer=str(result.get('answer',''))
                 if result.get('status')=='incomplete':answer='The task is incomplete. '+answer
                 self.speech.reply(answer,job.speech_generation)
             self.busy=False;self.stage='Idle';self.level=0;self.state();job.done.set()
             self.subagents.clear();self.phase_started=None
             self.current_job=None
+
+    def freefall_control(self,text):
+        if not self.freefall:return None
+        from jarvis_freefall import control_command
+        command=control_command(text)
+        if not command:return None
+        with self.lock:
+            if command in ('voice_on','voice_off'):
+                if command=='voice_on' and not self.speech:return 'Voice output is unavailable.'
+                self.speak_replies=command=='voice_on'
+                if not self.speak_replies and self.speech:self.speech.begin(False)
+                answer='Voice output is on.' if self.speak_replies else 'Voice output is off.'
+            else:
+                answer=self.freefall.control(text)
+                if command=='freefall_off' and self.current_job and getattr(self.current_job,'is_freefall',False):
+                    self.current_job.suppress_overlay=True
+                    self.current_job.cancel.set()
+            self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
+            return answer
+
+    def present_control(self,text):
+        with self.lock:
+            self.event('answer',{'text':text,'status':'completed','source':'native'})
+            if self.response_overlay:self.response_overlay.publish(text)
+            if self.speech and self.speak_replies:
+                generation=self.speech.begin(False)
+                self.speech.reply(text,generation)
 
     def stop_task(self):
         with self.lock:
@@ -308,7 +341,7 @@ class Hub:
             item['url']='/preview/'+self.preview_token+'/'+quote(item['path'],safe='/')+'?v='+str(item['id'])
         return item
 
-    def approve_external(self,server,tool,arguments,cancel):
+    def approve_external(self,server,tool,arguments,cancel,timeout=None):
         request={'public':{'id':secrets.token_urlsafe(16),'server':server,'tool':tool,
                            'arguments':arguments},'event':threading.Event(),'allowed':False}
         with self.lock:
@@ -319,13 +352,16 @@ class Hub:
             self.phase_started=time.time()
             self.event('phase',{'name':self.stage})
             self.event('notice',{'text':'Approval required for '+tool+'. Review the approval window.'})
+            if self.response_overlay:self.response_overlay.confirm(request['public'])
         try:
+            deadline=time.monotonic()+timeout if timeout else None
             while not request['event'].wait(.1):
-                if cancel.is_set() or self.stop.is_set():return False
+                if cancel.is_set() or self.stop.is_set() or (deadline and time.monotonic()>=deadline):return False
             return request['allowed'] and not cancel.is_set()
         finally:
             with self.lock:
                 if self.approval_request is request:self.approval_request=None
+                if self.response_overlay:self.response_overlay.clear_confirm(request['public']['id'])
                 self.stage='Approved action' if request['allowed'] else 'Approval closed'
                 self.phase_started=time.time()
     def decide_external(self,id,allowed):
@@ -336,7 +372,7 @@ class Hub:
             if type(allowed) is not bool:raise ValueError('Invalid approval decision')
             request['allowed']=allowed;request['event'].set()
     def live_transcript(self,text):
-        with self.lock:self.transcript=str(text)[:12000]
+        with self.lock:self.transcript='' if self.freefall else str(text)[:12000]
     def audio_level(self,level):
         with self.lock:self.level=max(0,min(1,float(level)))
 
@@ -457,11 +493,20 @@ class NativeVoice:
                 while not job.done.wait(.1):
                     if cancel.is_set() or self.hub.stop.is_set():return
                 speech=self.hub.speech
+                if self.hub.freefall and self.hub.freefall.enabled and not self.hub.speak_replies:
+                    try:voice.arm_followup()
+                    except (VoiceError,OSError,ValueError):pass
+                    return
                 if (speech and self.hub.speak_replies and job.speech_generation is not None
                         and speech.wait_idle(job.speech_generation,cancel)
                         and not cancel.is_set()):
                     try:voice.arm_followup()
                     except (VoiceError,OSError,ValueError):pass
+            def rearm_freefall():
+                if self.hub.freefall and self.hub.freefall.enabled and callable(getattr(voice,'arm_followup',None)):
+                    if not self.hub.speech or not self.hub.speech.play_active:
+                        try:voice.arm_followup()
+                        except (VoiceError,OSError,ValueError):pass
             while not cancel.is_set() and not self.hub.stop.is_set():
                 command=(voice.listen_manual(on_event=on_event) if manual else
                          voice.listen_once(on_event=on_event) if once else voice.listen(on_event=on_event))
@@ -475,6 +520,21 @@ class NativeVoice:
                     self._state(cancel,'listening');continue
                 if command.lower().strip(' .!?') in ('stop listening','quit','exit','goodbye'):
                     self.hub.live_transcript('');self._state(cancel,'off');break
+                if self.hub.freefall:
+                    with self.hub.lock:
+                        approval=self.hub.approval_request
+                    decision=command.lower().strip(' .!?')
+                    if approval and decision in ('yes','approve','allow','no','deny','cancel'):
+                        try:self.hub.decide_external(approval['public']['id'],decision in ('yes','approve','allow'))
+                        except ValueError:pass
+                        rearm_freefall()
+                        self._state(cancel,'listening');continue
+                    if self.hub.busy:
+                        answer=self.hub.freefall_control(command)
+                        if answer:
+                            self.hub.present_control(answer)
+                            rearm_freefall()
+                            self._state(cancel,'listening');continue
                 # Keep listening during work. A new request waits for the current task.
                 while self.hub.busy and not cancel.is_set() and not self.hub.stop.is_set():
                     cancel.wait(.1)
@@ -490,6 +550,9 @@ class NativeVoice:
                         self._state(cancel,'listening');continue
                     self._state(cancel,'off');break
                 if callable(getattr(voice,'arm_followup',None)):
+                    if self.hub.freefall and self.hub.freefall.enabled and not self.hub.speak_replies:
+                        try:voice.arm_followup()
+                        except (VoiceError,OSError,ValueError):pass
                     threading.Thread(target=arm_after_reply,args=(job,),daemon=True).start()
                     self._state(cancel,'listening')
                 else:
@@ -934,12 +997,19 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                     with hub.lock:current=hub.prepared or prepared
                     workspace,root,state,servers,verify=current
                     try:
-                        result=execute(api,workspace,state,job.text,job.history,commands=args.allow_commands,
-                            web=args.allow_web,servers=servers,read_only=args.read_only,verify=verify,
-                            budget=args.budget_min*60,steps=args.steps,rounds=args.rounds,on_event=hub.progress,
-                            cancel=job.cancel,resume_checkpoint=job.checkpoint,
-                            desktop=getattr(args,'allow_desktop',False),local_root=root,system_read=getattr(args,'allow_system_read',False),
-                            external_approval=lambda server,tool,arguments:hub.approve_external(server,tool,arguments,job.cancel))
+                        control=hub.freefall_control(job.text) if hub.freefall else None
+                        if control is not None:
+                            result={'status':'completed','answer':control}
+                        elif hub.freefall and hub.freefall.enabled and not job.checkpoint:
+                            job.is_freefall=True
+                            result=hub.freefall.run(api,job,hub)
+                        else:
+                            result=execute(api,workspace,state,job.text,job.history,commands=args.allow_commands,
+                                web=args.allow_web,servers=servers,read_only=args.read_only,verify=verify,
+                                budget=args.budget_min*60,steps=args.steps,rounds=args.rounds,on_event=hub.progress,
+                                cancel=job.cancel,resume_checkpoint=job.checkpoint,
+                                desktop=getattr(args,'allow_desktop',False),local_root=root,system_read=getattr(args,'allow_system_read',False),
+                                external_approval=lambda server,tool,arguments:hub.approve_external(server,tool,arguments,job.cancel))
                     except TaskRetry as exc:
                         job.checkpoint=exc.checkpoint
                         raise
@@ -1001,6 +1071,12 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
 def serve(args,prepare,execute,server_factory,spoken):
     prepared=prepare(args)
     hub=Hub();hub.wake=args.wake_word;hub.workspace=prepared[0];voice=NativeVoice(hub,args)
+    if getattr(args,'freefall',False):
+        from jarvis_freefall import FreefallMode
+        from jarvis_response_overlay import ResponseOverlay
+        hub.freefall=FreefallMode(prepared[2],allow_control=not args.read_only)
+        hub.ack_enabled=False
+        hub.response_overlay=ResponseOverlay(hub)
     hub.prepared=prepared;hub.capability_options=args;hub.operation_log=prepared[2]/'operations.jsonl'
     hub.attach_chats(prepared[2])
     from jarvis_milestones import Milestones
@@ -1022,7 +1098,7 @@ def serve(args,prepare,execute,server_factory,spoken):
         hub.speech=SpeechOutput(assets,speaker,precache_common=True)
         hub.barge_enabled=bool(getattr(args,'hands_free_barge_in',False))
         hub.speech.on_play=lambda:voice.arm_barge() if hub.barge_enabled else None
-        hub.speak_replies=True
+        hub.speak_replies=not bool(hub.freefall)
     def switch_workspace(value):
         if not isinstance(value,str) or not value.strip():raise ValueError('Enter an absolute directory path')
         path=Path(value).expanduser()
@@ -1075,6 +1151,7 @@ def serve(args,prepare,execute,server_factory,spoken):
         while not hub.stop.wait(1):pass
     finally:
         hub.stop.set();voice.mode(False);hub.monitor.close()
+        if hub.response_overlay:hub.response_overlay.close()
         if hub.speech:hub.speech.close()
         if speaker:speaker.close()
         hub.mobile_service.stop();hub.mobile_transcriber.close()

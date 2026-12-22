@@ -1,0 +1,144 @@
+"""Persistent Freefall mode for the JARVIS request loop."""
+from collections import OrderedDict
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import threading
+import time
+
+
+def control_command(text):
+    words = re.sub(r"[^a-z0-9 ]", " ", str(text).lower()).split()
+    phrase = " ".join(words)
+    phrase = re.sub(r"\bfree fall\b", "freefall", phrase)
+    if phrase.startswith("hey jarvis "):
+        phrase = phrase[len("hey jarvis "):]
+    if phrase in {"freefall on", "freefall mode on", "turn on freefall", "turn on freefall mode",
+                  "enable freefall", "enable freefall mode", "activate freefall", "activate freefall mode"}:
+        return "freefall_on"
+    if phrase in {"freefall off", "freefall mode off", "turn off freefall", "turn off freefall mode",
+                  "disable freefall", "disable freefall mode", "deactivate freefall mode"}:
+        return "freefall_off"
+    if phrase in {"voice on", "turn on voice", "turn your voice on", "turn on your voice",
+                  "turn the voice on", "enable voice", "speak aloud", "unmute yourself"}:
+        return "voice_on"
+    if phrase in {"voice off", "turn off voice", "turn your voice off", "turn off your voice",
+                  "turn the voice off", "disable voice", "text only", "mute yourself"}:
+        return "voice_off"
+    return None
+
+
+class FreefallMode:
+    def __init__(self, state, *, allow_control=True, popen=subprocess.Popen):
+        self.state = Path(state) / "freefall"
+        self.popen = popen
+        self.allow_control = allow_control
+        self.enabled = False
+        self.lock = threading.RLock()
+        self.history = OrderedDict()
+
+    def control(self, text):
+        command = control_command(text)
+        if not command:
+            return None
+        with self.lock:
+            if command == "freefall_on":
+                self.enabled = True
+                return "Freefall mode is on."
+            if command == "freefall_off":
+                self.enabled = False
+                self.history.clear()
+                return "Freefall mode is off."
+        return command
+
+    def run(self, api, job, hub):
+        self.state.mkdir(parents=True, exist_ok=True)
+        python = os.environ.get("JARVIS_FREEFALL_PYTHON", r"C:\Users\a\AppData\Local\Programs\Python\Python313\python.exe")
+        checkout = os.environ.get("JARVIS_FREEFALL_CHECKOUT", r"E:\freefall")
+        worker = Path(__file__).with_name("jarvis_freefall_worker.py")
+        if not Path(python).is_file() or not (Path(checkout) / "src" / "freefall").is_dir():
+            raise RuntimeError("Freefall Python or checkout is missing. Check the Freefall settings.")
+        env = os.environ.copy()
+        env.update(JARVIS_FREEFALL_CHECKOUT=checkout, JARVIS_FREEFALL_STATE=str(self.state),
+                   PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+        key = job.chat_id or "default"
+        with self.lock:
+            history = list(self.history.get(key, []))
+        request = {"text":job.text, "port":api.port, "api_key":api.key,
+                   "live":self.allow_control, "history":history}
+        rows = queue.Queue()
+        replies = []
+        summary = error = outcome = ""
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        with (self.state / "worker-stderr.log").open("a", encoding="utf8") as log:
+            proc = self.popen([python, "-B", "-u", str(worker)], stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf8", env=env,
+                creationflags=flags)
+            def send(row):
+                if proc.poll() is None:
+                    try:
+                        proc.stdin.write(json.dumps(row, ensure_ascii=True) + "\n")
+                        proc.stdin.flush()
+                    except (OSError, ValueError):
+                        pass
+            def read():
+                try:
+                    for line in proc.stdout:
+                        try: rows.put(json.loads(line))
+                        except ValueError: continue
+                finally: rows.put(None)
+            threading.Thread(target=read, name="jarvis-freefall-output", daemon=True).start()
+            send(request)
+            cancelled_at = None
+            finished = False
+            try:
+                while True:
+                    if job.cancel.is_set() or hub.stop.is_set():
+                        if cancelled_at is None:
+                            cancelled_at = time.monotonic()
+                            send({"kind":"cancel"})
+                        elif time.monotonic() - cancelled_at > 8:
+                            break
+                    try: row = rows.get(timeout=.1)
+                    except queue.Empty: continue
+                    if row is None:break
+                    kind = row.get("kind")
+                    if kind == "reply":
+                        replies.append(str(row.get("text", "")))
+                        if hub.response_overlay:hub.response_overlay.publish("\n\n".join(replies))
+                    elif kind == "summary":summary = str(row.get("text", ""))
+                    elif kind == "error":error = str(row.get("text", "Freefall failed."))
+                    elif kind == "outcome":outcome = str(row.get("status", ""))
+                    elif kind == "confirm":
+                        allowed = hub.approve_external("Freefall", "screen action",
+                            {"action":row.get("text", ""), "reason":row.get("reason", "")}, job.cancel, timeout=55)
+                        send({"kind":"confirm", "id":row.get("id"), "approved":allowed})
+                    elif kind == "finished":finished=True;break
+            finally:
+                if proc.poll() is None:
+                    if not finished:send({"kind":"cancel"})
+                    try:proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.terminate()
+                        try:proc.wait(timeout=3)
+                        except subprocess.TimeoutExpired:proc.kill();proc.wait()
+                proc.stdin.close()
+                proc.stdout.close()
+        if job.cancel.is_set() or cancelled_at is not None:
+            return {"status":"interrupted", "answer":"Freefall stopped."}
+        answer = "\n\n".join(replies).strip() or summary
+        if not answer:
+            return {"status":"incomplete", "answer":error or "Freefall ended without a response. Check its log."}
+        if outcome in ("", "done", "asked"):
+            with self.lock:
+                if self.enabled:
+                    items = self.history.setdefault(key, [])
+                    items.extend([{"role":"user", "content":job.text}, {"role":"assistant", "content":answer}])
+                    del items[:-12]
+                    self.history.move_to_end(key)
+                    while len(self.history) > 16:self.history.popitem(last=False)
+        status = "completed" if outcome in ("done", "asked") else "incomplete"
+        return {"status":status, "answer":answer}

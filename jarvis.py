@@ -633,6 +633,7 @@ def main(argv=None):
     p.add_argument('--console',action='store_true',help='Use the original console voice interface')
     p.add_argument('--no-open',action='store_true',help='Do not open the browser automatically')
     p.add_argument('--no-voice',action='store_true',help='Disable automatic Windows wake-word listening in the browser UI')
+    p.add_argument('--freefall',action='store_true',help='Enable integrated Freefall and its local Qwen vision model')
     p.add_argument('--ui-port',type=int,default=8765,help='Local browser interface port')
     p.add_argument('--mobile',action='store_true',help='Enable paired access on a trusted private LAN')
     p.add_argument('--mobile-address',help='Private IPv4 address to bind for mobile access')
@@ -694,6 +695,11 @@ def main(argv=None):
         except (OSError,ValueError,TypeError) as exc:p.error('Runtime profile: '+str(exc))
         a.performance=cfg['mode']
         runtime_options={'depth':cfg['depth'],'layers':cfg['layers'],'config':launch_settings(cfg)}
+    if a.freefall:
+        if a.model or a.runtime_profile or a.stage_model or a.prompt_lookup is True:
+            p.error('--freefall cannot use a custom model, runtime profile, staging or prompt lookup')
+        runtime_options={'vision':True,'depth':0,'layers':22}
+        prompt_lookup=False
     server_factory=partial(context_server,context_size=a.context_size,factory=server,performance=a.performance,ssd_cache_dir=cache,stage=a.stage_model,
                            thermal=a.thermal_mode,prompt_lookup=prompt_lookup,**runtime_options)
     if not 0<a.budget_min<=60 or not 1<=a.steps<=100 or not 1<=a.rounds<=5:

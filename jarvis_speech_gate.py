@@ -144,3 +144,47 @@ class ForegroundCapture:
             self.ending=0.
             return 'end'
         return None
+
+
+class FastForegroundCapture:
+    """Silero endpointing with pre-roll and a short settling period."""
+    def __init__(self, dt=.03, silence=.48, settle=.17, maximum=60):
+        self.dt=dt;self.silence=silence;self.settle=settle;self.maximum=maximum
+        self.pre=deque(maxlen=12);self.votes=deque(maxlen=3)
+        self.floor=.0007
+        self.reset()
+
+    def reset(self):
+        self.pre.clear();self.votes.clear();self.frames=[];self.state='idle'
+        self.peak=self.quiet=self.voiced=self.ending=0.
+
+    def push(self, frame, level, probability=None, band=None):
+        level=max(0.,float(level))
+        onset=(probability>=.50 and level>=.0007) if probability is not None else level>=max(.002,self.floor*2)
+        active=(probability>=.35 and level>=.00045) if probability is not None else onset
+        if self.state=='idle':
+            self.pre.append(frame);self.votes.append(bool(onset))
+            if probability is None or probability<.25:
+                self.floor=max(.0004,min(.008,self.floor*.97+min(level,.008)*.03))
+            if sum(self.votes)<2:return None
+            self.frames=list(self.pre);self.pre.clear();self.votes.clear()
+            self.state='recording';self.peak=level;self.voiced=2*self.dt
+            return 'start'
+        self.frames.append(frame)
+        self.votes.append(bool(onset))
+        if active:
+            self.peak=max(self.peak,level);self.voiced+=self.dt;self.quiet=0.
+        else:self.quiet+=self.dt
+        if len(self.frames)*self.dt>=self.maximum:return 'limit'
+        if self.state=='ending':
+            if sum(self.votes)>=2:
+                self.state='recording';self.ending=0.
+                return 'resume'
+            self.ending+=self.dt
+            if self.ending>=self.settle:return 'ready'
+        elif self.quiet>=self.silence:
+            if self.voiced<.09:
+                self.reset();return 'discard'
+            self.state='ending';self.ending=0.;self.votes.clear()
+            return 'end'
+        return None

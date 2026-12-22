@@ -10,7 +10,10 @@ param(
     [switch]$Mobile,
     [string]$MobileAddress = "",
     [string]$McpConfig = "",
-    [switch]$PromptLookup = $true
+    [switch]$PromptLookup = $true,
+    [switch]$NoFreefall,
+    [switch]$Dashboard,
+    [string]$Data = "E:\workspace\jarvis-data"
 )
 $ErrorActionPreference = "Stop"
 if ($K2) {
@@ -21,16 +24,37 @@ if ($K2) {
 }
 $arguments = @((Join-Path $PSScriptRoot "jarvis.py"), "--workspace", $Workspace,
     "--root", $Root, "--allow-commands", "--allow-web", "--allow-system-read")
+if (-not $NoFreefall -and -not $Text) {
+    if ($Model -or $K2) { throw "Use -NoFreefall with a custom model." }
+    New-Item -ItemType Directory -Force -Path $Data | Out-Null
+    $arguments += @("--freefall", "--state", (Join-Path $Data "state"),
+        "--ssd-cache-dir", (Join-Path $Data "cache"))
+    if (-not $Dashboard) { $arguments += "--no-open" }
+    if (-not $PSBoundParameters.ContainsKey("ContextSize")) { $ContextSize = "8192" }
+}
 if ($Text) { $arguments += "--text" }
 if ($Mobile -or $MobileAddress) { $arguments += "--mobile" }
 if ($MobileAddress) { $arguments += @("--mobile-address", $MobileAddress) }
 if ($McpConfig) { $arguments += @("--mcp-config", $McpConfig) }
 if ($Model) { $arguments += @("--model", $Model) }
 if ($null -ne $GpuLayers) { $arguments += @("--gpu-layers", $GpuLayers.ToString()) }
-if ($PSBoundParameters.ContainsKey("ContextSize") -or $K2) { $arguments += @("--context-size", $ContextSize) }
+if ($PSBoundParameters.ContainsKey("ContextSize") -or $K2 -or (-not $NoFreefall -and -not $Text)) { $arguments += @("--context-size", $ContextSize) }
 if ($PSBoundParameters.ContainsKey("PromptLookup") -or $K2) {
     if ($PromptLookup) { $arguments += "--prompt-lookup" }
     else { $arguments += "--no-prompt-lookup" }
 }
-& python @arguments
-exit $LASTEXITCODE
+$previousData = $env:JARVIS_DATA_DIR
+try {
+    if (-not $NoFreefall -and -not $Text) { $env:JARVIS_DATA_DIR = $Data }
+    $python = $null
+    if (-not $NoFreefall -and -not $Text) {
+        $preferred = Join-Path $env:LOCALAPPDATA "Programs\Python\Python313\python.exe"
+        if (Test-Path -LiteralPath $preferred) { $python = $preferred }
+    }
+    if (-not $python) { $python = (Get-Command python -ErrorAction Stop).Source }
+    & $python -B @arguments
+    $result = $LASTEXITCODE
+} finally {
+    $env:JARVIS_DATA_DIR = $previousData
+}
+exit $result
