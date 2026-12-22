@@ -22,6 +22,27 @@ def ensure_port(port):
         try: s.bind(('127.0.0.1',port))
         except OSError as e: raise RuntimeError(f'Port {port} is occupied; close other servers first') from e
 
+
+def available_port(first, attempts=20):
+    """Find a local port without disturbing the process using the preferred one."""
+    for port in range(first,min(65536,first+attempts)):
+        try:
+            with socket.socket() as sock:sock.bind(('127.0.0.1',port))
+            return port
+        except OSError:continue
+    raise RuntimeError(f'No free local port near {first}')
+
+
+def vision_gpu_layers(max_layers):
+    """Leave room for the display and vision context on a shared GPU."""
+    try:
+        result=subprocess.run(['nvidia-smi','--query-gpu=name,memory.free','--format=csv,noheader,nounits'],
+                            capture_output=True,text=True,timeout=8,check=True)
+        row=next(line.rsplit(',',1) for line in result.stdout.splitlines() if '1050 ti' in line.lower())
+        free=int(row[1].strip())
+        return min(max_layers,max(0,(free-450)//100))
+    except (OSError,ValueError,StopIteration,subprocess.SubprocessError):return 0
+
 def validate_model(root,model):
     p=Path(model).resolve(strict=True);root=Path(root).resolve(strict=True)
     if not p.is_relative_to(root) or not p.is_file() or p.suffix.lower()!='.gguf':raise ValueError('Fallback must be an existing GGUF under LocalAI root')
@@ -41,7 +62,8 @@ def command(root,port,helptext,depth=2,config=None,model=None,layers=99,staged_m
         if lookup is None: raise RuntimeError('This build lacks ngram-mod prompt lookup')
         if depth:flags[1]+=','+lookup[1]
         else:flags=lookup
-    cmd=[str(exe),'-m',str(model),'--device',u.device_for(exe,'CUDA'),'--fit','off','--gpu-layers',str(layers),'--parallel','1','--jinja','--host','127.0.0.1','--port',str(port),'--alias','local-agent']
+    device=u.device_for(exe,'CUDA') if layers else 'none'
+    cmd=[str(exe),'-m',str(model),'--device',device,'--fit','off','--gpu-layers',str(layers),'--parallel','1','--jinja','--host','127.0.0.1','--port',str(port),'--alias','local-agent']
     for k,v in params.items():
         if k not in helptext: raise RuntimeError('Unsupported flag: '+k)
         cmd.extend([k,str(v)])
@@ -66,18 +88,31 @@ def memory_failure(log_tail):
 def context_server(root, port=8081, *, context_size='auto', factory=None, **options):
     """Try a larger context and retry once on a verified allocation failure."""
     sizes = (16384, 8192) if context_size == 'auto' else (int(context_size),)
+    if options.get('vision'):
+        sizes=tuple(dict.fromkeys((*(max(4096,n) for n in sizes),
+                                  *(max(4096,min(8192,n//2)) for n in sizes if n>4096))))
     with contextlib.ExitStack() as stack:
+        layers=[options.get('layers',99)]
+        if options.get('vision'):
+            initial=vision_gpu_layers(layers[0])
+            layers=list(dict.fromkeys((initial,initial//2,0)))
+            print(f'Freefall Qwen will try {initial} GPU layers.',flush=True)
         for size in sizes:
             settings = {**(options.get('config') or {}), '--ctx-size': str(size)}
-            try:
-                api = stack.enter_context((factory or server)(root, port, **{**options, 'config': settings}))
-            except ContextMemoryError:
-                if size != sizes[-1]:
-                    print('Context allocation failed. Retrying with '+str(sizes[-1])+' tokens.', flush=True)
-                    continue
-                raise
-            yield api
-            return
+            for count in layers:
+                try:
+                    layer_options={'layers':count} if options.get('vision') else {}
+                    api = stack.enter_context((factory or server)(root, port, **{**options, **layer_options,'config':settings}))
+                except ContextMemoryError:
+                    if count!=layers[-1]:
+                        print('GPU allocation failed. Retrying with fewer layers.',flush=True)
+                        continue
+                    if size!=sizes[-1]:
+                        print('Context allocation failed. Retrying with '+str(sizes[-1])+' tokens.',flush=True)
+                        continue
+                    raise
+                yield api
+                return
 
 
 def check_guard(guard):
@@ -99,14 +134,14 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
         print('Manual thermal mode: application temperature cutoff and cooldown disabled; native GPU protection unchanged.',flush=True)
     else:
         u.wait_cool(75,cooldown_limit)
-    idle=u.gpu()['vram_mib']
-    if idle is None or idle>1200:
-        message='GPU memory telemetry missing or other model servers are active'
-        if vision:message+='. Close other JARVIS or Freefall sessions before starting.'
-        raise RuntimeError(message)
+    if not vision:
+        idle=u.gpu()['vram_mib']
+        if idle is None or idle>1200:
+            raise RuntimeError('GPU memory telemetry missing or other model servers are active')
     profile=tuning(performance) if performance else None
     cache=Path(ssd_cache_dir).resolve() if ssd_cache_dir else root/'jarvis-cache'
     settings={**(profile['settings'] if profile else {}),**(config or {})}
+    if vision:settings['--cache-ram']='256'
     source=validate_model(root,model) if model is not None else root/MODEL
     if vision:
         if model is not None or stage or depth or prompt_lookup:

@@ -12,6 +12,7 @@ phrase. Say “Freefall off” to return to normal JARVIS mode. Say “voice on�
 “voice off” to change spoken replies. Text replies appear in the floating window.
 The window shows responses and action approvals. It never shows a live transcript.
 Drag its title to move it. Close the window to hide it until the next response.
+Right-click the title to quit JARVIS. Ctrl+C in its terminal also stops it.
 
 Freefall can interact with the screen while enabled. Its safety gate can ask for
 approval in the floating window. Say “yes” or “no” while an approval is pending,
@@ -19,9 +20,11 @@ or use the buttons. Press Escape twice within one second to stop Freefall input.
 JARVIS keeps listening for mode commands while Freefall runs.
 
 The local Qwen model and its vision projector are loaded once by JARVIS. The
-screen agent and normal JARVIS requests share that server. Close any separately
-running Freefall Local or JARVIS instance before starting this version if GPU
-memory or the server ports are in use. No model download is performed here.
+screen agent and normal JARVIS requests share that server. Startup selects free
+local ports and reduces GPU layers when memory is occupied. It can fall back to
+CPU, which is slower. Stop an older JARVIS instance before the first start of
+this revision so both versions do not listen to the microphone. No model download
+is performed here.
 
 Use `-Dashboard` to open the browser dashboard. Use `-NoFreefall` to start the
 original JARVIS model and interface. Set `-Workspace` to select a different project.

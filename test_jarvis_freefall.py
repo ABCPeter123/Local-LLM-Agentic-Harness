@@ -1,10 +1,12 @@
 import io
+import contextlib
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import threading
+import socket
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,6 +15,7 @@ import engine
 from jarvis_freefall import FreefallMode, control_command
 from jarvis_speech_gate import FastForegroundCapture
 from jarvis_ui import Hub
+from jarvis_instance import InstanceLock
 
 
 class Overlay:
@@ -23,6 +26,30 @@ class Overlay:
 
 
 class FreefallTests(unittest.TestCase):
+    def test_instance_lock_and_port_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with InstanceLock(tmp) as first:
+                self.assertTrue(first)
+                with InstanceLock(tmp) as second:self.assertFalse(second)
+            with InstanceLock(tmp) as again:self.assertTrue(again)
+        with socket.socket() as occupied:
+            occupied.bind(('127.0.0.1',0))
+            port=occupied.getsockname()[1]
+            self.assertNotEqual(engine.available_port(port),port)
+
+    def test_vision_retries_with_fewer_layers(self):
+        attempts=[]
+        @contextlib.contextmanager
+        def factory(root,port,**options):
+            attempts.append(options['layers'])
+            if options['layers']:raise engine.ContextMemoryError('allocation failed')
+            yield 'ready'
+        with patch.object(engine,'vision_gpu_layers',return_value=4):
+            with engine.context_server(Path('.'),context_size='8192',factory=factory,
+                                       vision=True,layers=22) as api:
+                self.assertEqual(api,'ready')
+        self.assertEqual(attempts,[4,2,0])
+
     def test_shared_server_uses_local_vision_assets(self):
         class Process:
             def __init__(self):self.stopped=False

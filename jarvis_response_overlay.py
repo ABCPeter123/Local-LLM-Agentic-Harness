@@ -59,6 +59,7 @@ class ResponseOverlay:
                 elif row.get('kind')=='voice':
                     answer=self.hub.freefall_control('voice on' if row.get('enabled') else 'voice off')
                     if answer:self.hub.present_control(answer)
+                elif row.get('kind')=='quit':self.hub.shutdown()
         except (OSError, ValueError):pass
         finally:proc.stdout.close()
 
@@ -87,7 +88,7 @@ class ResponseOverlay:
 
 def window(state_path):
     import tkinter as tk
-    from tkinter import ttk
+    from tkinter import ttk,messagebox
 
     root=tk.Tk()
     root.withdraw()
@@ -136,6 +137,12 @@ def window(state_path):
     voice=tk.Button(header,text='Voice off',command=toggle_voice,bg='#202936',fg='#c6d0dc',
                     relief='flat',activebackground='#303c4c',takefocus=False)
     voice.pack(side='right')
+    menu=tk.Menu(root,tearoff=False)
+    def quit_jarvis():
+        if messagebox.askyesno('JARVIS','Quit JARVIS?',parent=root):send({'kind':'quit'})
+    menu.add_command(label='Quit JARVIS',command=quit_jarvis)
+    def show_menu(event):menu.tk_popup(event.x_root,event.y_root)
+    header.bind('<Button-3>',show_menu);title.bind('<Button-3>',show_menu)
     drag={}
     def begin(event):drag.update(x=event.x_root-root.winfo_x(),y=event.y_root-root.winfo_y())
     def move(event):

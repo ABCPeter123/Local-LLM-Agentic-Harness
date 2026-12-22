@@ -131,7 +131,7 @@ async def run(request):
         provider=f"openai-compatible:{ALIAS}", decider="local", stt="off",
         data_dir=str(STATE / "brain"), runs_dir=str(STATE / "runs"),
         app_notes=False, max_tokens=600, max_seconds=300,
-        max_edge=1280, fps=2.0, reasoning_effort="none",
+        max_edge=min(1280,max(512,int(request.get('max_edge',1280)))), fps=2.0, reasoning_effort="none",
         key_envs={"openai-compatible": ["FREEFALL_LOCAL_KEY"]},
     )
     cfg.base_urls["openai-compatible"] = f"http://127.0.0.1:{port}/v1"

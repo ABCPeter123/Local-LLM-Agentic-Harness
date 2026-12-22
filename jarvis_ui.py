@@ -106,8 +106,11 @@ class Hub:
                 except OSError:pass
     def state(self,**changes):
         with self.lock:
+            previous_engine=self.engine
             for key,value in changes.items():setattr(self,key,value)
             self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
+            if self.response_overlay and self.engine=='ready' and previous_engine!='ready':
+                self.response_overlay.publish('JARVIS is ready. Say “Hey Jarvis, turn on Freefall.”')
     def snapshot(self,after,compact=False):
         with self.lock:
             return {'mobile_access':bool(getattr(self,'mobile_access',False)),'version':VERSION,'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
@@ -234,6 +237,11 @@ class Hub:
             self.live_dashboard.transition('stopping',self.stage)
             if self.speech:self.speech.begin(False)
             self.event('phase',{'name':self.stage})
+
+    def shutdown(self):
+        with self.lock:
+            if self.current_job:self.current_job.cancel.set()
+            self.stop.set()
 
     def progress(self,kind,data):
         with self.lock:
@@ -903,6 +911,9 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                 if self.path=='/api/stop':
                     hub.stop_task()
                     return self.send(200,{'ok':True})
+                if self.path=='/api/shutdown':
+                    if mobile:return self.send(403,{'error':'Desktop access required'})
+                    self.send(200,{'ok':True});hub.shutdown();return
                 if self.path=='/api/resume':
                     with hub.lock:
                         saved=hub.recovery
@@ -1037,6 +1048,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                     job=None;delay=1;failures=0
                     continue
                 hub.event('notice',{'text':'Inference could not reconnect: '+str(exc)})
+                if hub.response_overlay:hub.response_overlay.publish('JARVIS could not start. '+str(exc))
                 hub.state(engine='error',stage='Inference unavailable')
                 while not hub.jobs.empty():
                     try:hub.finish(hub.jobs.get_nowait(),{'status':'incomplete','answer':'Model unavailable.'})
@@ -1046,6 +1058,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                 s in str(exc).lower() for s in ('telemetry','other model servers','temperature','cooldown','occupied','timed out'))
             if not started and not transient:
                 hub.event('notice',{'text':'Model failed to start: '+str(exc)})
+                if hub.response_overlay:hub.response_overlay.publish('JARVIS could not start. '+str(exc))
                 hub.state(engine='error')
                 while not hub.jobs.empty():
                     try:hub.finish(hub.jobs.get_nowait(),{'status':'incomplete','answer':'Model unavailable.'})
@@ -1070,6 +1083,23 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
 
 def serve(args,prepare,execute,server_factory,spoken):
     prepared=prepare(args)
+    if getattr(args,'freefall',False):
+        from jarvis_instance import InstanceLock
+        from engine import available_port
+        with InstanceLock(prepared[2]) as acquired:
+            if not acquired:
+                print('Integrated JARVIS is already running. Close its terminal before restarting.',flush=True)
+                return 2
+            old_port,old_ui=args.port,args.ui_port
+            args.port=available_port(args.port)
+            args.ui_port=available_port(args.ui_port)
+            if args.port!=old_port:print(f'Model port {old_port} is busy. Using {args.port}.',flush=True)
+            if args.ui_port!=old_ui:print(f'Dashboard port {old_ui} is busy. Using {args.ui_port}.',flush=True)
+            return _serve(args,prepared,execute,server_factory,spoken)
+    return _serve(args,prepared,execute,server_factory,spoken)
+
+
+def _serve(args,prepared,execute,server_factory,spoken):
     hub=Hub();hub.wake=args.wake_word;hub.workspace=prepared[0];voice=NativeVoice(hub,args)
     if getattr(args,'freefall',False):
         from jarvis_freefall import FreefallMode
@@ -1077,6 +1107,7 @@ def serve(args,prepare,execute,server_factory,spoken):
         hub.freefall=FreefallMode(prepared[2],allow_control=not args.read_only)
         hub.ack_enabled=False
         hub.response_overlay=ResponseOverlay(hub)
+        hub.response_overlay.publish('Starting JARVIS and loading local Qwen.')
     hub.prepared=prepared;hub.capability_options=args;hub.operation_log=prepared[2]/'operations.jsonl'
     hub.attach_chats(prepared[2])
     from jarvis_milestones import Milestones

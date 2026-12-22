@@ -67,8 +67,10 @@ class FreefallMode:
         key = job.chat_id or "default"
         with self.lock:
             history = list(self.history.get(key, []))
+        context=getattr(api,'profile',{}).get('settings',{}).get('--ctx-size','8192')
         request = {"text":job.text, "port":api.port, "api_key":api.key,
-                   "live":self.allow_control, "history":history}
+                   "live":self.allow_control, "history":history,
+                   "max_edge":768 if int(context)<=4096 else 1280}
         rows = queue.Queue()
         replies = []
         summary = error = outcome = ""
