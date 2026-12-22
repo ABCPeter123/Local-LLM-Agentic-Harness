@@ -29,7 +29,7 @@ class FreefallTests(unittest.TestCase):
     def test_screen_resolution_override(self):
         with patch.dict(os.environ,{},clear=False):
             os.environ.pop('JARVIS_FREEFALL_MAX_EDGE',None)
-            self.assertEqual(screen_max_edge(16384),1280)
+            self.assertEqual(screen_max_edge(16384),768)
             self.assertEqual(screen_max_edge(4096),768)
             os.environ['JARVIS_FREEFALL_MAX_EDGE']='768'
             self.assertEqual(screen_max_edge(16384),768)
@@ -127,6 +127,8 @@ class FreefallTests(unittest.TestCase):
         self.assertEqual(control_command('Turn on free fall mode'),'freefall_on')
         self.assertEqual(control_command('Turn on freeful mode'),'freefall_on')
         self.assertEqual(control_command('Can you turn on free fall mode, please?'),'freefall_on')
+        self.assertEqual(control_command('Hey Jarvis, run Freefall.'),'freefall_on')
+        self.assertEqual(control_command('Switch back to Jarvis'),'freefall_off')
         self.assertEqual(control_command('can you uh turn on free fall mode please?'),'freefall_on')
         self.assertEqual(control_command('Could you turn off Freefall mode, please?'),'freefall_off')
         self.assertIsNone(control_command('Can you explain how to turn on freefall mode?'))

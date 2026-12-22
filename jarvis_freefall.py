@@ -6,6 +6,7 @@ from pathlib import Path
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 
@@ -24,12 +25,14 @@ def control_command(text):
     if phrase in {"freefall on", "freefall mode on", "turn on freefall", "turn on freefall mode",
                   "turn freefall on", "turn freefall mode on", "switch on freefall", "switch on freefall mode",
                   "enable freefall", "enable freefall mode", "activate freefall", "activate freefall mode",
-                  "start freefall", "start freefall mode"}:
+                  "start freefall", "start freefall mode", "run freefall", "run freefall mode",
+                  "launch freefall", "enter freefall", "switch to freefall", "switch to freefall mode"}:
         return "freefall_on"
     if phrase in {"freefall off", "freefall mode off", "turn off freefall", "turn off freefall mode",
                   "turn freefall off", "turn freefall mode off", "switch off freefall", "switch off freefall mode",
                   "disable freefall", "disable freefall mode", "deactivate freefall mode",
-                  "stop freefall", "stop freefall mode"}:
+                  "stop freefall", "stop freefall mode", "exit freefall", "exit freefall mode",
+                  "switch back to jarvis", "return to jarvis", "normal jarvis mode"}:
         return "freefall_off"
     if phrase in {"voice on", "turn on voice", "turn your voice on", "turn on your voice",
                   "turn the voice on", "enable voice", "speak aloud", "unmute yourself"}:
@@ -55,7 +58,9 @@ def jarvis_system_prompt(prompt):
 def screen_max_edge(context):
     """Choose the screen image size independently of the model context."""
     value=os.environ.get('JARVIS_FREEFALL_MAX_EDGE')
-    if value is None:return 768 if int(context)<=4096 else 1280
+    # A full-size desktop can spend a minute in multimodal prefill on the
+    # laptop GPU before producing its first token. Start with a smaller frame.
+    if value is None:return 768
     try:edge=int(value)
     except ValueError as exc:raise ValueError('JARVIS_FREEFALL_MAX_EDGE must be an integer') from exc
     if not 512<=edge<=1280:raise ValueError('JARVIS_FREEFALL_MAX_EDGE must be between 512 and 1280')
@@ -95,8 +100,8 @@ class FreefallMode:
 
     def _run(self, api, job, hub):
         self.state.mkdir(parents=True, exist_ok=True)
-        python = os.environ.get("JARVIS_FREEFALL_PYTHON", r"C:\Users\a\AppData\Local\Programs\Python\Python313\python.exe")
-        checkout = os.environ.get("JARVIS_FREEFALL_CHECKOUT", r"E:\freefall")
+        python = os.environ.get("JARVIS_FREEFALL_PYTHON", sys.executable)
+        checkout = os.environ.get("JARVIS_FREEFALL_CHECKOUT", str(Path(__file__).resolve().parent / "vendor" / "freefall"))
         worker = Path(__file__).with_name("jarvis_freefall_worker.py")
         if not Path(python).is_file() or not (Path(checkout) / "src" / "freefall").is_dir():
             raise RuntimeError("Freefall Python or checkout is missing. Check the Freefall settings.")
@@ -154,6 +159,16 @@ class FreefallMode:
                         if hub.response_overlay:hub.response_overlay.publish("\n\n".join(replies))
                     elif kind == "summary":summary = str(row.get("text", ""))
                     elif kind == "error":error = str(row.get("text", "Freefall failed."))
+                    elif kind == "status":
+                        message=str(row.get('text', 'Freefall working'))[:160]
+                        if hasattr(hub, 'state'):hub.state(stage=message)
+                        if hasattr(hub, 'progress'):
+                            if message.startswith('Freefall reading the screen'):
+                                hub.progress('model_start', {})
+                            elif message == 'Freefall generating a response':
+                                hub.progress('model_first_token', {})
+                    elif kind == "metrics" and hasattr(hub, 'progress'):
+                        hub.progress('model_metrics', row.get('data', {}))
                     elif kind == "outcome":outcome = str(row.get("status", ""))
                     elif kind == "confirm":
                         allowed = hub.approve_external("Freefall", "screen action",

@@ -14,7 +14,7 @@ async function api(path, data, signal) {
   const options={headers:{'X-Jarvis-Token':token},signal};
   if(data!==undefined){options.method='POST';options.headers['Content-Type']='application/json';options.body=JSON.stringify(data);}
   const response=await fetch(path,options), result=await response.json();
-  if(!response.ok)throw new Error(result.error || 'Request failed');
+  if(!response.ok){const error=new Error(result.error || 'Request failed');error.status=response.status;throw error;}
   return result;
 }
 const paths={
@@ -402,6 +402,11 @@ function App(){
   const [picker,setPicker]=useState(false),[snapshot,setSnapshot]=useState(false);
   const [state,setState]=useState({engine:'loading'}),[log,setLog]=useState({notices:[]}),
     [error,setError]=useState(''),[connected,setConnected]=useState(false);
+  const [connectionLost,setConnectionLost]=useState(false);
+  useEffect(()=>{
+    document.documentElement.dataset.jarvisMode=state.freefall?'freefall':'normal';
+    return()=>{delete document.documentElement.dataset.jarvisMode;};
+  },[state.freefall]);
   const [browserSpeaking,setBrowserSpeaking]=useState(false);
   const [mobileSpeak,setMobileSpeak]=useState(false),mobileSpeakRef=useRef(false);
   const [view,setView]=useState({id:null,rows:[],items:[],before:null,next:null});
@@ -479,7 +484,7 @@ function App(){
       api('/api/phone/warmup',{}).catch(()=>{});
   },[state.mobile_access,state.mobile_mic_available]);
   useEffect(()=>{
-    let alive=true,timer,first=true,interval=1000;
+    let alive=true,timer,first=true,interval=1000,failures=0;
     async function poll(){
       try{
         const s=await api('/api/events?after='+cursor.current);
@@ -507,9 +512,24 @@ function App(){
         }
         if(s.events.length)setLog(old=>reduceEvents(old,s.events));
         cursor.current=s.last_id;first=false;voiceReplies.current=s.mobile_access?mobileSpeakRef.current:!!s.speak_replies;
+          failures=0;setConnectionLost(false);
           setState(s);setConnected(true);interval=s.speaking||s.voice==='hearing'?110:
             s.mobile_access&&phoneVoice.isWaiting()?200:s.busy?500:['listening','waiting'].includes(s.voice)?250:750;
-      }catch(_){if(alive)setConnected(false);}
+      }catch(error){
+        if(!alive)return;
+        if(++failures>=3){setConnected(false);setConnectionLost(true);}
+        // A restarted server has a new session token. Reload only when the
+        // server actually serves a different token.
+        if(error.status===403)try{
+          const page=await fetch('/',{cache:'no-store'});
+          if(page.ok){
+            const doc=new DOMParser().parseFromString(await page.text(),'text/html');
+            const fresh=doc.querySelector('meta[name="jarvis-token"]')?.content;
+            if(fresh&&fresh!==token){window.location.reload();return;}
+          }
+        }catch(_){}
+        interval=1000;
+      }
       if(alive)timer=setTimeout(poll,interval);
     }
     poll();return()=>{alive=false;clearTimeout(timer);stopAudio();};
@@ -560,14 +580,16 @@ function App(){
   ];
   return <>
     <OrbWorkspace state={{...state,speak_replies:state.mobile_access?mobileSpeak:state.speak_replies,speaking:state.speaking||browserSpeaking||phoneVoice.phase==='speaking'}} items={panels} submit={text=>{if(state.mobile_access)phoneVoice.stop();submit(text);}} voiceAction={voiceAction}
-      phoneVoice={{...phoneVoice,start:()=>{stopAudio();phoneVoice.start();}}} connected={connected}
+      phoneVoice={{...phoneVoice,start:()=>{stopAudio();phoneVoice.start();}}} connected={connected} disconnected={connectionLost}
       onMute={()=>{if(state.mobile_access){const next=!mobileSpeakRef.current;mobileSpeakRef.current=next;setMobileSpeak(next);if(!next)stopAudio();}
         else act('/api/speech',{enabled:!state.speak_replies});}}
       audioControls={<div className="panel-stack"><VoicePanel state={state} act={act}/><VoiceControls state={state} act={act}/></div>}/>
-    <Approval request={state.approval} act={act}/>
-    {snapshot&&<SaveSnapshot api={api} close={closeSnapshot}/>}
-    {picker&&<WorkspacePicker path={state.workspace} api={api} close={closePicker} select={selectWorkspace}/>}
-    {error&&<div className="toast" role="alert">{error}</div>}
+    {!connectionLost&&<>
+      <Approval request={state.approval} act={act}/>
+      {snapshot&&<SaveSnapshot api={api} close={closeSnapshot}/>}
+      {picker&&<WorkspacePicker path={state.workspace} api={api} close={closePicker} select={selectWorkspace}/>}
+      {error&&<div className="toast" role="alert">{error}</div>}
+    </>}
   </>;
 }
 createRoot(document.getElementById('root')).render(<App/>);

@@ -1,6 +1,6 @@
 # K2 model testing
 
-JARVIS still defaults to Qwen. To try the installed K2 Horizon model with prompt lookup, close any running JARVIS session first, then run
+JARVIS still defaults to Qwen. Freefall needs the Qwen vision model. Selecting K2 starts standard JARVIS without Freefall. To try K2 with prompt lookup, close any running JARVIS session first, then run
 
 ```powershell
 Set-Location E:\LocalAI\Local-LLM-Agentic-Harness

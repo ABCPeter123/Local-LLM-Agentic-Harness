@@ -5,9 +5,22 @@ import {loadWindowPosition,saveWindowPosition} from './window_layout.js';
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(v,Math.max(lo,hi)));
 const narrowQuery='(max-width: 700px), (pointer: coarse) and (max-height: 600px)';
 
-function OrbCanvas({mode,level}){
-  const canvas=useRef(null),signal=useRef({mode,level});
-  signal.current={mode,level};
+const orbColors={
+  normal:{glow:'255,119,27',halo:'255,94,10',ring:'255,137,49',tick:'255,151,63',
+    arc:'255,159,65',light:'255,215,147',mid:'255,125,32',dark:'131,44,4',
+    edge:'255,100,10',wave:'255,173,83',particle:'255,192,105',shadow:'#ff8a28'},
+  freefall:{glow:'52,132,255',halo:'35,102,245',ring:'74,144,255',tick:'86,161,255',
+    arc:'105,175,255',light:'188,224,255',mid:'62,135,255',dark:'20,48,128',
+    edge:'47,106,255',wave:'115,185,255',particle:'153,205,255',shadow:'#438cff'},
+  offline:{glow:'115,15,25',halo:'88,9,20',ring:'116,20,27',tick:'139,28,36',
+    arc:'130,24,34',light:'176,49,51',mid:'112,18,28',dark:'45,4,12',
+    edge:'84,9,19',wave:'158,34,43',particle:'170,45,48',shadow:'#70131c'}
+};
+const rgba=(rgb,alpha)=>'rgba('+rgb+','+alpha+')';
+
+function OrbCanvas({mode,level,theme,offline}){
+  const canvas=useRef(null),signal=useRef({mode,level,theme,offline});
+  signal.current={mode,level,theme,offline};
   useEffect(()=>{
     const el=canvas.current,ctx=el.getContext('2d');
     if(!ctx)return;
@@ -23,38 +36,40 @@ function OrbCanvas({mode,level}){
       raf=requestAnimationFrame(draw);
       if(!size||document.hidden||time-last<(reduced.matches?100:25))return;
       last=time;
-      const {mode,level}=signal.current,t=reduced.matches?0:time*.001;
+      const {mode,level,theme,offline}=signal.current,t=reduced.matches?0:time*.001;
+      const ink=orbColors[offline?'offline':theme]||orbColors.normal;
+      const pulse=offline?(.75+.20*Math.sin(t*2.8)):1;
       const target=mode==='speaking'?.68+.23*Math.sin(t*13)*Math.sin(t*7):
         mode==='listening'?Math.max(.25,Math.min(1,level||0)):mode==='working'?.45:.12;
       power+=(target-power)*.23;
       const c=size/2,r=size*.265,phase=t*.32;
       ctx.setTransform(scale,0,0,scale,0,0);ctx.clearRect(0,0,size,size);
       const glow=ctx.createRadialGradient(c,c,0,c,c,size*.49);
-      glow.addColorStop(0,'rgba(255,119,27,'+(.19+power*.17)+')');
-      glow.addColorStop(.48,'rgba(255,94,10,.19)');glow.addColorStop(1,'rgba(255,80,0,0)');
+      glow.addColorStop(0,rgba(ink.glow,(.19+power*.17)*pulse));
+      glow.addColorStop(.48,rgba(ink.halo,.19*pulse));glow.addColorStop(1,rgba(ink.halo,0));
       ctx.fillStyle=glow;ctx.fillRect(0,0,size,size);
       ctx.save();ctx.translate(c,c);
-      for(let ring=0;ring<3;ring++){
+      for(let ring=0;!offline&&ring<3;ring++){
         const rr=size*(.37+ring*.037);
         ctx.beginPath();ctx.arc(0,0,rr,0,Math.PI*2);
-        ctx.strokeStyle='rgba(255,137,49,'+(.09-ring*.018)+')';ctx.lineWidth=1;ctx.stroke();
+        ctx.strokeStyle=rgba(ink.ring,.09-ring*.018);ctx.lineWidth=1;ctx.stroke();
         const count=ring===0?100:60;
         for(let i=0;i<count;i++){
           const a=i/count*Math.PI*2+phase*(ring%2?-.35:.25);
           const len=i%5===0?4:1.4;
           ctx.beginPath();ctx.moveTo(Math.cos(a)*rr,Math.sin(a)*rr);
           ctx.lineTo(Math.cos(a)*(rr+len),Math.sin(a)*(rr+len));
-          ctx.strokeStyle='rgba(255,151,63,'+(i%5===0?.36:.16)+')';ctx.stroke();
+          ctx.strokeStyle=rgba(ink.tick,i%5===0?.36:.16);ctx.stroke();
         }
       }
-      for(let i=0;i<4;i++){
+      for(let i=0;!offline&&i<4;i++){
         ctx.beginPath();ctx.arc(0,0,size*(.395+i%2*.035),phase*.5+i*1.57,phase*.5+i*1.57+.5);
-        ctx.strokeStyle='rgba(255,159,65,.64)';ctx.lineWidth=1.5;ctx.stroke();
+        ctx.strokeStyle=rgba(ink.arc,.64);ctx.lineWidth=1.5;ctx.stroke();
       }
       ctx.restore();
       const core=ctx.createRadialGradient(c-r*.23,c-r*.27,r*.02,c,c,r*1.12);
-      core.addColorStop(0,'rgba(255,215,147,.54)');core.addColorStop(.22,'rgba(255,125,32,.42)');
-      core.addColorStop(.7,'rgba(131,44,4,.23)');core.addColorStop(1,'rgba(255,100,10,.07)');
+      core.addColorStop(0,rgba(ink.light,.54*pulse));core.addColorStop(.22,rgba(ink.mid,.42*pulse));
+      core.addColorStop(.7,rgba(ink.dark,.23*pulse));core.addColorStop(1,rgba(ink.edge,.07*pulse));
       ctx.beginPath();ctx.arc(c,c,r*1.08,0,Math.PI*2);ctx.fillStyle=core;ctx.fill();
       function project(lat,lon){
         const base=.015+power*.025;
@@ -86,25 +101,34 @@ function OrbCanvas({mode,level}){
         strand(pts);
       }
       strands.forEach((path,i)=>{
-        ctx.strokeStyle='rgba(255,'+(121+i*12)+',57,'+(.12+i*.105)+')';
+        const rgb=offline?ink.mid:theme==='freefall'?[65+i*10,135+i*14,255].join(','):[255,121+i*12,57].join(',');
+        ctx.strokeStyle=rgba(rgb,(.12+i*.105)*pulse);
         ctx.lineWidth=i>2?.9:.55;ctx.stroke(path);
       });
-      if(mode==='speaking'){
+      if(offline){
+        // Brightness ripples travel through the orb without moving the window.
+        for(let i=0;i<3;i++){
+          const cycle=reduced.matches?i/3:(t*.38+i/3)%1;
+          ctx.beginPath();ctx.arc(c,c,r*(.12+cycle*.87),0,Math.PI*2);
+          ctx.strokeStyle=rgba(ink.wave,.28*Math.sin(cycle*Math.PI)*pulse);
+          ctx.lineWidth=2;ctx.stroke();
+        }
+      }else if(mode==='speaking'){
         for(let i=0;i<3;i++){
           const cycle=reduced.matches?i/3:(t*1.35+i/3)%1;
           const radius=r*(.48+cycle*.56);
           ctx.beginPath();ctx.arc(c,c,radius,0,Math.PI*2);
-          ctx.strokeStyle='rgba(255,173,83,'+(.36*Math.sin(cycle*Math.PI))+')';
+          ctx.strokeStyle=rgba(ink.wave,.36*Math.sin(cycle*Math.PI));
           ctx.lineWidth=1.3;ctx.stroke();
         }
       }
-      ctx.shadowColor='#ff8a28';ctx.shadowBlur=9;
+      ctx.shadowColor=ink.shadow;ctx.shadowBlur=9;
       for(let i=0;i<115;i++){
         const lat=Math.asin(2*((i*.61803398875)%1)-1),lon=i*2.39996323;
         const p=project(lat,lon);
         if(p[2]<0)continue;
         ctx.beginPath();ctx.arc(p[0],p[1],.55+Math.max(0,p[2])*1.15,0,Math.PI*2);
-        ctx.fillStyle='rgba(255,192,105,'+(.28+Math.max(0,p[2])*.62)+')';ctx.fill();
+        ctx.fillStyle=rgba(ink.particle,(.28+Math.max(0,p[2])*.62)*pulse);ctx.fill();
       }
       ctx.shadowBlur=0;
     }
@@ -175,14 +199,14 @@ function FloatingPanel({item,index,focus,close,report,scope,mobile,persistent}){
 function Tether({rects}){
   const cx=window.innerWidth*.5,cy=window.innerHeight*.46;
   return <svg className="tethers" width="100%" height="100%" aria-hidden="true">
-    <defs><linearGradient id="tether-glow"><stop stopColor="#ff7b1c" stopOpacity=".65"/>
-      <stop offset="1" stopColor="#ffba69" stopOpacity=".2"/></linearGradient></defs>
+    <defs><linearGradient id="tether-glow"><stop stopColor="var(--jarvis-accent)" stopOpacity=".65"/>
+      <stop offset="1" stopColor="var(--jarvis-accent)" stopOpacity=".2"/></linearGradient></defs>
     {Object.entries(rects).map(([id,r])=>{
       const right=r.x+r.w/2>cx,tx=right?r.x:r.x+r.w,ty=r.y+28;
       const sx=cx+(right?1:-1)*Math.min(75,window.innerWidth*.08);
       return <g key={id}><path d={'M '+sx+' '+cy+' C '+(sx+(right?70:-70))+' '+cy+' '+(tx+(right?-55:55))+' '+ty+' '+tx+' '+ty}
         stroke="url(#tether-glow)" strokeWidth="1.2" fill="none" strokeDasharray="4 5"/>
-        <circle cx={tx} cy={ty} r="3" fill="#ff9b42"/></g>;
+        <circle cx={tx} cy={ty} r="3" fill="var(--jarvis-accent)"/></g>;
     })}
   </svg>;
 }
@@ -196,17 +220,17 @@ export function Chart({item}){
     <svg viewBox="0 0 370 225" role="img" aria-label={item.title}>
       {[0,1,2,3,4].map(i=><g key={i}><line x1="40" x2="356" y1={28+i*40.5} y2={28+i*40.5} stroke="#6d4127" strokeOpacity=".6"/>
         <text x="35" y={32+i*40.5} textAnchor="end">{Number((max-i*range/4).toPrecision(3))}</text></g>)}
-      <line x1="40" x2="356" y1={y(0)} y2={y(0)} stroke="#ffb66b"/>
-      {item.kind==='line'?<polyline points={points} fill="none" stroke="#ff9a42" strokeWidth="2.4" strokeLinejoin="round"/>:
+      <line x1="40" x2="356" y1={y(0)} y2={y(0)} stroke="var(--jarvis-accent)"/>
+      {item.kind==='line'?<polyline points={points} fill="none" stroke="var(--jarvis-accent)" strokeWidth="2.4" strokeLinejoin="round"/>:
         values.map((v,i)=><rect key={i} x={x(i)-Math.min(20,100/n)} y={Math.min(y(v),y(0))}
-          width={Math.min(40,200/n)} height={Math.max(1,Math.abs(y(v)-y(0)))} rx="2" fill="#f28a35"/>)}
+          width={Math.min(40,200/n)} height={Math.max(1,Math.abs(y(v)-y(0)))} rx="2" fill="var(--jarvis-accent)"/>)}
       {labels.map((label,i)=>n<=10?<text key={i} x={x(i)} y="211" textAnchor="middle">{label.slice(0,8)}</text>:null)}
     </svg>
     <details><summary>Data values</summary><table><tbody>{labels.map((label,i)=><tr key={i}><td>{label}</td><td>{values[i]}</td></tr>)}</tbody></table></details>
   </div>;
 }
 
-export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connected,onMute,audioControls}){
+export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connected,disconnected,onMute,audioControls}){
   const workspace=useRef(null);
   const [narrow,setMobile]=useState(()=>window.matchMedia(narrowQuery).matches);
   const phone=!!state.mobile_access,mobile=phone||narrow;
@@ -256,7 +280,10 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
   },[items]);
   const chatOpen=open.includes('chat');
   const toggleChat=()=>chatOpen?close('chat'):show('chat');
-  const canSend=(!state.busy||state.stopping)&&!state.pending_prompt;
+  const modeSwitch=!state.mobile_access&&((/\b(?:free\s*fall|freeful)\b/i.test(text)&&
+    /\b(?:on|off|enable|disable|activate|deactivate|start|stop|run|launch|enter|exit|switch)\b/i.test(text))||
+    /\b(?:switch back to|return to|normal)\s+jarvis\b/i.test(text));
+  const canSend=(!state.busy||state.stopping||modeSwitch)&&!state.pending_prompt;
   function send(){if(canSend&&text.trim()){submit(text.trim());setText('');show('chat');}}
   const mode=phone?(phoneVoice.phase==='speaking'?'speaking':phoneVoice.phase==='listening'?'listening':
     ['transcribing','thinking'].includes(phoneVoice.phase)||state.busy?'working':'idle'):
@@ -265,12 +292,19 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
     phone&&phoneVoice.phase==='transcribing'?'Transcribing':mode==='speaking'?'Speaking':
     mode==='listening'?'Listening':mode==='working'?'Working':
     !connected?'Disconnected':phone?'Standing by':state.voice==='off'?'Microphone off':'Standing by';
-  return <div ref={workspace} className={'orb-workspace'+(mobile?' mobile-layout':'')+(phone?' phone-chat-layout':'')+(phone&&chatOpen?' phone-chat-open':'')} >
+  if(disconnected)return <div ref={workspace} className="orb-workspace offline-workspace" data-connection="offline">
+    <div className="orb-stage offline-stage" aria-label="JARVIS disconnected">
+      <div className="orb-trigger"><OrbCanvas mode="idle" level={0} theme="offline" offline/></div>
+    </div>
+    <span className="screen-reader-only" role="status">JARVIS disconnected. Reconnecting.</span>
+  </div>;
+  const theme=state.freefall?'freefall':'normal';
+  return <div ref={workspace} className={'orb-workspace'+(state.freefall?' freefall-workspace':'')+(mobile?' mobile-layout':'')+(phone?' phone-chat-layout':'')+(phone&&chatOpen?' phone-chat-open':'')} >
     <div className="ambient-grid" aria-hidden="true"/>
     <Tether rects={rects}/>
     <div className={'orb-stage '+mode}>
       <button className="orb-trigger" onClick={toggleChat} aria-label={phone?(chatOpen?'Close current chat':'Open current chat'):'Toggle current chat'} aria-expanded={chatOpen}>
-        <OrbCanvas mode={mode} level={state.level}/>
+        <OrbCanvas mode={mode} level={state.level} theme={theme}/>
       </button>
       <div className="orb-status" role="status" aria-live="polite"><i className={mode}/><span>J.A.R.V.I.S.</span><small>{status}</small></div>
     </div>

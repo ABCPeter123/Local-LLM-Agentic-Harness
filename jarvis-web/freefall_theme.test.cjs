@@ -1,0 +1,68 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const http=require('node:http');
+const path=require('node:path');
+const {chromium}=require('playwright-core');
+
+function browserOptions(){
+  if(process.env.JARVIS_BROWSER_EXECUTABLE)return {executablePath:process.env.JARVIS_BROWSER_EXECUTABLE};
+  for(const root of [process.env.ProgramFiles,process.env['ProgramFiles(x86)'],process.env.LOCALAPPDATA].filter(Boolean))
+    for(const name of ['Google/Chrome/Application/chrome.exe','Microsoft/Edge/Application/msedge.exe']){
+      const executablePath=path.join(root,name);
+      if(fs.existsSync(executablePath))return {executablePath};
+    }
+  return {};
+}
+
+test('normal, Freefall, disconnected and reconnected views',async()=>{
+  const root=path.resolve(__dirname,'..');
+  let freefall=false,online=true;
+  const files={'/':['jarvis_ui.html','text/html'],'/app.js':['jarvis_react.js','text/javascript'],
+    '/app.css':['jarvis_react.css','text/css'],'/favicon.svg':['jarvis_favicon.svg','image/svg+xml']};
+  const server=http.createServer((req,res)=>{
+    const url=new URL(req.url,'http://localhost');
+    if(url.pathname==='/api/events'){
+      res.writeHead(online?200:503,{'Content-Type':'application/json'});
+      res.end(JSON.stringify(online?{engine:'ready',voice:'off',events:[],last_id:0,
+        freefall,mobile_access:false}:{error:'Disconnected'}));return;
+    }
+    const file=files[url.pathname];
+    if(!file){res.writeHead(404);res.end();return;}
+    res.writeHead(200,{'Content-Type':file[1]});
+    res.end(fs.readFileSync(path.join(root,file[0]),'utf8').replace('__JARVIS_TOKEN__','test'));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  let browser;
+  try{
+    browser=await chromium.launch({...browserOptions(),headless:true});
+    const page=await browser.newPage({viewport:{width:1200,height:800}});
+    const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await page.goto('http://127.0.0.1:'+server.address().port);
+    await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='normal');
+    assert.equal(await page.locator('.command-dock').count(),1);
+    freefall=true;
+    await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='freefall');
+    assert.equal(await page.locator('.freefall-workspace').count(),1);
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement)
+      .getPropertyValue('--jarvis-accent').trim()),'#68aaff');
+    await page.waitForFunction(()=>{
+      const rgb=getComputedStyle(document.querySelector('.dock-input')).backgroundColor.match(/[\d.]+/g).map(Number);
+      return rgb[2]>rgb[0];
+    });
+    await page.waitForTimeout(850);
+    if(process.env.JARVIS_THEME_SCREENSHOTS)await page.screenshot({path:path.join(process.env.JARVIS_THEME_SCREENSHOTS,'freefall.png')});
+    online=false;
+    await page.locator('.offline-workspace').waitFor({timeout:10000});
+    assert.equal(await page.locator('.command-dock,.orbit-window,.tethers').count(),0);
+    assert.equal(await page.locator('.offline-stage canvas').count(),1);
+    if(process.env.JARVIS_THEME_SCREENSHOTS)await page.screenshot({path:path.join(process.env.JARVIS_THEME_SCREENSHOTS,'offline.png')});
+    online=true;freefall=false;
+    await page.locator('.command-dock').waitFor({timeout:10000});
+    await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='normal');
+    assert.deepEqual(errors,[]);
+  }finally{
+    if(browser)await browser.close();
+    await new Promise(resolve=>server.close(resolve));
+  }
+});

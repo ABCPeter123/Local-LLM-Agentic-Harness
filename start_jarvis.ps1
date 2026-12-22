@@ -13,6 +13,7 @@ param(
     [switch]$PromptLookup = $true,
     [switch]$NoFreefall,
     [switch]$Dashboard,
+    [switch]$NoDashboard,
     [string]$Data = "E:\workspace\jarvis-data"
 )
 $ErrorActionPreference = "Stop"
@@ -22,15 +23,18 @@ if ($K2) {
     if ($null -eq $GpuLayers) { $GpuLayers = 99 }
     if (-not $PSBoundParameters.ContainsKey("ContextSize")) { $ContextSize = "8192" }
 }
+if ($Model -and -not $NoFreefall) {
+    Write-Host "Freefall requires the standard Qwen vision model. Starting standard JARVIS."
+    $NoFreefall = $true
+}
 $arguments = @((Join-Path $PSScriptRoot "jarvis.py"), "--workspace", $Workspace,
     "--root", $Root, "--allow-commands", "--allow-web", "--allow-system-read")
 if (-not $NoFreefall -and -not $Text) {
-    if ($Model -or $K2) { throw "Use -NoFreefall with a custom model." }
     New-Item -ItemType Directory -Force -Path $Data | Out-Null
     $arguments += @("--freefall", "--state", (Join-Path $Data "state"),
         "--ssd-cache-dir", (Join-Path $Data "cache"))
-    if (-not $Dashboard) { $arguments += "--no-open" }
 }
+if ($NoDashboard -and -not $Dashboard) { $arguments += "--no-open" }
 if ($Text) { $arguments += "--text" }
 if ($Mobile -or $MobileAddress) { $arguments += "--mobile" }
 if ($MobileAddress) { $arguments += @("--mobile-address", $MobileAddress) }

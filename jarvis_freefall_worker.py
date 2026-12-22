@@ -10,7 +10,7 @@ import threading
 import traceback
 
 sys.dont_write_bytecode = True
-CHECKOUT = Path(os.environ.get("JARVIS_FREEFALL_CHECKOUT", r"E:\freefall"))
+CHECKOUT = Path(os.environ.get("JARVIS_FREEFALL_CHECKOUT", str(Path(__file__).resolve().parent / "vendor" / "freefall")))
 STATE = Path(os.environ["JARVIS_FREEFALL_STATE"])
 ALIAS = "local-agent"
 sys.path.insert(0, str(CHECKOUT / "src"))
@@ -30,7 +30,28 @@ async def run(request):
     from freefall.capture.gate import downscale
     from freefall.config import Config
     from freefall.brain import loop as brain_loop
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
     from jarvis_freefall import jarvis_system_prompt
+
+    # Distinguish multimodal prefill from the first generated text.
+    original_stream=OpenAICompatibleProvider.stream
+    async def reporting_stream(self,*args,**kwargs):
+        emit('status',text='Freefall reading the screen and preparing the model')
+        first=True
+        async for chunk in original_stream(self,*args,**kwargs):
+            if first:
+                first=False
+                emit('status',text='Freefall generating a response')
+            yield chunk
+        timing=self.timing
+        if timing.output_tokens and timing.output_tokens>1 and timing.first_token_at and timing.done_at:
+            seconds=timing.done_at-timing.first_token_at
+            if seconds>0:
+                emit('metrics',data={'tokens':timing.output_tokens,'predicted_n':timing.output_tokens,
+                    'predicted_ms':seconds*1000,'decode_tps':(timing.output_tokens-1)/seconds,
+                    'decode_estimated':True,'seconds':timing.done_at-timing.request_start,
+                    'prompt_n':timing.input_tokens,'final':True})
+    OpenAICompatibleProvider.stream=reporting_stream
 
     original_prompt=brain_loop.system_prompt
     def jarvis_prompt(*args,**kwargs):

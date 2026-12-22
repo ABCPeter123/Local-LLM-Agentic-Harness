@@ -1,5 +1,16 @@
 .orb-workspace{position:fixed;inset:0;overflow:hidden;background:
   radial-gradient(ellipse at 50% 45%,#301608 0%,#170e09 29%,#0d0a08 58%,#080706 100%);color:#f6e5d5}
+
+.freefall-workspace::before{content:"";position:absolute;inset:0;z-index:100;
+  pointer-events:none;background:radial-gradient(ellipse at center,transparent 20%,#428aff55 48%,transparent 68%);
+  animation:freefall-sweep .85s ease-out both}
+@keyframes freefall-sweep{from{transform:scale(.25);opacity:0}30%{opacity:1}
+  to{transform:scale(1.8);opacity:0}}
+.offline-workspace{background:radial-gradient(ellipse at center,#1c080c 0%,#0b0507 42%,#050304 100%)}
+.offline-stage{top:50%}
+.screen-reader-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;
+  clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(prefers-reduced-motion:reduce){.freefall-workspace::before{animation:none;display:none}}
 .ambient-grid{position:absolute;inset:0;pointer-events:none;opacity:.34;background-image:
   linear-gradient(#a9602522 1px,transparent 1px),linear-gradient(90deg,#a9602522 1px,transparent 1px);
   background-size:46px 46px;mask-image:radial-gradient(ellipse at 50% 46%,#000,transparent 69%)}

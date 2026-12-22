@@ -35,7 +35,8 @@ export function WorkspacePicker({path,api,close,select}) {
   </div>
 }
 
-const palette=['#eaa058','#f0c186','#f1d4a6','#56d7ad','#f3b968','#e385ae','#e6a158','#8ac991'];
+const palette=['var(--jarvis-chart-1)','var(--jarvis-chart-2)','var(--jarvis-chart-3)',
+  '#56d7ad','var(--jarvis-chart-4)','#e385ae','var(--jarvis-chart-1)','#8ac991'];
 function treeModel(entries){
   const root={path:'',name:'Workspace',directory:true,children:[],weight:0};
   const nodes=new Map([['',root]]);
@@ -81,9 +82,9 @@ export function FileMap({entries,inspect}) {
     <div className="visual-head"><div><div className="eyebrow">WORKSPACE MAP</div><strong>{node.path||'Workspace'}</strong></div>
       {focus&&<button className="subtle" onClick={back}>Up one level</button>}</div>
     <svg viewBox="0 0 320 320" className="sunburst" aria-label="Interactive file size map">
-      <circle cx="160" cy="160" r="151" fill="none" stroke="#5e4529" strokeDasharray="2 5"/>
+      <circle cx="160" cy="160" r="151" fill="none" stroke="var(--jarvis-accent)" strokeOpacity=".4" strokeDasharray="2 5"/>
       {slices.map((s,i)=><path key={i} d={sector(s.inner,s.outer,s.start+.002,s.end-.002)}
-        fill={s.color} opacity={s.sub ? .43+(s.shade%3)*.12 : .88} stroke="#25190b" strokeWidth="1.5"
+        fill={s.color} opacity={s.sub ? .43+(s.shade%3)*.12 : .88} stroke="var(--jarvis-accent)" strokeWidth="1.5"
         role={s.node.other?undefined:'button'} tabIndex={s.node.other?undefined:0}
         aria-label={s.node.path||s.node.name} onClick={()=>activate(s.node)}
         onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();activate(s.node);}}}>
@@ -128,7 +129,7 @@ export function GitGraph({git,selected,inspect}){
       <svg width={width} height={rows.length*64} aria-hidden="true">
         {links.map((l,i)=><path key={i} d={l.d} stroke={l.color} strokeWidth="2" fill="none" opacity=".8"/>)}
         {rows.map((r,i)=>{const n=byHash.get(r.hash);return <circle key={r.hash} cx={n.x} cy={n.y} r={selected===r.hash?6:4.5}
-          fill={palette[r.lane%palette.length]} stroke="#392610" strokeWidth="2"/>;})}
+          fill={palette[r.lane%palette.length]} stroke="var(--jarvis-accent)" strokeWidth="2"/>;})}
       </svg>
       <div className="git-rows">{rows.map(r=><button key={r.hash} className={'graph-row '+(selected===r.hash?'selected':'')} onClick={()=>inspect(r.hash)}>
         <strong>{r.subject}</strong><small>{r.short} · {r.author} · {r.date.slice(0,10)}</small>

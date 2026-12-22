@@ -26,7 +26,7 @@ export function LiveDashboard({state,act}){
   const live=state.live_dashboard||{},times=live.times||{},phase=live.phase||'idle';
   const running=live.status==='running',idle=!live.status||live.status==='idle';
   const model=sum(times,modelPhases),tools=sum(times,toolPhases),wait=Math.max(0,(live.elapsed||0)-model-tools);
-  const total=model+tools+wait||1,rate=state.metrics?.decode_tps??state.last_decode?.value;
+  const total=model+tools+wait||1,rate=running?(state.metrics?.decode_tps??null):state.last_decode?.value;
   const estimated=state.metrics?.decode_tps!=null?state.metrics.decode_estimated:state.last_decode?.estimated;
   const title=phaseNames[phase]||phase;
   return <div className="live-dashboard">
@@ -38,7 +38,7 @@ export function LiveDashboard({state,act}){
     {running&&<div className="live-action"><span>Current action</span>
       <strong>{live.action||title}</strong>{live.target&&<code title={live.target}>{live.target}</code>}
       <small>{duration(live.phase_seconds)} in this phase</small></div>}
-    <div className="live-stats"><div><span>Decode</span><strong>{typeof rate==='number'?rate.toFixed(1):'0.0'} <small>t/s</small></strong>
+    <div className="live-stats"><div><span>Decode</span><strong>{typeof rate==='number'?rate.toFixed(1):'—'} <small>t/s</small></strong>
       <em>{typeof rate==='number'?(estimated?'Estimated':'Last measured'):'No sample yet'}</em></div>
       <div><span>Model calls</span><strong>{state.model_calls||0}</strong><em>{state.tool_actions||0} tool calls</em></div></div>
     <RateChart samples={state.speed_history}/>

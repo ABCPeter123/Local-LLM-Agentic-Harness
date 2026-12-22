@@ -39,7 +39,7 @@ class LiveDashboard:
     def event(self,kind,data):
         if self.status!='running':return
         if kind=='model_start':self.transition('prefill','Processing prompt')
-        elif kind=='model_metrics' and data.get('tokens',0)>0:
+        elif kind=='model_first_token' or (kind=='model_metrics' and data.get('tokens',0)>0):
             if self.phase=='prefill':self.transition('decode','Generating response')
         elif kind=='tool_start':
             name=str(data.get('name','tool'))

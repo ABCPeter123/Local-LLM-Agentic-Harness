@@ -15,6 +15,14 @@ from jarvis_response_overlay import ResponseOverlay
 
 
 class ConversationTests(unittest.TestCase):
+    def test_text_mode_switch_interrupts_active_work(self):
+        hub=Hub();hub.freefall=FreefallMode('.')
+        job=hub.submit('Work on a file')
+        self.assertEqual(hub.interrupt_for_mode('Run Freefall'),'Freefall mode is on.')
+        self.assertTrue(job.stop_requested)
+        self.assertTrue(hub.freefall.enabled)
+        self.assertIsNone(hub.interrupt_for_mode('Explain how to run Freefall'))
+
     def test_polite_activation_routes_next_turn_to_freefall(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

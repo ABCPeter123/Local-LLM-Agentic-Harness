@@ -234,6 +234,15 @@ class Hub:
                     pending.result={'status':'incomplete','answer':str(exc)};pending.done.set()
                     self.event('notice',{'text':'Could not start the new prompt: '+str(exc)})
 
+    def interrupt_for_mode(self,text):
+        """Allow an explicit mode switch to interrupt work from the command center."""
+        if not self.freefall or not isinstance(text,str) or len(text)>12000:return None
+        from jarvis_freefall import control_command
+        if control_command(text) not in ('freefall_on','freefall_off'):return None
+        with self.lock:
+            if not self.busy:return None
+            return self.freefall_control(text)
+
     def freefall_control(self,text):
         if not self.freefall:return None
         from jarvis_freefall import control_command
@@ -1011,6 +1020,11 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                     if ident is not None and (not isinstance(ident,str) or len(ident)!=32 or
                                                any(c not in '0123456789abcdef' for c in ident)):
                         raise ValueError('Invalid request ID')
+                    if not mobile:
+                        answer=hub.interrupt_for_mode(data.get('text'))
+                        if answer is not None:
+                            hub.present_control(answer)
+                            return self.send(200,{'ok':True})
                     if mobile and data.get('source')=='phone':
                         if ident is None:raise ValueError('Invalid voice request ID')
                         hub.submit(data.get('text'),'phone',request_id=ident)
