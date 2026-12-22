@@ -1,10 +1,14 @@
 """Read OpenAI-compatible chat events from the local inference server."""
 import json
+import contextlib
+import http.client
 import queue
+import socket
 import threading
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 
 
 def speed_metrics(count,elapsed,timings=None,first_output=None):
@@ -30,16 +34,22 @@ def completed_speed_metrics(count,elapsed,timings=None,first_output=None):
 def stream_chat(port, key, path, data, timeout=300, on_delta=None):
     if not on_delta:return _stream_chat(port,key,path,data,timeout,None)
     messages=queue.Queue();stopped=threading.Event();started=time.monotonic();last_count=0
+    abort_lock=threading.Lock();abort=[None];complete=False
+    def register_abort(callback):
+        with abort_lock:
+            abort[0]=callback
+            if stopped.is_set():callback()
     def forward(*args):
         if stopped.is_set():raise RuntimeError('Stream cancelled')
         messages.put(('delta',args))
+    forward.register_abort=register_abort
     def worker():
         try:messages.put(('result',_stream_chat(port,key,path,data,timeout,forward)))
         except Exception as exc:messages.put(('error',exc))
     threading.Thread(target=worker,daemon=True).start()
     try:
         while True:
-            try:kind,value=messages.get(timeout=.5)
+            try:kind,value=messages.get(timeout=.15)
             except queue.Empty:
                 # The callback also checks task cancellation during a slow prompt.
                 on_delta(last_count,max(.001,time.monotonic()-started),'',{'heartbeat':True})
@@ -47,8 +57,36 @@ def stream_chat(port, key, path, data, timeout=300, on_delta=None):
             if kind=='delta':
                 last_count=value[0];on_delta(*value)
             elif kind=='error':raise value
-            else:return value
-    finally:stopped.set()
+            else:
+                complete=True
+                return value
+    finally:
+        with abort_lock:
+            stopped.set()
+            if not complete and abort[0]:abort[0]()
+
+
+@contextlib.contextmanager
+def open_stream(req,timeout,on_delta):
+    """Close the local connection even while the server is processing a prompt."""
+    if not on_delta or not hasattr(on_delta,'register_abort'):
+        with urllib.request.urlopen(req,timeout=timeout) as response:yield response
+        return
+    url=urllib.parse.urlsplit(req.full_url)
+    conn=http.client.HTTPConnection(url.hostname,url.port,timeout=timeout)
+    try:
+        conn.connect()
+        sock=conn.sock
+        def abort():
+            try:sock.shutdown(socket.SHUT_RDWR)
+            except OSError:pass
+        on_delta.register_abort(abort)
+        conn.request(req.get_method(),url.path,body=req.data,headers=dict(req.header_items()))
+        with conn.getresponse() as response:
+            if response.status>=400:
+                raise urllib.error.HTTPError(req.full_url,response.status,response.reason,response.headers,None)
+            yield response
+    finally:conn.close()
 
 
 def _stream_chat(port, key, path, data, timeout=300, on_delta=None):
@@ -57,7 +95,7 @@ def _stream_chat(port, key, path, data, timeout=300, on_delta=None):
         headers={'Content-Type':'application/json','Authorization':'Bearer '+key,'Accept':'text/event-stream'})
     started=time.monotonic(); last=started; first_output=None
     count=0; content=[]; calls={}; finish=None; usage={}; timings={}; announced=False
-    with urllib.request.urlopen(req,timeout=timeout) as response:
+    with open_stream(req,timeout,on_delta) as response:
         if 'application/json' in response.headers.get('Content-Type',''):
             result=json.load(response)
             if on_delta:

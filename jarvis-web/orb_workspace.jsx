@@ -256,7 +256,8 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
   },[items]);
   const chatOpen=open.includes('chat');
   const toggleChat=()=>chatOpen?close('chat'):show('chat');
-  function send(){if(!state.busy&&!state.recovery&&text.trim()){submit(text.trim());setText('');show('chat');}}
+  const canSend=(!state.busy||state.stopping)&&!state.pending_prompt;
+  function send(){if(canSend&&text.trim()){submit(text.trim());setText('');show('chat');}}
   const mode=phone?(phoneVoice.phase==='speaking'?'speaking':phoneVoice.phase==='listening'?'listening':
     ['transcribing','thinking'].includes(phoneVoice.phase)||state.busy?'working':'idle'):
     state.speaking?'speaking':state.voice==='hearing'?'listening':state.busy?'working':'idle';
@@ -310,7 +311,7 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
         {!phone&&<><button type="button" className="dock-mic" onClick={voiceAction} title="Talk to Jarvis" aria-label="Talk to Jarvis">◉</button>
         <button type="button" className="dock-audio-settings-button" onClick={()=>{setAudioMenu(!audioMenu);setMenu(false);}}
           aria-label="Audio settings" aria-expanded={audioMenu} title="Audio settings">⚙</button></>}
-        {(!phone||chatOpen)&&<button className="dock-send" disabled={!!state.busy||!!state.recovery||!text.trim()} aria-label="Send message">↑</button>}
+        {(!phone||chatOpen)&&<button className="dock-send" disabled={!canSend||!text.trim()} aria-label="Send message">↑</button>}
       </form>
     </div>
   </div>;

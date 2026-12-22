@@ -50,6 +50,6 @@ export function LiveDashboard({state,act}){
     </div>}
     {live.major&&<div className="live-major"><span>Latest milestone</span><strong>{live.major.label}</strong>
       {live.major.target&&<code title={live.major.target}>{live.major.target}</code>}</div>}
-    {running&&<button className="live-stop" onClick={()=>act('/api/stop',{})}>Stop and save</button>}
+    {running&&<button className="live-stop" disabled={state.stopping} onClick={()=>act('/api/stop',{})}>{state.stopping?'Stopping':'Stop'}</button>}
   </div>;
 }

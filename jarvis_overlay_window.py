@@ -44,7 +44,7 @@ def window(state_path):
     state_path=Path(state_path)
     try:position=json.loads(state_path.read_text(encoding='utf8')).get('position')
     except (OSError,ValueError,AttributeError):position=None
-    state={'freefall':False,'voice':False,'mic_muted':False}
+    state={'freefall':False,'voice':False,'mic_muted':False,'busy':False}
     pending=None
     response=''
     drag={}
@@ -79,6 +79,7 @@ def window(state_path):
         menu.add_command(label='Unmute microphone' if state['mic_muted'] else 'Mute microphone',
                          command=lambda:send({'kind':'mic','muted':not state['mic_muted']}))
         menu.add_command(label='Copy response',command=copy_text)
+        if state['busy']:menu.add_command(label='Stop task',command=lambda:send({'kind':'stop'}))
         menu.add_separator()
         menu.add_command(label='Turn Freefall off',command=lambda:send({'kind':'mode','enabled':False}))
         try:menu.tk_popup(event.x_root,event.y_root)
@@ -138,6 +139,15 @@ def window(state_path):
         root.deiconify()
         root.attributes('-topmost',True)
 
+    def mode_animation(step=0):
+        if not state['freefall']:return
+        canvas.delete('mode_accent')
+        width=max(1,canvas.winfo_width())
+        progress=min(1.,step/24)
+        y=max(2,canvas.winfo_height()-3)
+        canvas.create_line(7,y,max(8,(width-7)*progress),y,fill='#42a5ff',width=2,tags='mode_accent')
+        if step<24:root.after(25,lambda:mode_animation(step+1))
+
     incoming=queue.Queue()
     def read():
         try:
@@ -159,6 +169,9 @@ def window(state_path):
                 if kind=='hide' or not state['freefall']:
                     pending=None
                     root.withdraw()
+                elif kind=='mode_on':
+                    display('Jarvis is in Freefall mode.'+(' Microphone is muted.' if state['mic_muted'] else ' Conversation is active.'))
+                    root.after(40,mode_animation)
                 elif kind=='response':
                     pending=None
                     display(str(row.get('text','')))

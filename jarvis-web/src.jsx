@@ -300,7 +300,8 @@ function ChatWindow({state,view,act,moreChats,olderTurns,notices}){
       <button className="subtle" disabled={!state.recovery.can_resume} onClick={()=>act('/api/resume',{})}>Resume</button>
       <button className="subtle" onClick={()=>act('/api/discard',{})}>Discard</button></div>}
     {state.busy&&<div className="stop-row"><span>{state.mobile_access?'Working':state.stage||'Working'}</span>
-      <button className="subtle" onClick={()=>act('/api/stop',{})}>Stop and save</button></div>}
+      <button className="subtle" disabled={state.stopping} onClick={()=>act('/api/stop',{})}>{state.stopping?'Stopping':'Stop'}</button></div>}
+    {state.pending_prompt&&<div className="notice">Next prompt: {state.pending_prompt}</div>}
   </div>;
 }
 
@@ -515,7 +516,11 @@ function App(){
   },[speak,stopAudio,phoneVoice.onAnswer,phoneVoice.isActive,phoneVoice.isWaiting]);
   const act=useCallback(async(path,data)=>{
     if(path==='/api/speech'&&!data.enabled){voiceReplies.current=false;stopAudio();}
-    try{await api(path,data);}catch(e){report(e.message);}
+    if(path==='/api/stop'){stopAudio();setState(old=>({...old,stopping:true,stage:'Stopping'}));}
+    try{await api(path,data);}catch(e){
+      if(path==='/api/stop')setState(old=>({...old,stopping:false}));
+      report(e.message);
+    }
   },[report,stopAudio]);
   const closePicker=useCallback(()=>setPicker(false),[]);
   const closeSnapshot=useCallback(()=>setSnapshot(false),[]);

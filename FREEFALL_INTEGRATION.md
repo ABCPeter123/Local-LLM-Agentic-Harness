@@ -8,7 +8,9 @@ Set-Location E:\workspace\jarvis-freefall
 ```
 
 Say “Hey Jarvis, turn on Freefall.” A transparent, borderless text overlay
-appears for Freefall responses and conversation listening starts immediately.
+appears with a blue activation animation and conversation listening starts.
+The assistant is still named Jarvis. You can say “Jarvis” or “Hey Jarvis” in
+conversation mode. If the microphone is muted, unmute it from the overlay menu.
 Speak directly for subsequent turns. Normal JARVIS mode does not show an overlay.
 Say “Freefall off” to return to wake-word listening. Say “voice on” or “voice off”
 to change spoken replies. The default is text only. Say “mute microphone” to
@@ -20,6 +22,10 @@ transcript. Drag the text to move it. Scroll over long responses to read more.
 Right-click to approve or deny an action, or say “yes” or “no”.
 Ctrl+C in the terminal stops JARVIS.
 
+Use Stop in the command center or the overlay menu to cancel a task. You can
+submit a new prompt while the previous task shuts down. Stop clears the resume
+request and leaves changes already made to your files in place.
+
 Freefall can interact with the screen while enabled. Its safety gate can ask for
 approval in the text overlay. Say “yes” or “no” while an approval is pending,
 or right-click to decide. Press Escape twice within one second to stop Freefall input.
@@ -27,10 +33,11 @@ JARVIS keeps listening for mode commands while Freefall runs in text mode.
 Requests queue in order while the screen agent is working. When spoken replies
 are enabled, listening pauses during playback to avoid hearing the speakers.
 
-The local Qwen model and its vision projector are loaded once by JARVIS. The
+The local Qwen3.5 4B model and its vision projector are loaded once by JARVIS. The
 screen agent and normal JARVIS requests share the same single-slot server and
-the same saved chat history. JARVIS serializes its model requests, including
-requests from research workers. The Freefall worker uses that server directly.
+the same saved chat history. Freefall mode runs the screen agent and stops any
+normal JARVIS task. JARVIS serializes its model requests, including requests
+from research workers. The Freefall worker uses that server directly.
 Startup selects free local ports and reduces GPU layers when memory is occupied.
 It can fall back to CPU, which is slower. Close older JARVIS instances before
 starting this revision so they do not compete for the microphone or GPU.

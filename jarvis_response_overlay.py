@@ -11,10 +11,11 @@ import threading
 class ResponseOverlay:
     def __init__(self, hub):
         self.hub = hub
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.process = None
         self.messages = None
         self.closed = False
+        self.active = False
 
     def _send(self, data, *, create=False):
         with self.lock:
@@ -23,13 +24,16 @@ class ResponseOverlay:
                 if not create:return
                 script = Path(__file__).resolve()
                 state = self.hub.freefall.state / 'freefall-text-position.json'
-                state.parent.mkdir(parents=True, exist_ok=True)
                 flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                 try:
-                    proc = subprocess.Popen([sys.executable, '-B', '-u', str(script), '--window', str(state)],
-                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                        text=True, encoding='utf8', creationflags=flags)
-                except OSError:return
+                    state.parent.mkdir(parents=True, exist_ok=True)
+                    with (state.parent/'overlay-errors.log').open('a',encoding='utf8') as errors:
+                        proc = subprocess.Popen([sys.executable, '-B', '-u', str(script), '--window', str(state)],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                            text=True, encoding='utf8', creationflags=flags)
+                except OSError as exc:
+                    threading.Thread(target=self._report_error,args=(str(exc),),daemon=True).start()
+                    return
                 messages = queue.Queue()
                 self.process, self.messages = proc, messages
                 threading.Thread(target=self._write, args=(proc,messages), daemon=True).start()
@@ -66,9 +70,21 @@ class ResponseOverlay:
                 elif row.get('kind')=='mode' and type(row.get('enabled')) is bool:
                     answer=self.hub.freefall_control('freefall on' if row['enabled'] else 'freefall off')
                     if answer:self.hub.present_control(answer)
+                elif row.get('kind')=='stop':
+                    try:self.hub.stop_task()
+                    except ValueError:pass
                 elif row.get('kind')=='quit':self.hub.shutdown()
         except (OSError, ValueError):pass
-        finally:proc.stdout.close()
+        finally:
+            proc.stdout.close()
+            try:code=proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:code=None
+            if code and not self.closed:self._report_error('See overlay-errors.log in the Freefall state directory.')
+
+    def _report_error(self,detail):
+        message='The Jarvis response overlay could not start. '+detail
+        print(message,flush=True)
+        if callable(getattr(self.hub,'event',None)):self.hub.event('notice',{'text':message})
 
     def _state(self):
         return {'voice':bool(self.hub.speak_replies),
@@ -79,7 +95,11 @@ class ResponseOverlay:
 
     def refresh(self):
         state=self._state()
-        self._send({'kind':'state' if state['freefall'] else 'hide',**state})
+        with self.lock:
+            activated=state['freefall'] and not self.active
+            self.active=state['freefall']
+            self._send({'kind':'mode_on' if activated else 'state' if self.active else 'hide',**state},
+                       create=activated)
 
     def level(self,value):
         pass

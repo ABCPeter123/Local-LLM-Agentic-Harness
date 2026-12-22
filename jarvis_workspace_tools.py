@@ -39,7 +39,8 @@ def call(ws,name,arguments):
     script=ws.path(tools[name]['script'])
     with tempfile.TemporaryFile(dir=ws.state) as output:
         try:
-            proc=subprocess.run([sys.executable,'-B',str(script)],cwd=ws.root,
+            from jarvis_cancel import run_cancellable
+            proc=run_cancellable([sys.executable,'-B',str(script)],cancel=getattr(ws,'cancel',None),cwd=ws.root,
                                 input=json.dumps(args).encode('utf8'),stdout=output,
                                 stderr=subprocess.STDOUT,timeout=60,shell=False)
         finally:

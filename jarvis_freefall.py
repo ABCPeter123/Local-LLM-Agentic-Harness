@@ -15,8 +15,7 @@ def control_command(text):
     phrase = " ".join(words)
     # Parakeet sometimes renders the mode name as "freeful".
     phrase = re.sub(r"\b(?:free fall|free full|freeful)\b", "freefall", phrase)
-    if phrase.startswith("hey jarvis "):
-        phrase = phrase[len("hey jarvis "):]
+    phrase = re.sub(r'^(?:hey )?jarvis\s+', '', phrase)
     if phrase in {"turn on","turn off","switch on","switch off","freefall mode"}:
         return "clarify"
     if phrase in {"freefall on", "freefall mode on", "turn on freefall", "turn on freefall mode",
@@ -39,6 +38,13 @@ def control_command(text):
                   "turn off microphone", "turn off mic"}:
         return "mic_off"
     return None
+
+
+def jarvis_system_prompt(prompt):
+    """Keep the assistant identity in the upstream screen-agent prompt."""
+    prompt=prompt.replace('You are Freefall', 'You are Jarvis in Freefall mode', 1)
+    return ('Your name is Jarvis. Freefall is a mode of Jarvis. '
+            'When the user says Jarvis, they mean you.\n\n'+prompt)
 
 
 class FreefallMode:
@@ -66,6 +72,8 @@ class FreefallMode:
 
     def run(self, api, job, hub):
         from jarvis_inference import SharedModelAPI
+        if isinstance(api,SharedModelAPI) and not getattr(api,'profile',{}).get('vision'):
+            raise RuntimeError('Freefall requires the shared Qwen 4B vision server.')
         reservation=api.external_inference() if isinstance(api,SharedModelAPI) else nullcontext()
         with reservation:
             return self._run(api,job,hub)
@@ -117,12 +125,15 @@ class FreefallMode:
                         if cancelled_at is None:
                             cancelled_at = time.monotonic()
                             send({"kind":"cancel"})
-                        elif time.monotonic() - cancelled_at > 8:
+                        elif time.monotonic() - cancelled_at > 1:
                             break
                     try: row = rows.get(timeout=.1)
                     except queue.Empty: continue
                     if row is None:break
                     kind = row.get("kind")
+                    if cancelled_at is not None:
+                        if kind=="finished":finished=True;break
+                        continue
                     if kind == "reply":
                         replies.append(str(row.get("text", "")))
                         if hub.response_overlay:hub.response_overlay.publish("\n\n".join(replies))
@@ -137,7 +148,7 @@ class FreefallMode:
             finally:
                 if proc.poll() is None:
                     if not finished:send({"kind":"cancel"})
-                    try:proc.wait(timeout=5)
+                    try:proc.wait(timeout=1 if job.cancel.is_set() else 5)
                     except subprocess.TimeoutExpired:
                         proc.terminate()
                         try:proc.wait(timeout=3)

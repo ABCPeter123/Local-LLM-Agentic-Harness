@@ -22,8 +22,8 @@ class OverlayTests(unittest.TestCase):
         overlay=ResponseOverlay(hub)
         with patch.object(overlay,'_send') as send:
             overlay.refresh()
-            send.assert_called_once_with({'kind':'state','voice':False,'mic_muted':False,
-                                          'freefall':True,'listening':True,'busy':False})
+            send.assert_called_once_with({'kind':'mode_on','voice':False,'mic_muted':False,
+                                          'freefall':True,'listening':True,'busy':False},create=True)
             send.reset_mock()
             overlay.publish('A response')
             self.assertEqual(send.call_args.args[0]['text'],'A response')

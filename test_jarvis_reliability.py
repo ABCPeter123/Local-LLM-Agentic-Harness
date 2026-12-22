@@ -41,7 +41,7 @@ class Reliability(unittest.TestCase):
               event({},'tool_calls',usage={'completion_tokens':12},
                     timings={'predicted_per_second':22,'prompt_per_second':77})+b'data: [DONE]\n')
         metrics=[]
-        with patch('jarvis_stream.urllib.request.urlopen',return_value=Response(data)):
+        with patch('jarvis_stream.open_stream',return_value=Response(data)):
             result=stream_chat(1,'key','/v1/chat/completions',{},on_delta=lambda *a:metrics.append(a))
         msg=result['choices'][0]['message']
         self.assertEqual(msg['content'],'')

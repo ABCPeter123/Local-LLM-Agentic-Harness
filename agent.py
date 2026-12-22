@@ -115,16 +115,19 @@ class Workspace:
             if x.is_symlink() or (x.exists() and getattr(x.lstat(),'st_file_attributes',0)&0x400): raise ValueError('Links/reparse points are restricted')
         return p
     def files(self,p):
+        if getattr(self,'cancel',None) and self.cancel.is_set():raise InterruptedError('Task stopped')
         if p.is_file(): yield p; return
         if not p.is_dir(): raise ValueError('Directory not found')
         count=0
         for root,dirs,files in os.walk(p,followlinks=False):
+            if getattr(self,'cancel',None) and self.cancel.is_set():raise InterruptedError('Task stopped')
             good=[]
             for name in sorted(dirs):
                 try: self.path(str((Path(root)/name).relative_to(self.root))); good.append(name)
                 except (OSError,ValueError): pass
             dirs[:]=good
             for name in sorted(files):
+                if getattr(self,'cancel',None) and self.cancel.is_set():raise InterruptedError('Task stopped')
                 if count>=3500: return
                 count+=1
                 try:
@@ -138,6 +141,7 @@ class Workspace:
         return b,text
     def snapshot(self): return {p:digest(self.path(p).read_bytes()) if self.path(p).is_file() else None for p in self.changed}
     def call(self,n,a):
+        if getattr(self,'cancel',None) and self.cancel.is_set():return 'ERROR: Task stopped.'
         try: return self._call(n,a)
         except Exception as e: return 'ERROR: '+type(e).__name__+': '+str(e)
     def _call(self,n,a):
@@ -218,7 +222,9 @@ class Workspace:
                 # Same-size edits within one timestamp tick can reuse stale Python bytecode.
                 if Path(argv[0]).name.lower() in ('python','python.exe','python3','python3.exe') or argv[0]==sys.executable:
                     argv[1:1]=['-B','-X','pycache_prefix='+cache]
-                r=subprocess.run(argv,cwd=self.root,stdout=f,stderr=subprocess.STDOUT,timeout=120,shell=False)
+                from jarvis_cancel import run_cancellable
+                r=run_cancellable(argv,cancel=getattr(self,'cancel',None),cwd=self.root,stdout=f,
+                                  stderr=subprocess.STDOUT,timeout=120,shell=False)
                 f.seek(0,2); f.seek(max(0,f.tell()-6000)); output=f.read().decode('utf8','replace')
             self.verified={'exit':r.returncode,'hashes':self.snapshot(),'output':clip(output,2800)}; self.failure_count+=int(r.returncode!=0); self.index_dirty=True;self.epoch+=1; return f'exit={r.returncode}\n'+output
         if n=='calculate': return calculate(a['expression'])
@@ -298,6 +304,7 @@ class Agent:
         return result
 
     def save(self):
+        if getattr(getattr(self.ws,'cancel',None),'discard_on_stop',False):return
         self.receipts=self.receipts[-128:]
         if len(self.seen)>1024:self.seen=dict(list(self.seen.items())[-768:])
         atomic(self.checkpoint,json.dumps({'task':self.task,'root':str(self.ws.root),'groups':self.groups,'receipts':self.receipts,'seen':self.seen,'pending':self.pending,'turn':self.turn,'tokens':self.tokens,'cached':self.cached,'status':self.status,'answer':self.answer,'changes':self.ws.changed,'verified':self.ws.verified,'compactions':self.compactions,'write':self.ws.allow_write,'verify_argv':self.ws.verify_argv,'adaptive':self.adaptive,'smart':self.smart,'plan_nudges':self.plan_nudges,'discovery_streak':self.discovery_streak,'prefetched':self.prefetched,'plan':self.ws.plan,'plan_completed':self.ws.plan_completed,'failure_count':self.ws.failure_count,'think':self.think,'epoch':self.ws.epoch,'reused_reads':self.ws.reused_reads,'escalations':self.escalations,'think_turns':self.think_turns,'stalls':self.stalls,'tool_calls':self.tool_calls,'api_calls':self.api_calls,'review_tools':getattr(self.ws,'review_tools',False),'tool_groups':sorted(getattr(self,'enabled_tool_groups',())), 'mcp_hash':digest(json.dumps(self.ws.mcp,sort_keys=True).encode())},ensure_ascii=False,indent=2).encode('utf8'))

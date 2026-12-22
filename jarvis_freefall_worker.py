@@ -29,6 +29,13 @@ async def run(request):
     from freefall import brain, capture, cli, safety, telemetry
     from freefall.capture.gate import downscale
     from freefall.config import Config
+    from freefall.brain import loop as brain_loop
+    from jarvis_freefall import jarvis_system_prompt
+
+    original_prompt=brain_loop.system_prompt
+    def jarvis_prompt(*args,**kwargs):
+        return jarvis_system_prompt(original_prompt(*args,**kwargs))
+    brain_loop.system_prompt=jarvis_prompt
 
     STATE.mkdir(exist_ok=True)
     os.environ["FREEFALL_LOCAL_KEY"] = request["api_key"]

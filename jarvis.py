@@ -274,6 +274,7 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                  cancel=None,resume_checkpoint=None,desktop=False,external_approval=None,local_root=None,system_read=False):
     if on_event:on_event('phase',{'name':'Preparing context'})
     cancel=cancellation_event(cancel)
+    if cancel.is_set():raise TaskCancelled('Stopped by user')
     deadline=time.monotonic()+budget
     api=TaskAPI(raw_api,deadline,cancel,cooling_factory=CoolingAPI)
     if on_event:
@@ -326,6 +327,7 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
     checkpoint.parent.mkdir(parents=True,exist_ok=True)
     ws=JarvisWorkspace(workspace,state,not read_only,verify,commands=commands,web=web,servers=servers,
                        desktop=desktop,external_approval=external_approval,system_read=system_read)
+    ws.cancel=cancel
     ws.system_root=Path(local_root or ROOT).resolve()
     ws.task=task
     from jarvis_intent import app_preview_request,dashboard_delivery
@@ -431,6 +433,7 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
             if resume_checkpoint:clear_active(state,checkpoint)
             return {'status':'completed_unverified','answer':answer}
         agent=agent_class(api,ws,task,checkpoint,steps,history)
+        if cancel.is_set():raise TaskCancelled('Stopped by user')
         if on_event:agent.on_event=on_event
         repair_page=getattr(agent,'repair_page',None)
         if repair_page and not resume_checkpoint:

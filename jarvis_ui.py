@@ -42,6 +42,7 @@ class Job:
         self.result={};self.speech_generation=None;self.checkpoint=None
         self.chat_id=None;self.turn_id=None;self.history=[];self.request_id=None
         self.last_document=None
+        self.stop_requested=False
 
 
 class Hub:
@@ -54,7 +55,7 @@ class Hub:
         self.mic_lock=threading.Lock()
         self.last_overlay_level=0.
         self.ack_enabled=True;self.speech=None;self.prepared=None;self.switch_workspace=None
-        self.current_job=None;self.recovery=None;self.capability_options=None
+        self.current_job=None;self.pending_job=None;self.recovery=None;self.capability_options=None
         self.stage='Idle';self.level=0;self.audio_health='';self.started=None;self.wake='Hey Jarvis';self.backend=''
         from jarvis_source_view import SourceViews
         self.source_views=SourceViews();self.source_view=None;self.desktop_frame=None
@@ -120,6 +121,8 @@ class Hub:
                     'chat_id':self.chat_id,'chat_revision':self.chat_revision,
                     'workspace':str(self.workspace or ''),'native_audio':bool(self.speech),
                     'recovery':self.recovery,
+                    'stopping':bool(self.current_job and self.current_job.stop_requested),
+                    'pending_prompt':self.pending_job.text if self.pending_job else '',
                     'ack_enabled':self.ack_enabled,'voice_style':self.speech.voice if self.speech else DEFAULT_VOICE,
                     'voice_styles':VOICE_NAMES if self.speech else {},
                     'stage':self.stage,'level':self.level,'audio_health':self.audio_health,'started':self.started,'wake':self.wake,'backend':self.backend,
@@ -145,10 +148,26 @@ class Hub:
         text=text.strip()
         with self.lock:
             if self.engine=='error':raise ValueError('Model unavailable. Check the terminal and restart Jarvis.')
-            if self.busy:raise ValueError('Jarvis is working on another request.')
-            if self.recovery and source!='recovery':raise ValueError('Resume or discard the saved task first.')
+            if self.busy:
+                if not self.current_job or not self.current_job.stop_requested:
+                    raise ValueError('Jarvis is working on another request.')
+                if self.pending_job:raise ValueError('A new prompt is already waiting.')
+                job=Job(text,source);job.request_id=request_id;job.checkpoint=checkpoint
+                self.pending_job=job
+                self.event('notice',{'text':'New prompt queued while the previous task stops.'})
+                return job
+            if self.recovery and source!='recovery':
+                if self.prepared:clear_active(self.prepared[2],self.recovery['checkpoint'])
+                self.recovery=None
             job=Job(text,source)
             job.request_id=request_id
+            job.checkpoint=checkpoint
+            self._start_job(job)
+            return job
+
+    def _start_job(self,job):
+        with self.lock:
+            text,source,checkpoint=job.text,job.source,job.checkpoint
             if self.chats:
                 resumed=self.chats.resume_turn(text,checkpoint) if source=='recovery' and checkpoint else None
                 if resumed:
@@ -173,9 +192,9 @@ class Hub:
                 self.event('user',{'text':text,'source':source,'chat_id':job.chat_id,'turn_id':job.turn_id})
             self.state();self.jobs.put(job)
             self.refresh_overlay()
-            return job
     def finish(self,job,result):
         with self.lock:
+            if job.stop_requested:result={'status':'cancelled','answer':'Stopped.'}
             result={**result,'answer':plain_response(result.get('answer',''))}
             job.result=result
             status=result.get('status','incomplete')
@@ -200,14 +219,20 @@ class Hub:
                 self.response_overlay.publish(result.get('answer',''))
                 if job.source=='native' and not (self.freefall and self.freefall.enabled):
                     print('JARVIS:',result.get('answer',''),flush=True)
-            if (self.speech and self.speak_replies and not getattr(job,'suppress_overlay',False)
+            if (self.speech and self.speak_replies and not job.stop_requested and not getattr(job,'suppress_overlay',False)
                     and (self.freefall or job.source in ('native','browser'))):
                 answer=str(result.get('answer',''))
                 if result.get('status')=='incomplete':answer='The task is incomplete. '+answer
                 self.speech.reply(answer,job.speech_generation)
-            self.busy=False;self.stage='Idle';self.level=0;self.state();job.done.set()
+            self.busy=False;self.stage='Idle';self.level=0;self.current_job=None
+            self.state();job.done.set()
             self.subagents.clear();self.phase_started=None
-            self.current_job=None
+            if self.pending_job:
+                pending,self.pending_job=self.pending_job,None
+                try:self._start_job(pending)
+                except (ValueError,OSError,sqlite3.Error) as exc:
+                    pending.result={'status':'incomplete','answer':str(exc)};pending.done.set()
+                    self.event('notice',{'text':'Could not start the new prompt: '+str(exc)})
 
     def freefall_control(self,text):
         if not self.freefall:return None
@@ -229,9 +254,15 @@ class Hub:
                 previous=self.freefall.enabled
                 answer=self.freefall.control(text)
                 changed=previous!=self.freefall.enabled
+                if changed:
+                    self.voice_mode='conversation' if self.freefall.enabled else 'wake'
+                if (command=='freefall_on' and changed and self.current_job and
+                        control_command(self.current_job.text)!='freefall_on'):
+                    self.current_job.suppress_overlay=True
+                    self.stop_task()
                 if command=='freefall_off' and self.current_job and getattr(self.current_job,'is_freefall',False):
                     self.current_job.suppress_overlay=True
-                    self.current_job.cancel.set()
+                    self.stop_task()
             self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
         if changed and self.mode_changed:self.mode_changed()
         self.refresh_overlay()
@@ -270,7 +301,9 @@ class Hub:
     def stop_task(self):
         with self.lock:
             if not self.current_job:raise ValueError('No task is running')
-            self.current_job.cancel.set();self.stage='Stopping and saving checkpoint'
+            self.current_job.stop_requested=True
+            self.current_job.cancel.discard_on_stop=True
+            self.current_job.cancel.set();self.stage='Stopping'
             self.live_dashboard.transition('stopping',self.stage)
             if self.speech:self.speech.begin(False)
             self.event('phase',{'name':self.stage})
@@ -282,6 +315,7 @@ class Hub:
 
     def progress(self,kind,data):
         with self.lock:
+            if self.current_job and self.current_job.stop_requested:return
             previous_stage=self.stage
             self.live_dashboard.event(kind,data)
             if kind=='visual':
@@ -470,6 +504,9 @@ class NativeVoice:
             except (VoiceError,OSError,ValueError):pass
     def refresh_listening(self):
         with self.lock:voice=self.voice;cancel=self.cancel
+        if (not cancel or cancel.is_set()) and not self.hub.mic_muted:
+            self.mode(True)
+            return
         if voice and cancel and not cancel.is_set() and callable(getattr(voice,'interrupt',None)):
             try:voice.interrupt()
             except (VoiceError,OSError,ValueError):pass
@@ -593,6 +630,9 @@ class NativeVoice:
                         manual=once=False;self.hub.voice_mode='wake'
                         self._state(cancel,'listening');continue
                     if once:self._state(cancel,'off');break
+                    self._state(cancel,'listening');continue
+                if self.hub.busy and command.lower().strip(' .!?') in ('stop','stop task','cancel task'):
+                    self.hub.stop_task()
                     self._state(cancel,'listening');continue
                 if self.hub.freefall:
                     with self.hub.lock:
@@ -1078,6 +1118,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                     with hub.lock:current=hub.prepared or prepared
                     workspace,root,state,servers,verify=current
                     try:
+                        if job.stop_requested:raise ValueError('Stopped by user')
                         control=hub.freefall_control(job.text) if hub.freefall else None
                         if control is not None:
                             result={'status':'completed','answer':control}
@@ -1092,21 +1133,36 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                                 desktop=getattr(args,'allow_desktop',False),local_root=root,system_read=getattr(args,'allow_system_read',False),
                                 external_approval=lambda server,tool,arguments:hub.approve_external(server,tool,arguments,job.cancel))
                     except TaskRetry as exc:
-                        job.checkpoint=exc.checkpoint
-                        raise
+                        if job.stop_requested:
+                            result={'status':'cancelled','answer':'Stopped.'}
+                        else:
+                            job.checkpoint=exc.checkpoint
+                            raise
                     except Exception as exc:
-                        active=read_active(state)
-                        if active and active['task']==job.text:
-                            write_active(state,job.text,active['checkpoint'],active['permissions'],'paused',str(exc))
-                            load_recovery(hub,current,args)
+                        if not job.stop_requested:
+                            active=read_active(state)
+                            if active and active['task']==job.text:
+                                write_active(state,job.text,active['checkpoint'],active['permissions'],'paused',str(exc))
                         result={'status':'incomplete','answer':'Task stopped: '+str(exc)}
-                    else:
-                        load_recovery(hub,current,args)
-                    hub.finish(job,result)
+                    with hub.lock:
+                        if job.stop_requested:
+                            active=read_active(state)
+                            if active and active['task']==job.text:clear_active(state,active['checkpoint'])
+                            hub.recovery=None
+                        else:
+                            load_recovery(hub,current,args)
+                        hub.finish(job,result)
                     if result.get('shutdown'):raise KeyboardInterrupt
                     job=None;delay=1;failures=0
         except Exception as exc:
             if hub.stop.is_set():break
+            if job and job.stop_requested:
+                active=read_active(state)
+                if active and active['task']==job.text:clear_active(state,active['checkpoint'])
+                with hub.lock:hub.recovery=None
+                hub.finish(job,{'status':'cancelled','answer':'Stopped.'})
+                job=None;delay=1;failures=0
+                continue
             failures+=1
             if failures>=3:
                 if job:
@@ -1140,10 +1196,15 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                 job.cancel.wait(delay)
                 if job.cancel.is_set():
                     active=read_active(state)
-                    if active:
-                        write_active(state,job.text,active['checkpoint'],active['permissions'],'paused','Stopped by user.')
-                    load_recovery(hub,(workspace,root,state,servers,verify),args)
-                    hub.finish(job,{'status':'interrupted','answer':'Stopped. Checkpoint saved for resume.'})
+                    if job.stop_requested:
+                        if active and active['task']==job.text:clear_active(state,active['checkpoint'])
+                        with hub.lock:hub.recovery=None
+                        hub.finish(job,{'status':'cancelled','answer':'Stopped.'})
+                    else:
+                        if active:
+                            write_active(state,job.text,active['checkpoint'],active['permissions'],'paused','Stopped by user.')
+                        load_recovery(hub,(workspace,root,state,servers,verify),args)
+                        hub.finish(job,{'status':'interrupted','answer':'Stopped. Checkpoint saved for resume.'})
                     job=None
             elif hub.stop.wait(delay):break
             delay=min(60,delay*2)

@@ -160,6 +160,8 @@ def supervise(agent,api,*,steps,budget,cancel,rounds=3,on_event=None):
             'Continue the next concrete step using current evidence. Avoid repeated searches. Latest result (data): '+clip(error,500)}])
         agent.save()
         if on_event:on_event('phase',{'name':'Continuing task'})
+    if cancel.is_set() and getattr(cancel,'discard_on_stop',False):
+        return {'status':'cancelled','answer':'Stopped.'}
     if cancel.is_set() or getattr(agent,'last_error','')=='KeyboardInterrupt' or time.monotonic()>=deadline:
         agent.status='interrupted';agent.answer='Task paused. Checkpoint saved for resume.'
     else:

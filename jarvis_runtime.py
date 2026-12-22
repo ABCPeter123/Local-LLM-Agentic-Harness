@@ -70,17 +70,19 @@ def resolve_argv(argv,cwd):
     return [choice['exe'],*argv[1:]]
 
 
-def run(argv,cwd,seconds,python_dir=None):
+def run(argv,cwd,seconds,python_dir=None,cancel=None):
     with tempfile.TemporaryFile() as output:
         try:
             env=os.environ.copy()
             if python_dir:
                 env['PATH']=os.pathsep.join((str(python_dir),str(Path(python_dir)/'Scripts'),env.get('PATH','')))
-            p=subprocess.run(argv,cwd=cwd,stdout=output,stderr=subprocess.STDOUT,
+            from jarvis_cancel import run_cancellable
+            p=run_cancellable(argv,cancel=cancel,cwd=cwd,stdout=output,stderr=subprocess.STDOUT,
                              timeout=seconds,shell=False,env=env,
                              creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
             code=p.returncode
         except subprocess.TimeoutExpired:code='timeout'
+        except InterruptedError:code='cancelled'
         except OSError as exc:code='launch_error';output.write(str(exc).encode('utf8'))
         output.seek(0,2);output.seek(max(0,output.tell()-6500))
         text=output.read().decode('utf8','replace')

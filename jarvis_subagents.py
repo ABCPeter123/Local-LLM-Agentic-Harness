@@ -28,7 +28,9 @@ class ResearchAgents:
             self.check()
             self.notify('subagent_model',{'index':index})
             from orchestrator import CoolingAPI
-            return CoolingAPI(self.api,self.deadline).request('/v1/chat/completions',payload,timeout=90)
+            api=CoolingAPI(self.api,self.deadline)
+            api.on_delta=lambda *a:self.check()
+            return api.request('/v1/chat/completions',payload,timeout=90)
         finally:self.model_lock.release()
 
     def worker(self,index,question):

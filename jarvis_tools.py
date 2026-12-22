@@ -554,7 +554,9 @@ class JarvisWorkspace(Workspace):
                     from jarvis_runtime import discover_python
                     _,selected=discover_python(str(self.root.resolve()))
                     if selected:python_dir=Path(selected['exe']).parent
-                code,text=run_local(argv,cwd,seconds,python_dir)
+                cancel=getattr(self,'cancel',None)
+                code,text=(run_local(argv,cwd,seconds,python_dir,cancel=cancel) if cancel else
+                           run_local(argv,cwd,seconds,python_dir))
             finally:
                 # Retain current read receipts when the command left those files unchanged.
                 for path,revision in list(self.read_hash.items()):
