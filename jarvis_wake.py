@@ -32,7 +32,7 @@ class WakeDetector:
 
 
 def command_after_wake(text,wake,confirmed=False):
-    """Strip the wake phrase once. A confirmed wake need not be transcribed twice."""
+    """Strip the wake phrase or accept a command after a streaming match."""
     matched,command=split_wake(text,wake)
     if matched:return matched,command
     import re
@@ -46,6 +46,9 @@ def command_after_wake(text,wake,confirmed=False):
         if match and len(text[:match.start()].split())<=3:
             return True,text[match.end():].lstrip(' ,.!?:;-').strip()
         if text.strip(' ,.!?:;-').casefold()=='hey':return True,''
+    # A false streaming match often decodes as a standalone greeting.
+    if text.strip(' ,.!?:;-').casefold() in ('', 'hello', 'hello there', 'hi', 'hi there', 'hey there'):
+        return False,''
     return True,text.strip()
 
 

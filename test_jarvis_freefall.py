@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import engine
-from jarvis_freefall import FreefallMode, control_command
+from jarvis_freefall import FreefallMode, control_command, screen_max_edge
 from jarvis_speech_gate import FastForegroundCapture
 from jarvis_ui import Hub
 from jarvis_instance import InstanceLock
@@ -26,6 +26,32 @@ class Overlay:
 
 
 class FreefallTests(unittest.TestCase):
+    def test_screen_resolution_override(self):
+        with patch.dict(os.environ,{},clear=False):
+            os.environ.pop('JARVIS_FREEFALL_MAX_EDGE',None)
+            self.assertEqual(screen_max_edge(16384),1280)
+            self.assertEqual(screen_max_edge(4096),768)
+            os.environ['JARVIS_FREEFALL_MAX_EDGE']='768'
+            self.assertEqual(screen_max_edge(16384),768)
+            os.environ['JARVIS_FREEFALL_MAX_EDGE']='2000'
+            with self.assertRaises(ValueError):screen_max_edge(16384)
+
+    def test_integrated_cli_uses_normal_runtime_defaults(self):
+        import jarvis
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);workspace=root/'workspace';workspace.mkdir()
+            args=['--workspace',str(workspace),'--root',str(root),'--ssd-cache-dir',str(root/'cache')]
+            with patch('jarvis_ui.serve',return_value=0) as serve:
+                self.assertEqual(jarvis.main(args),0)
+                normal=serve.call_args.args[3].keywords.copy()
+                self.assertEqual(jarvis.main(args+['--freefall']),0)
+                integrated=serve.call_args.args[3].keywords.copy()
+                self.assertTrue(integrated.pop('vision'))
+                self.assertEqual(integrated,normal)
+                self.assertTrue(integrated['prompt_lookup'])
+                self.assertEqual(jarvis.main(args+['--freefall','--gpu-layers','80']),0)
+                self.assertEqual(serve.call_args.args[3].keywords['layers'],80)
+
     def test_instance_lock_and_port_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
             with InstanceLock(tmp) as first:
@@ -37,18 +63,17 @@ class FreefallTests(unittest.TestCase):
             port=occupied.getsockname()[1]
             self.assertNotEqual(engine.available_port(port),port)
 
-    def test_vision_retries_with_fewer_layers(self):
+    def test_vision_preserves_requested_layers_on_allocation_failure(self):
         attempts=[]
         @contextlib.contextmanager
         def factory(root,port,**options):
-            attempts.append(options['layers'])
-            if options['layers']:raise engine.ContextMemoryError('allocation failed')
-            yield 'ready'
-        with patch.object(engine,'vision_gpu_layers',return_value=4):
-            with engine.context_server(Path('.'),context_size='8192',factory=factory,
-                                       vision=True,layers=22) as api:
-                self.assertEqual(api,'ready')
-        self.assertEqual(attempts,[4,2,0])
+            attempts.append((options['layers'],options['config']['--ctx-size']))
+            raise engine.ContextMemoryError('allocation failed')
+            yield
+        with self.assertRaises(engine.ContextMemoryError):
+            with engine.context_server(Path('.'),context_size='auto',factory=factory,
+                                       vision=True,layers=99):pass
+        self.assertEqual(attempts,[(99,'16384'),(99,'8192')])
 
     def test_shared_server_uses_local_vision_assets(self):
         class Process:
@@ -66,29 +91,46 @@ class FreefallTests(unittest.TestCase):
             def ready(self,proc):pass
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
-            for name in (engine.EXE,engine.VISION_MODEL,engine.VISION_PROJECTOR):
+            for name in (engine.EXE,engine.MODEL,engine.VISION_PROJECTOR):
                 path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'GGUF')
             helptext=' '.join([*engine.BASE,'--api-key','--mmproj','--no-mmproj-offload',
-                               '--reasoning-budget','--spec-type'])
+                               '--spec-type','draft-mtp','ngram-mod','--spec-draft-n-max'])
             with patch.dict(os.environ,{'JARVIS_DATA_DIR':tmp}), \
                  patch.object(engine.u,'inspect',return_value=helptext), \
                  patch.object(engine.u,'device_for',return_value='CUDA0'), \
                  patch.object(engine.u,'gpu',return_value={'vram_mib':500}), \
                  patch.object(engine.u,'ThermalGuard',Guard),patch.object(engine.u,'API',Api), \
-                 patch.object(engine.subprocess,'Popen',return_value=Process()) as spawn, \
+                 patch.object(engine,'tuning',return_value={
+                     'settings':{'--threads':'8','--threads-batch':'12','--cache-ram':'2048'}}), \
+                 patch.object(engine.subprocess,'Popen',side_effect=lambda *a,**kw:Process()) as spawn, \
                  patch.object(engine,'ensure_port'):
-                with engine.server(root,vision=True,depth=0,layers=22,thermal='manual') as api:
+                with engine.server(root,vision=True,depth=2,layers=99,prompt_lookup=True,
+                                   performance='auto',thermal='manual') as api:
                     self.assertTrue(api.profile['vision'])
+                    self.assertEqual(api.profile['model'],str(engine.MODEL))
+                vision_command=spawn.call_args.args[0]
+                with engine.server(root,depth=2,layers=99,prompt_lookup=True,
+                                   performance='auto',thermal='manual'):
+                    pass
                 command=spawn.call_args.args[0]
-                self.assertEqual(Path(command[command.index('-m')+1]),root/engine.VISION_MODEL)
-                self.assertEqual(Path(command[command.index('--mmproj')+1]),root/engine.VISION_PROJECTOR)
-                self.assertEqual(command[command.index('--reasoning-budget')+1],'0')
+                self.assertEqual(Path(command[command.index('-m')+1]),root/engine.MODEL)
+                self.assertEqual(Path(vision_command[vision_command.index('--mmproj')+1]),root/engine.VISION_PROJECTOR)
+                self.assertEqual(vision_command[vision_command.index('--gpu-layers')+1],'99')
+                self.assertEqual(vision_command[vision_command.index('--cache-ram')+1],'2048')
+                self.assertEqual(vision_command[vision_command.index('--spec-type')+1],'draft-mtp,ngram-mod')
+                self.assertEqual(command[command.index('--spec-type')+1],
+                                 vision_command[vision_command.index('--spec-type')+1])
 
     def test_controls_are_exact_and_mode_persists(self):
         mode=FreefallMode('.')
         self.assertEqual(control_command('Hey Jarvis, turn on Freefall mode!'),'freefall_on')
         self.assertEqual(control_command('Turn on free fall mode'),'freefall_on')
         self.assertEqual(control_command('Turn on freeful mode'),'freefall_on')
+        self.assertEqual(control_command('Can you turn on free fall mode, please?'),'freefall_on')
+        self.assertEqual(control_command('can you uh turn on free fall mode please?'),'freefall_on')
+        self.assertEqual(control_command('Could you turn off Freefall mode, please?'),'freefall_off')
+        self.assertIsNone(control_command('Can you explain how to turn on freefall mode?'))
+        self.assertIsNone(control_command('Can you not turn on freefall mode?'))
         self.assertIsNone(control_command('Explain freeful mode'))
         self.assertIsNone(control_command('Explain how to turn on Freefall'))
         self.assertEqual(mode.control('Freefall on'),'Freefall mode is on.')

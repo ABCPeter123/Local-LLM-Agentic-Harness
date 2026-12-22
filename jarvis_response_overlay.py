@@ -16,6 +16,7 @@ class ResponseOverlay:
         self.messages = None
         self.closed = False
         self.active = False
+        self.ready = False
 
     def _send(self, data, *, create=False):
         with self.lock:
@@ -36,6 +37,7 @@ class ResponseOverlay:
                     return
                 messages = queue.Queue()
                 self.process, self.messages = proc, messages
+                self.ready = False
                 threading.Thread(target=self._write, args=(proc,messages), daemon=True).start()
                 threading.Thread(target=self._read, args=(proc,), daemon=True).start()
             self.messages.put(data)
@@ -58,7 +60,10 @@ class ResponseOverlay:
             for line in proc.stdout:
                 try:row=json.loads(line)
                 except ValueError:continue
-                if row.get('kind')=='decision' and type(row.get('allowed')) is bool:
+                if row.get('kind')=='ready':
+                    with self.lock:
+                        if self.process is proc:self.ready=True
+                elif row.get('kind')=='decision' and type(row.get('allowed')) is bool:
                     try:self.hub.decide_external(row.get('id'),row['allowed'])
                     except ValueError:pass
                 elif row.get('kind')=='voice':
@@ -77,9 +82,13 @@ class ResponseOverlay:
         except (OSError, ValueError):pass
         finally:
             proc.stdout.close()
-            try:code=proc.wait(timeout=1)
-            except subprocess.TimeoutExpired:code=None
-            if code and not self.closed:self._report_error('See overlay-errors.log in the Freefall state directory.')
+            try:proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:pass
+            with self.lock:
+                current=self.process is proc
+                if current:self.ready=False
+                report=current and self.active and not self.closed
+            if report:self._report_error('The overlay exited. See overlay-errors.log in the Freefall state directory.')
 
     def _report_error(self,detail):
         message='The Jarvis response overlay could not start. '+detail
@@ -96,10 +105,11 @@ class ResponseOverlay:
     def refresh(self):
         state=self._state()
         with self.lock:
-            activated=state['freefall'] and not self.active
+            running=bool(self.process and self.process.poll() is None)
+            activated=state['freefall'] and (not self.active or not running)
             self.active=state['freefall']
             self._send({'kind':'mode_on' if activated else 'state' if self.active else 'hide',**state},
-                       create=activated)
+                       create=self.active)
 
     def level(self,value):
         pass

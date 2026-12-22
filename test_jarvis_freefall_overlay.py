@@ -1,11 +1,21 @@
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 
 from jarvis_response_overlay import ResponseOverlay
 
 
 class OverlayTests(unittest.TestCase):
+    def test_dead_overlay_restarts_with_activation_animation(self):
+        hub=SimpleNamespace(freefall=SimpleNamespace(enabled=True),speak_replies=False,
+                            mic_muted=False,voice='listening',busy=False)
+        overlay=ResponseOverlay(hub);overlay.active=True
+        overlay.process=Mock();overlay.process.poll.return_value=1
+        with patch.object(overlay,'_send') as send:
+            overlay.refresh()
+            self.assertEqual(send.call_args.args[0]['kind'],'mode_on')
+            self.assertTrue(send.call_args.kwargs['create'])
+
     def test_normal_mode_never_creates_an_overlay(self):
         hub=SimpleNamespace(freefall=SimpleNamespace(enabled=False),speak_replies=False,
                             mic_muted=False,voice='listening',busy=False)

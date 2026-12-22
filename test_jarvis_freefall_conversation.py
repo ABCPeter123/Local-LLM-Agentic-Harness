@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 from pathlib import Path
 import tempfile
@@ -5,19 +6,57 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 
 from jarvis_freefall import FreefallMode, control_command
 from jarvis_parakeet import Parakeet
-from jarvis_ui import Hub, NativeVoice
+from jarvis_ui import Hub, NativeVoice,run_engine
+from jarvis_response_overlay import ResponseOverlay
 
 
 class ConversationTests(unittest.TestCase):
+    def test_polite_activation_routes_next_turn_to_freefall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            hub=Hub();hub.freefall=FreefallMode(root)
+            hub.response_overlay=ResponseOverlay(hub)
+            args=SimpleNamespace(port=8081,allow_commands=True,allow_web=True,read_only=False,
+                                 budget_min=1,steps=2,rounds=1)
+            prepared=(root,root,root,{},None)
+            @contextlib.contextmanager
+            def server(*args):yield SimpleNamespace(profile={'vision':True})
+            normal=Mock(return_value={'status':'completed','answer':'Normal answer'})
+            with patch.object(hub.response_overlay,'_send') as send, \
+                 patch.object(hub.freefall,'run',return_value={'status':'completed','answer':'Screen answer'}) as screen, \
+                 patch('jarvis_ui.load_recovery'):
+                worker=threading.Thread(target=run_engine,args=(hub,args,prepared,normal,server,None),daemon=True)
+                worker.start()
+                try:
+                    activation=hub.submit('Can you turn on free fall mode, please?','native')
+                    self.assertTrue(activation.done.wait(5))
+                    self.assertTrue(hub.freefall.enabled)
+                    self.assertTrue(any(c.args[0].get('kind')=='mode_on' for c in send.call_args_list))
+                    question=hub.submit('What is on my screen?','native')
+                    self.assertTrue(question.done.wait(5))
+                    self.assertEqual(question.result['answer'],'Screen answer')
+                    screen.assert_called_once()
+                    normal.assert_not_called()
+                    hub.freefall_control('Could you turn off Freefall mode, please?')
+                    self.assertFalse(hub.freefall.enabled)
+                    regular=hub.submit('What is 2 + 2?','native')
+                    self.assertTrue(regular.done.wait(5))
+                    normal.assert_called_once()
+                finally:
+                    hub.stop.set();worker.join(5)
+
     def test_mode_controls_preserve_shared_chat(self):
         mode=FreefallMode('.')
         self.assertIn('already off',mode.control('turn off Freefall'))
         self.assertFalse(mode.enabled)
         self.assertEqual(control_command('Hey Jarvis, turn on free fall mode'),'freefall_on')
+        self.assertEqual(control_command('Can you turn on free fall mode, please?'),'freefall_on')
+        self.assertEqual(control_command('can you uh turn on free fall mode please?'),'freefall_on')
+        self.assertIsNone(control_command('Can you explain how to turn on free fall mode?'))
         self.assertEqual(control_command('turn off'),'clarify')
         hub=Hub();hub.freefall=mode
         self.assertIn('Which',hub.freefall_control('turn off'))
@@ -32,7 +71,7 @@ class ConversationTests(unittest.TestCase):
             def start(self):return {'voice':'test'}
             def listen(self,on_event):
                 calls.append('wake')
-                if len(calls)==1:return 'turn on Freefall'
+                if len(calls)==1:return 'Can you turn on free fall mode, please?'
                 cancel.set();return ''
             def listen_conversation(self,on_event):
                 calls.append('conversation')

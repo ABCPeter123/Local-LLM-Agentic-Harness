@@ -33,14 +33,18 @@ JARVIS keeps listening for mode commands while Freefall runs in text mode.
 Requests queue in order while the screen agent is working. When spoken replies
 are enabled, listening pauses during playback to avoid hearing the speakers.
 
-The local Qwen3.5 4B model and its vision projector are loaded once by JARVIS. The
-screen agent and normal JARVIS requests share the same single-slot server and
-the same saved chat history. Freefall mode runs the screen agent and stops any
-normal JARVIS task. JARVIS serializes its model requests, including requests
-from research workers. The Freefall worker uses that server directly.
-Startup selects free local ports and reduces GPU layers when memory is occupied.
-It can fall back to CPU, which is slower. Close older JARVIS instances before
-starting this revision so they do not compete for the microphone or GPU.
+JARVIS loads its standard Qwen3.5 4B MTP model once. Freefall adds the vision
+projector to that server. Both modes use the same 99 requested GPU layers, MTP
+depth, prompt lookup, context settings and cache profile. The projector runs
+on CPU to leave GPU memory for Qwen. The screen agent and normal JARVIS share
+one model slot and the same saved chat history. Switching to Freefall stops any
+normal task. Model requests are serialized across workers.
+
+Startup selects free local ports. Auto context tries 16384 tokens, then 8192
+if allocation fails. GPU layers stay at the requested value. Use
+`-GpuLayers 80` to request fewer layers if the model does not fit. Close older
+JARVIS instances before starting this revision so they do not compete for the
+microphone or GPU.
 
 Wake detection retains audio from before the wake event, including commands
 spoken in the same breath. The recognizer uses one final Parakeet pass per
@@ -52,6 +56,9 @@ Conversational questions use a short prompt. Coding tasks that name workspace
 files read those files first. Other coding tasks reuse the repository index
 when accessible file contents are unchanged. Changing files invalidates it.
 Model prefill can still take time for large tasks and screen images.
+For faster screen analysis, set `$env:JARVIS_FREEFALL_MAX_EDGE = '768'` before
+starting JARVIS. The default is 1280 for contexts above 4096 tokens. Larger
+images can help with small text. Supported values range from 512 to 1280.
 
 Desktop and paired phone transcription use NVIDIA Parakeet TDT 0.6B v3 through
 sherpa-onnx. The launcher installs the pinned CPU int8 runtime and downloads
@@ -74,7 +81,7 @@ optional speech synthesis. Upstream's provider-specific realtime audio service
 requires a compatible realtime model, which local Qwen does not provide.
 
 Use `-Dashboard` to open the browser dashboard. Use `-NoFreefall` to start the
-original JARVIS model and interface. Set `-Workspace` to select a different project.
+standard JARVIS interface without Freefall. Set `-Workspace` to select a different project.
 The default data directory is `E:\workspace\jarvis-data`. Use `-Data` to change it.
 Keep the data directory outside the selected workspace.
 

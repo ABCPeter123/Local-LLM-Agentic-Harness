@@ -16,13 +16,18 @@ def control_command(text):
     # Parakeet sometimes renders the mode name as "freeful".
     phrase = re.sub(r"\b(?:free fall|free full|freeful)\b", "freefall", phrase)
     phrase = re.sub(r'^(?:hey )?jarvis\s+', '', phrase)
+    phrase = re.sub(r'^(?:can|could|would|will) you\s+', '', phrase)
+    phrase = re.sub(r'^(?:(?:please|uh|um)\s+)+', '', phrase)
+    phrase = re.sub(r'(?:\s+(?:please|thanks|thank you))+$', '', phrase)
     if phrase in {"turn on","turn off","switch on","switch off","freefall mode"}:
         return "clarify"
     if phrase in {"freefall on", "freefall mode on", "turn on freefall", "turn on freefall mode",
+                  "turn freefall on", "turn freefall mode on", "switch on freefall", "switch on freefall mode",
                   "enable freefall", "enable freefall mode", "activate freefall", "activate freefall mode",
                   "start freefall", "start freefall mode"}:
         return "freefall_on"
     if phrase in {"freefall off", "freefall mode off", "turn off freefall", "turn off freefall mode",
+                  "turn freefall off", "turn freefall mode off", "switch off freefall", "switch off freefall mode",
                   "disable freefall", "disable freefall mode", "deactivate freefall mode",
                   "stop freefall", "stop freefall mode"}:
         return "freefall_off"
@@ -45,6 +50,16 @@ def jarvis_system_prompt(prompt):
     prompt=prompt.replace('You are Freefall', 'You are Jarvis in Freefall mode', 1)
     return ('Your name is Jarvis. Freefall is a mode of Jarvis. '
             'When the user says Jarvis, they mean you.\n\n'+prompt)
+
+
+def screen_max_edge(context):
+    """Choose the screen image size independently of the model context."""
+    value=os.environ.get('JARVIS_FREEFALL_MAX_EDGE')
+    if value is None:return 768 if int(context)<=4096 else 1280
+    try:edge=int(value)
+    except ValueError as exc:raise ValueError('JARVIS_FREEFALL_MAX_EDGE must be an integer') from exc
+    if not 512<=edge<=1280:raise ValueError('JARVIS_FREEFALL_MAX_EDGE must be between 512 and 1280')
+    return edge
 
 
 class FreefallMode:
@@ -93,7 +108,7 @@ class FreefallMode:
         history=chat_messages(getattr(job,'history',[]),min(int(context),4096),job.text)
         request = {"text":job.text, "port":api.port, "api_key":api.key,
                    "live":self.allow_control, "history":history,
-                   "max_edge":768 if int(context)<=4096 else 1280}
+                   "max_edge":screen_max_edge(context)}
         rows = queue.Queue()
         replies = []
         summary = error = outcome = ""

@@ -299,9 +299,8 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
                                  outcome='candidate',seconds=round(len(gate.frames)*gate.dt,3),
                                  voiced_seconds=round(gate.voiced,3),floor=round(gate.floor,6),peak=round(gate.peak,6),
                                  resumes=resumes)
-                            # Only run the expensive fallback if the streaming
-                            # recognizer actually observed the wake phrase.
-                            if detector and detector.possible and now>=next_wake_fallback:
+                            # Honor the detector's wake hint when it provides one.
+                            if detector and getattr(detector,'possible',True) and now>=next_wake_fallback:
                                 candidate=list(gate.frames)
                                 candidate_age=0.
                                 next_wake_fallback=now+2.

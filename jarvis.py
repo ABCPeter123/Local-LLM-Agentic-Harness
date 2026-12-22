@@ -628,13 +628,13 @@ def main(argv=None):
     p.add_argument('--workspace',type=Path,default=Path.cwd(),help='Project directory, defaults to current directory')
     p.add_argument('--root',type=Path,default=ROOT,help='LocalAI runtime and model root')
     p.add_argument('--model',type=Path,help='Use an alternate GGUF under the LocalAI root without MTP')
-    p.add_argument('--gpu-layers',type=int,help='GPU layers for an alternate model, from 0 to 99')
+    p.add_argument('--gpu-layers',type=int,help='Requested GPU layers for the shared model, from 0 to 99 (default: 99)')
     p.add_argument('--state',type=Path,help='State directory outside the workspace')
     p.add_argument('--text',action='store_true',help='Use typed input and text replies')
     p.add_argument('--console',action='store_true',help='Use the original console voice interface')
     p.add_argument('--no-open',action='store_true',help='Do not open the browser automatically')
     p.add_argument('--no-voice',action='store_true',help='Disable automatic Windows wake-word listening in the browser UI')
-    p.add_argument('--freefall',action='store_true',help='Enable integrated Freefall and its local Qwen vision model')
+    p.add_argument('--freefall',action='store_true',help='Enable Freefall mode on the shared JARVIS Qwen server')
     p.add_argument('--ui-port',type=int,default=8765,help='Local browser interface port')
     p.add_argument('--mobile',action='store_true',help='Enable paired access on a trusted private LAN')
     p.add_argument('--mobile-address',help='Private IPv4 address to bind for mobile access')
@@ -680,8 +680,8 @@ def main(argv=None):
     a.ssd_cache_dir=cache
     if a.performance!='baseline' and cache.is_relative_to(a.workspace.resolve()):
         p.error('Choose a cache directory outside the workspace')
-    if a.gpu_layers is not None and (not a.model or not 0<=a.gpu_layers<=99):
-        p.error('--gpu-layers requires --model and must be between 0 and 99')
+    if a.gpu_layers is not None and not 0<=a.gpu_layers<=99:
+        p.error('--gpu-layers must be between 0 and 99')
     if a.model and a.runtime_profile:
         p.error('--model cannot be combined with a profile for the standard model')
     runtime_options={}
@@ -697,10 +697,9 @@ def main(argv=None):
         a.performance=cfg['mode']
         runtime_options={'depth':cfg['depth'],'layers':cfg['layers'],'config':launch_settings(cfg)}
     if a.freefall:
-        if a.model or a.runtime_profile or a.stage_model or a.prompt_lookup is True:
-            p.error('--freefall cannot use a custom model, runtime profile, staging or prompt lookup')
-        runtime_options={'vision':True,'depth':0,'layers':22}
-        prompt_lookup=False
+        if a.model:p.error('--freefall requires the standard JARVIS Qwen model')
+        runtime_options['vision']=True
+    if a.gpu_layers is not None:runtime_options['layers']=a.gpu_layers
     server_factory=partial(context_server,context_size=a.context_size,factory=server,performance=a.performance,ssd_cache_dir=cache,stage=a.stage_model,
                            thermal=a.thermal_mode,prompt_lookup=prompt_lookup,**runtime_options)
     if not 0<a.budget_min<=60 or not 1<=a.steps<=100 or not 1<=a.rounds<=5:

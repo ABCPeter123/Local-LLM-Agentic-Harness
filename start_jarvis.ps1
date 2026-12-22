@@ -30,7 +30,6 @@ if (-not $NoFreefall -and -not $Text) {
     $arguments += @("--freefall", "--state", (Join-Path $Data "state"),
         "--ssd-cache-dir", (Join-Path $Data "cache"))
     if (-not $Dashboard) { $arguments += "--no-open" }
-    if (-not $PSBoundParameters.ContainsKey("ContextSize")) { $ContextSize = "8192" }
 }
 if ($Text) { $arguments += "--text" }
 if ($Mobile -or $MobileAddress) { $arguments += "--mobile" }

@@ -186,4 +186,5 @@ def window(state_path):
         except queue.Empty:pass
         root.after(30,poll)
     root.after(30,poll)
+    root.after(0,lambda:send({'kind':'ready'}))
     root.mainloop()
