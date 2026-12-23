@@ -322,6 +322,9 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
     {(phone?(chatOpen?['chat']:[]):mobile?open.slice(-1):open).map((id,index)=>available.has(id)&&<FloatingPanel key={(state.workspace||'')+':'+id} item={available.get(id)} index={index}
       scope={state.workspace} focus={show} close={close} report={report} mobile={mobile}/>)}
     <div className="command-dock">
+      {state.freefall&&!state.mobile_access&&<div className="freefall-task-controls">
+        <button type="button" onClick={()=>show('freefall-control')}>Control · {state.freefall_autonomous?'Autonomous':'Supervised'}</button>
+      </div>}
       {state.freefall&&(state.busy||state.background_tasks?.length>0||state.queued_tasks?.length>0)&&
         <div className="freefall-task-controls" aria-label="Freefall tasks">
           {(state.busy||state.background_tasks?.length>0)&&<button type="button" className="freefall-stop"

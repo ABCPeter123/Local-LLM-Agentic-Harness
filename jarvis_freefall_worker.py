@@ -32,6 +32,7 @@ async def run(request):
     from freefall.config import Config
     from freefall.brain import loop as brain_loop
     from freefall.providers.openai_compatible import OpenAICompatibleProvider
+    from freefall.act.executor import Executor,ExecResult
     from jarvis_freefall import jarvis_system_prompt
     from jarvis_freefall_metrics import StreamSpeed
 
@@ -54,8 +55,32 @@ async def run(request):
 
     original_prompt=brain_loop.system_prompt
     def jarvis_prompt(*args,**kwargs):
-        return jarvis_system_prompt(original_prompt(*args,**kwargs))
+        return jarvis_system_prompt(original_prompt(*args,**kwargs),autonomous=request.get('autonomous') is True)
     brain_loop.system_prompt=jarvis_prompt
+
+    # The upstream local executor delegates opening apps to a separate client.
+    # Supply that client after the normal Freefall gate has assessed the action.
+    original_execute=Executor.execute
+    async def windows_execute(self,cmd,frame):
+        if cmd.verb!='open' or not self.live:
+            res=await original_execute(self,cmd,frame)
+            if res.injected and cmd.verb in ('move','click','double','drag','scroll','type','press','hold','release'):
+                emit('executed',action=cmd.verb)
+            elif res.error:emit('execution_error',text=str(res.error))
+            return res
+        res=ExecResult(cmd)
+        if self.killswitch.stopped:
+            res.error='Stopped by kill switch';return res
+        try:
+            from jarvis_freefall_tools import open_desktop_target
+            kind,name=await asyncio.to_thread(open_desktop_target,cmd.args['text'])
+            res.opened_kind=kind;res.opened_app=name if kind=='app' else None
+            res.injected=True;res.posted_t=self.clock.now()
+            emit('executed',action='open')
+        except (OSError,ValueError,RuntimeError) as exc:
+            res.error=str(exc);emit('execution_error',text=res.error)
+        return res
+    Executor.execute=windows_execute
 
     STATE.mkdir(exist_ok=True)
     os.environ["FREEFALL_LOCAL_KEY"] = request["api_key"]
@@ -91,7 +116,7 @@ async def run(request):
         async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
             keys={str(k).lower() for k in cmd.args.get('keys', [])} if cmd.verb=='press' else set()
             new_tab=bool(keys & {'ctrl','control','cmd','command','win','windows'} and 't' in keys)
-            if cmd.verb=='open' or (new_tab and self.tab_opened):
+            if new_tab and self.tab_opened:
                 if assessment is not None:assessment.cancel()
                 self._not_run(cmd)
                 await self.gate.finalize(cmd,brain_loop.Verdict('deny','Repeated or unavailable browser action'))
@@ -99,8 +124,8 @@ async def run(request):
                 timing.extra['verdict']='deny'
                 self._finish_timing(timing)
                 self.confirmed.append(f'{cmd.as_written} (skipped)')
-                self.feedback.append('Opening apps through this planner is unavailable on Windows. '
-                                     'Use the existing window. Do not repeat the new-tab action.')
+                self.feedback.append('A new tab is already open. Use the existing tab. '
+                                     'Do not repeat the new-tab action.')
                 self.open_failures += 1
                 if self.open_failures>=2:self.killswitch.trigger('Repeated browser open action')
                 emit('step', phase='monitoring', action='Skipped repeated browser action')

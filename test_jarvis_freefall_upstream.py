@@ -26,6 +26,12 @@ def fixture_worker():
         return image
     ImageGrab.grab=grab
     import jarvis_freefall_worker
+    if os.environ.get('JARVIS_TEST_FREEFALL_OPEN_STUB')=='1':
+        import jarvis_freefall_tools
+        jarvis_freefall_tools.open_desktop_target=lambda target:('url',target)
+    # The fixture has no interactive Windows desktop in headless test sessions.
+    from freefall.capture import displays
+    displays.cursor_position=lambda:(100.0,100.0)
     # The fixture never emits input. Keep its lock inside the test directory
     # so the test does not require write access to the user's home.
     from importlib import import_module
@@ -45,10 +51,13 @@ class UpstreamSmokeTest(unittest.TestCase):
     def test_shared_model_proxy_with_synthetic_screen(self):
         self.check_synthetic_screen(live=False,proxy=True)
 
-    def test_unavailable_open_is_skipped(self):
+    def test_open_is_assessed_in_dry_run(self):
         self.check_synthetic_screen(live=False,blocked_open=True)
 
-    def check_synthetic_screen(self,live,proxy=False,blocked_open=False):
+    def test_live_open_reaches_windows_adapter_without_opening_a_browser(self):
+        self.check_synthetic_screen(live=True,live_open=True)
+
+    def check_synthetic_screen(self,live,proxy=False,blocked_open=False,live_open=False):
         seen=[]
         class Model(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -57,8 +66,11 @@ class UpstreamSmokeTest(unittest.TestCase):
                 def delta(text):
                     event=json.dumps({'choices':[{'delta':{'content':text},'finish_reason':None}]})
                     return ('data: '+event+'\n\n').encode()
-                first=delta('open "https://www.youtube.com"\n' if blocked_open else 'answer "The rectangle ')
-                rest=delta(('answer "The rectangle ' if blocked_open else '')+'is red."\ndone "Answered."\n')+b'data: {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 12}}\n\ndata: [DONE]\n\n'
+                if live_open and len(seen)==1:
+                    first=delta('open "https://www.youtube.com"\n');rest=b'data: [DONE]\n\n'
+                else:
+                    first=delta('open "https://www.youtube.com"\n' if blocked_open else 'answer "The rectangle ')
+                    rest=delta(('answer "The rectangle ' if blocked_open else '')+'is red."\ndone "Answered."\n')+b'data: {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 12}}\n\ndata: [DONE]\n\n'
                 self.send_response(200);self.send_header('Content-Type','text/event-stream')
                 self.send_header('Content-Length',str(len(first)+len(rest)));self.end_headers()
                 self.wfile.write(first);self.wfile.flush();time.sleep(.4);self.wfile.write(rest)
@@ -75,6 +87,7 @@ class UpstreamSmokeTest(unittest.TestCase):
                         SharedModelAPI(SimpleNamespace(**vars(target),profile={})),threading.Event()))
                 env=os.environ.copy()
                 env['JARVIS_FREEFALL_STATE']=tmp
+                if live_open:env['JARVIS_TEST_FREEFALL_OPEN_STUB']='1'
                 request={'port':target.port,'api_key':target.key,'live':live,
                          'text':'What color is the rectangle?','history':[]}
                 proc=subprocess.Popen([sys.executable,'-B','-u',str(Path(__file__).resolve()),'--worker'],
@@ -83,7 +96,11 @@ class UpstreamSmokeTest(unittest.TestCase):
                 events=[]
                 def collect():
                     for line in proc.stdout:
-                        if line.startswith('{'):events.append(json.loads(line))
+                        if line.startswith('{'):
+                            event=json.loads(line);events.append(event)
+                            if live_open and event['kind']=='confirm':
+                                proc.stdin.write(json.dumps({'kind':'confirm','id':event['id'],'approved':True})+'\n')
+                                proc.stdin.flush()
                 reader=threading.Thread(target=collect,daemon=True);reader.start()
                 try:
                     proc.stdin.write(json.dumps(request)+'\n');proc.stdin.flush()
@@ -95,8 +112,9 @@ class UpstreamSmokeTest(unittest.TestCase):
                 self.assertEqual(proc.returncode,0,(events,stderr))
                 self.assertTrue(any(e['kind']=='reply' and 'red' in e['text'] for e in events),events)
                 if blocked_open:
-                    self.assertTrue(any(e['kind']=='step' and e.get('action')=='Skipped repeated browser action'
-                                        for e in events),events)
+                    self.assertFalse(any(e['kind']=='executed' for e in events),events)
+                if live_open:
+                    self.assertTrue(any(e['kind']=='executed' and e['action']=='open' for e in events),events)
                 self.assertTrue(any(e['kind']=='metrics' and not e['data'].get('final') for e in events),events)
                 self.assertTrue(any(e['kind']=='metrics' and e['data'].get('final') and
                                     e['data']['tokens']==12 for e in events),events)

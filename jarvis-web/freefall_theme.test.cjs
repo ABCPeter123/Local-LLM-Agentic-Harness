@@ -17,7 +17,7 @@ function browserOptions(){
 
 test('normal, Freefall, disconnected and reconnected views',async()=>{
   const root=path.resolve(__dirname,'..');
-  let freefall=false,online=true,busy=false,stage='',metrics={},last_decode=null;
+  let freefall=false,autonomous=false,online=true,busy=false,stage='',metrics={},last_decode=null;
   let queued_tasks=[],background_tasks=[],task_paused=false;
   const actions=[];
   const files={'/':['jarvis_ui.html','text/html'],'/app.js':['jarvis_react.js','text/javascript'],
@@ -25,7 +25,14 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
   const server=http.createServer((req,res)=>{
     const url=new URL(req.url,'http://localhost');
     if(req.method==='POST'&&url.pathname.startsWith('/api/')){
-      actions.push(url.pathname);req.resume();
+      actions.push(url.pathname);
+      if(url.pathname==='/api/freefall/control-mode'){
+        let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{
+          autonomous=JSON.parse(body).mode==='autonomous';
+          res.writeHead(200,{'Content-Type':'application/json'});res.end('{"ok":true}');
+        });return;
+      }
+      req.resume();
       if(url.pathname==='/api/stop'){busy=false;task_paused=true;}
       if(url.pathname==='/api/tasks/resume'){queued_tasks=[];task_paused=false;}
       if(url.pathname==='/api/tasks/cancel'){background_tasks=[];}
@@ -34,7 +41,8 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
     if(url.pathname==='/api/events'){
       res.writeHead(online?200:503,{'Content-Type':'application/json'});
       res.end(JSON.stringify(online?{engine:'ready',voice:'off',events:[],last_id:0,
-        freefall,busy,stage,metrics,last_decode,queued_tasks,background_tasks,task_paused,mobile_access:false}:{error:'Disconnected'}));return;
+        freefall,freefall_autonomous:autonomous,freefall_control_available:true,busy,stage,metrics,last_decode,
+        queued_tasks,background_tasks,task_paused,mobile_access:false}:{error:'Disconnected'}));return;
     }
     const file=files[url.pathname];
     if(!file){res.writeHead(404);res.end();return;}
@@ -60,6 +68,12 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
     await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='freefall');
     await page.waitForFunction(()=>window.freefallAnimations.length>0);
     assert.equal(await page.locator('.freefall-workspace').count(),1);
+    await page.getByRole('button',{name:'Control · Supervised'}).click();
+    await page.getByRole('button',{name:'Enable full autonomy'}).click();
+    await page.getByRole('button',{name:'Control · Autonomous'}).waitFor({timeout:10000});
+    await page.getByRole('button',{name:'Use supervised control'}).click();
+    await page.getByRole('button',{name:'Control · Supervised'}).waitFor({timeout:10000});
+    assert.equal(actions.filter(x=>x==='/api/freefall/control-mode').length,2);
     assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement)
       .getPropertyValue('--jarvis-accent').trim()),'#68aaff');
     await page.waitForFunction(()=>{

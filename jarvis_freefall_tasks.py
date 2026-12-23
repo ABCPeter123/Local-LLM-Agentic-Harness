@@ -40,6 +40,9 @@ class BackgroundView:
     def approve_external(self,server,tool,arguments,cancel,timeout=None):
         return self.hub.approve_external(server,tool,arguments,cancel,timeout=timeout)
 
+    def approve_freefall(self,server,tool,arguments,cancel,timeout=None):
+        return self.hub.approve_freefall(server,tool,arguments,cancel,timeout=timeout)
+
 
 def run_job(hub,api,job):
     """Execute one task until it completes, fails, or receives cancellation."""

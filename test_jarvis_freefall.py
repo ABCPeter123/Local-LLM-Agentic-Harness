@@ -197,7 +197,7 @@ class FreefallTests(unittest.TestCase):
             mode=FreefallMode(tmp,popen=spawn);mode.control('freefall on')
             overlay=Overlay();approvals=[]
             hub=SimpleNamespace(stop=threading.Event(),response_overlay=overlay,
-                approve_external=lambda *a,**kw:approvals.append(a) or True)
+                approve_freefall=lambda *a,**kw:approvals.append(a) or True)
             api=SimpleNamespace(port=8081,key='local-key')
             job=SimpleNamespace(text='First question',chat_id='chat',cancel=threading.Event(),
                                 history=[{'request':'Earlier JARVIS question','answer':'Earlier answer'}])
@@ -214,7 +214,7 @@ class FreefallTests(unittest.TestCase):
             self.assertEqual(first[1],{'kind':'confirm','id':'x','approved':True})
             self.assertEqual(second[0]['history'][-2]['content'],'First question')
             self.assertEqual(len(approvals),2)
-            self.assertEqual(overlay.responses,['First answer','First answer'])
+            self.assertEqual(overlay.responses,[])
 
 
 if __name__=='__main__':unittest.main()

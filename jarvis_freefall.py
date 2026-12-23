@@ -43,7 +43,9 @@ def control_command(text):
                   "is freefall enabled", "is freefall mode enabled", "is freefall mode active",
                   "are you in freefall", "are you in freefall mode", "are we in freefall",
                   "are we in freefall mode", "what mode are you in", "which mode are you in",
-                  "are you running freefall", "are you running freefall mode"} or re.fullmatch(
+                  "are you running freefall", "are you running freefall mode",
+                  "you have freefall open", "you have freefall on", "freefall is on",
+                  "freefall is active", "freefall mode is on"} or re.fullmatch(
             r'are you (?:still|currently) in freefall(?: mode)?',phrase) or re.fullmatch(
             r'(?:you are|you re|we are|i am) in freefall(?: mode)?',phrase):
         return "freefall_status"
@@ -64,10 +66,12 @@ def control_command(text):
     return None
 
 
-def jarvis_system_prompt(prompt):
+def jarvis_system_prompt(prompt,autonomous=False):
     """Keep the assistant identity in the upstream screen-agent prompt."""
     prompt=prompt.replace('You are Freefall', 'You are Jarvis in Freefall mode', 1)
-    return ('Your name is Jarvis. Freefall is an active mode of Jarvis. '
+    control=('The user enabled autonomous control for this session. The host handles approval requests. '
+             'Stay within the requested task and report actual results.\n\n' if autonomous else '')
+    return (control+'Your name is Jarvis. Freefall is an active mode of Jarvis. '
             'The runtime has already enabled this mode. Use the available screen tools and follow '
             'their approval rules. Report only actions that actually ran. '
             'When the user says Jarvis, they mean you.\n\n'+prompt)
@@ -97,6 +101,7 @@ class FreefallMode:
         self.state = Path(state) / "freefall"
         self.popen = popen
         self.allow_control = allow_control
+        self.autonomous=False
         self.tool_runner=None
         self.tool_options={}
         self.workspace_lock=threading.Lock()
@@ -106,6 +111,13 @@ class FreefallMode:
         from jarvis_freefall_browser import BrowserLauncher
         self.desktop=DesktopAccess()
         self.browser=BrowserLauncher()
+
+    def set_autonomous(self,enabled):
+        if type(enabled) is not bool:raise ValueError('Invalid control mode')
+        with self.lock:
+            if enabled and (not self.enabled or not self.allow_control):
+                raise ValueError('Freefall desktop control must be enabled first')
+            self.autonomous=enabled
 
     def control(self, text):
         command = control_command(text)
@@ -119,6 +131,7 @@ class FreefallMode:
                 if not self.enabled:
                     return "Freefall is already off. Say “turn on Freefall” to start."
                 self.enabled = False
+                self.autonomous=False
                 return "Freefall mode is off."
             if command == "freefall_status":
                 return 'Freefall mode is on.' if self.enabled else 'Freefall mode is off.'
@@ -140,16 +153,16 @@ class FreefallMode:
             import copy
             job=copy.copy(job);job.text=previous
         elif mode_correction(job.text):
-            return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner))
+            return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner),self.autonomous)
         if capability_question(job.text):
-            return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner))
+            return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner),self.autonomous)
         pointer=pointer_request(job.text)
         browser=browser_request(job.text)
         app=app_request(job.text)
         route_name=tool_request(job.text) or route(job.text,getattr(job,'history',[]))
         needs_desktop=bool(pointer or browser or app or route_name in ('screen','agent'))
         if needs_desktop:
-            if not self.allow_control and (pointer or browser or app):
+            if not self.allow_control and (pointer or browser or app or route_name=='agent'):
                 return {'status':'incomplete','answer':'Desktop control is disabled in read-only mode.'}
             if self.desktop.lock.locked() and hasattr(hub,'progress'):
                 hub.progress('phase',{'name':'Waiting for the desktop'})
@@ -205,6 +218,7 @@ class FreefallMode:
         return self._run(api,job,hub)
 
     def _run(self, api, job, hub, *, pointer=None):
+        from jarvis_freefall_conversation import clean_lead
         self.state.mkdir(parents=True, exist_ok=True)
         python = os.environ.get("JARVIS_FREEFALL_PYTHON", sys.executable)
         checkout = os.environ.get("JARVIS_FREEFALL_CHECKOUT", str(Path(__file__).resolve().parent / "vendor" / "freefall"))
@@ -219,11 +233,13 @@ class FreefallMode:
         history=chat_messages(getattr(job,'history',[]),min(int(context),4096),job.text)
         request = {"text":job.text, "port":api.port, "api_key":api.key,
                    "live":self.allow_control, "history":history,
+                   "autonomous":self.autonomous,
                    "max_edge":planner_max_edge(job.text,context)}
         if pointer:request['pointer']=pointer
         rows = queue.Queue()
         replies = []
-        summary = error = outcome = denied = ""
+        summary = error = outcome = denied = execution_error = ""
+        executed=False
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         started=time.monotonic()
         if hasattr(hub,'progress'):
@@ -270,10 +286,11 @@ class FreefallMode:
                         continue
                     if kind == "reply":
                         replies.append(str(row.get("text", "")))
-                        if hub.response_overlay:hub.response_overlay.publish("\n\n".join(replies))
                     elif kind == "summary":summary = str(row.get("text", ""))
                     elif kind == "error":error = str(row.get("text", "Freefall failed."))
                     elif kind == 'denied':denied=str(row.get('text','Action denied.'))[:300]
+                    elif kind=='executed':executed=True;execution_error=denied=''
+                    elif kind=='execution_error':execution_error=str(row.get('text','Action failed.'))[:300]
                     elif kind == "status":
                         message=str(row.get('text', 'Freefall working'))[:160]
                         if hasattr(hub, 'state'):hub.state(stage=message)
@@ -292,7 +309,7 @@ class FreefallMode:
                         trace_event(hub,job,phase,action)
                     elif kind == "outcome":outcome = str(row.get("status", ""))
                     elif kind == "confirm":
-                        allowed = hub.approve_external("Freefall", "screen action",
+                        allowed = hub.approve_freefall("Freefall", "screen action",
                             {"action":row.get("text", ""), "reason":row.get("reason", "")}, job.cancel, timeout=55)
                         send({"kind":"confirm", "id":row.get("id"), "approved":allowed})
                     elif kind == "finished":finished=True;break
@@ -308,7 +325,8 @@ class FreefallMode:
                 proc.stdout.close()
         answer = "\n\n".join(replies).strip() or summary
         # The planner can repeat a denial as its final answer after calling done.
-        if denied and re.fullmatch(r'(?:hold\s+)?denied[.!]?',answer,re.I):outcome='denied'
+        if denied and (not executed or re.fullmatch(r'(?:hold\s+)?denied[.!]?',answer,re.I)):outcome='denied'
+        if execution_error and outcome=='done':outcome='failed';error=execution_error
         if pointer or denied:
             record={'time':datetime.now(timezone.utc).isoformat(),
                     'kind':pointer.get('kind') if pointer else 'planner',
@@ -322,6 +340,11 @@ class FreefallMode:
             except OSError:pass
         if job.cancel.is_set() or cancelled_at is not None:
             return {"status":"interrupted", "answer":"Freefall stopped."}
+        if (not pointer and outcome=='done' and not executed and re.match(
+                r'^(?:open|launch|click|double.?click|move|drag|type|press|scroll|close|navigate|switch)\b',
+                clean_lead(job.text),re.I)):
+            return {'status':'incomplete','answer':'No desktop action was executed. '+(error or denied or
+                    'Try naming the app, page or target more clearly.')}
         if outcome not in ('done','asked') and (error or denied):
             answer=error or 'Freefall could not complete the action. '+denied
         if not answer:

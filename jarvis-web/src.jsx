@@ -121,6 +121,19 @@ function Approval({request,act}){
     <button className="send" onClick={()=>act('/api/approval',{id:request.id,allowed:true})}>Approve</button></div>
   </section></div>
 }
+function FreefallControl({state,act}){
+  const auto=!!state.freefall_autonomous;
+  return <div className="panel-stack">
+    <p>Choose how Freefall handles action approvals in this session.</p>
+    <section><strong>Supervised</strong><p>JARVIS asks before actions that require approval.</p>
+      <button className="subtle" disabled={!auto} onClick={()=>act('/api/freefall/control-mode',{mode:'supervised'})}>
+        Use supervised control</button></section>
+    <section><strong>Full autonomy</strong><p>Freefall can approve screen actions and connected tools, including sending messages, without asking each time. System restrictions and blocked actions still apply.</p>
+      <button className="send" disabled={auto||!state.freefall_control_available} onClick={()=>act('/api/freefall/control-mode',{mode:'autonomous'})}>
+        {auto?'Autonomy enabled':'Enable full autonomy'}</button></section>
+    <small>Use Stop current task to halt work. Turning Freefall off resets this choice.</small>
+  </div>;
+}
 const Trace=React.memo(function Trace({task,stage}){
   if(task.done)return null;
   return <div className="trace-stage"><span className="live-mark"/> {stage||'Preparing context'}</div>;
@@ -564,6 +577,7 @@ function App(){
   }
   const panels=[
     ...(!state.mobile_access?[{id:'mobile-pairing',title:'Mobile QR pairing',content:<MobilePairing/>}]:[]),
+    ...(state.freefall&&!state.mobile_access?[{id:'freefall-control',title:'Freefall control',content:<FreefallControl state={state} act={act}/>}]:[]),
     {id:'chat',title:'Current chat',content:<ChatWindow state={state} view={view} act={act}
       moreChats={moreChats} olderTurns={olderTurns} notices={log.notices}/>},
     {id:'live',title:'Live dashboard',compact:true,content:<LiveDashboard state={state} act={act}/>},

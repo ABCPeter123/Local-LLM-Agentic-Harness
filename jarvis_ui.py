@@ -126,6 +126,8 @@ class Hub:
         with self.lock:
             return {'mobile_access':bool(getattr(self,'mobile_access',False)),'version':VERSION,'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
                     'freefall':bool(self.freefall and self.freefall.enabled),'mic_muted':self.mic_muted,
+                    'freefall_autonomous':bool(self.freefall and getattr(self.freefall,'autonomous',False)),
+                    'freefall_control_available':bool(self.freefall and getattr(self.freefall,'allow_control',False)),
                     'chat_id':self.chat_id,'chat_revision':self.chat_revision,
                     'workspace':str(self.workspace or ''),'native_audio':bool(self.speech),
                     'recovery':self.recovery,
@@ -648,10 +650,28 @@ class Hub:
             item['url']='/preview/'+self.preview_token+'/'+quote(item['path'],safe='/')+'?v='+str(item['id'])
         return item
 
-    def approve_external(self,server,tool,arguments,cancel,timeout=None):
-        request={'public':{'id':secrets.token_urlsafe(16),'server':server,'tool':tool,
-                           'arguments':arguments},'event':threading.Event(),'allowed':False}
+    def set_freefall_autonomous(self,enabled):
         with self.lock:
+            if not self.freefall:raise ValueError('Freefall is unavailable')
+            self.freefall.set_autonomous(enabled)
+            if enabled and self.approval_request and self.approval_request.get('freefall'):
+                self.approval_request['allowed']=True;self.approval_request['event'].set()
+            self.event('notice',{'text':'Freefall control mode changed to '+
+                ('autonomous.' if enabled else 'supervised.')})
+            self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
+
+    def approve_freefall(self,server,tool,arguments,cancel,timeout=None):
+        return self.approve_external(server,tool,arguments,cancel,timeout=timeout,freefall=True)
+
+    def approve_external(self,server,tool,arguments,cancel,timeout=None,*,freefall=False):
+        request={'public':{'id':secrets.token_urlsafe(16),'server':server,'tool':tool,
+                           'arguments':arguments},'event':threading.Event(),'allowed':False,'freefall':freefall}
+        with self.lock:
+            if cancel.is_set() or self.stop.is_set():return False
+            if (freefall and self.freefall and self.freefall.enabled and
+                    getattr(self.freefall,'autonomous',False)):
+                self.event('notice',{'text':'Freefall authorized '+str(tool)+' in autonomous mode.'})
+                return True
             if self.approval_request:return False
             self.approval_request=request
             self.stage='Waiting for approval: '+tool
@@ -1218,6 +1238,12 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                 if self.path=='/api/approval':
                     hub.decide_external(data.get('id'),data.get('allowed'))
                     return self.send(200,{'ok':True})
+                if self.path=='/api/freefall/control-mode':
+                    if mobile:return self.send(403,{'error':'Desktop access required'})
+                    mode=data.get('mode')
+                    if mode not in ('supervised','autonomous'):raise ValueError('Invalid control mode')
+                    hub.set_freefall_autonomous(mode=='autonomous')
+                    return self.send(200,{'ok':True})
                 if self.path=='/api/snapshot':
                     with hub.lock:
                         if hub.busy or not hub.prepared:raise ValueError('Wait for the current task to finish')
@@ -1375,7 +1401,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                     budget=args.budget_min*60,steps=args.steps,rounds=args.rounds,on_event=progress,
                     cancel=job.cancel,resume_checkpoint=job.checkpoint,desktop=desktop,local_root=root,
                     system_read=getattr(args,'allow_system_read',False),freefall=True,
-                    external_approval=lambda server,tool,arguments:view.approve_external(server,tool,arguments,job.cancel))
+                    external_approval=lambda server,tool,arguments:hub.approve_freefall(server,tool,arguments,job.cancel))
                 return workspace_result(result,events,job.text)
             except TaskRetry as exc:
                 active=read_active(state)

@@ -3,9 +3,11 @@ import os
 from pathlib import Path
 import queue
 import re
+import subprocess
 import threading
 import time
 from difflib import SequenceMatcher
+from urllib.parse import urlsplit
 
 from jarvis_freefall_conversation import clean_lead
 
@@ -16,23 +18,64 @@ _APPS={
     'task manager':('System32','taskmgr.exe'), 'file explorer':('','explorer.exe'),
     'windows explorer':('','explorer.exe'),
 }
+_APP_LOCATIONS={
+    'chrome':('Google/Chrome/Application/chrome.exe',),
+    'google chrome':('Google/Chrome/Application/chrome.exe',),
+    'edge':('Microsoft/Edge/Application/msedge.exe',),
+    'microsoft edge':('Microsoft/Edge/Application/msedge.exe',),
+    'visual studio code':('Programs/Microsoft VS Code/Code.exe','Microsoft VS Code/Code.exe'),
+    'vs code':('Programs/Microsoft VS Code/Code.exe','Microsoft VS Code/Code.exe'),
+}
 
 
 def app_request(text):
     phrase=clean_lead(text).strip(' .!?')
     match=re.fullmatch(r'(?:open|launch|start|run) (?:the |my )?(?:windows )?(.+)',phrase,re.I)
-    if match and match[1].lower() in _APPS:return match[1].lower()
+    if match and match[1].lower() in (_APPS.keys()|_APP_LOCATIONS.keys()):return match[1].lower()
     return None
 
 
 def launch_app(name,cancel,popen):
     if cancel.is_set():return {'status':'cancelled','answer':'Stopped.'}
-    folder,exe=_APPS[name]
-    path=Path(os.environ.get('SystemRoot',r'C:\Windows'))/folder/exe
-    try:popen([str(path)])
-    except OSError as exc:
+    try:open_desktop_target(name,popen=popen)
+    except (OSError,ValueError,RuntimeError) as exc:
         return {'status':'incomplete','answer':f'Could not open {name}. {exc}'}
     return {'status':'completed_unverified','answer':f'Requested Windows to open {name}.'}
+
+
+def open_desktop_target(target,*,popen=subprocess.Popen,startfile=None):
+    """Open a validated app, folder or web URL without invoking a shell command."""
+    target=str(target).strip().strip('"')
+    if not target or len(target)>2048 or any(ord(c)<32 for c in target):
+        raise ValueError('Invalid open target')
+    name=target.casefold()
+    if name in _APPS:
+        folder,exe=_APPS[name]
+        popen([str(Path(os.environ.get('SystemRoot',r'C:\Windows'))/folder/exe)])
+        return 'app',name
+    if name in _APP_LOCATIONS:
+        for env in ('LOCALAPPDATA','PROGRAMFILES','PROGRAMFILES(X86)'):
+            base=os.environ.get(env)
+            if not base:continue
+            for relative in _APP_LOCATIONS[name]:
+                path=Path(base)/relative
+                if path.is_file():popen([str(path)]);return 'app',name
+        raise FileNotFoundError(f'{target} is not installed in a standard location')
+    try:parsed=urlsplit(target)
+    except ValueError:raise ValueError('Invalid URL') from None
+    if parsed.scheme.lower() in ('http','https') and parsed.hostname and not parsed.username and not parsed.password:
+        kind='url'
+    else:
+        path=Path(target)
+        if not path.is_absolute() or not path.exists():raise ValueError('Unknown app or folder: '+target)
+        if path.is_dir():kind='folder'
+        elif path.is_file() and path.suffix.lower()=='.exe':
+            popen([str(path)]);return 'app',path.stem
+        else:raise ValueError('Only apps, folders and web links can be opened')
+    if startfile is None:startfile=getattr(os,'startfile',None)
+    if startfile is None:raise RuntimeError('Opening this target requires Windows')
+    startfile(target)
+    return kind,target
 
 
 def mode_correction(text):
@@ -69,7 +112,7 @@ def capability_question(text):
         r'(?:things|actions|commands|code|scripts|tools))',phrase,re.I))
 
 
-def capability_answer(options,control,workspace):
+def capability_answer(options,control,workspace,autonomous=False):
     available=[]
     if options.get('web'):available.append('research the web')
     if workspace and options.get('write'):available.append('edit workspace files')
@@ -80,7 +123,9 @@ def capability_answer(options,control,workspace):
     if not options.get('web'):result+=' Web search is disabled in this session.'
     if not options.get('commands'):result+=' Command execution is disabled in this session.'
     if not control:result+=' Desktop control is disabled in this session.'
-    return {'status':'completed','answer':result+' Actions requiring approval still ask for it.'}
+    approval=(' Freefall is authorized to handle approvals autonomously.' if autonomous else
+              ' Actions requiring approval still ask for it.')
+    return {'status':'completed','answer':result+approval}
 
 
 def tool_request(text):
@@ -157,7 +202,7 @@ _SEARCH_FILLER=set(('about after also and are best can could documentation docs 
                     'information into look make more official please research search should show some '
                     'that the their them then this through use what when where which who why with would '
                     'you your find sources articles investigate online web internet setup set up want '
-                    'whats personal year old latest current recent today').split())
+                    'whats personal year old latest current recent today open opening').split())
 
 
 def search_terms(query):
@@ -174,6 +219,9 @@ def relevant_sources(query,rows):
     ranked=[]
     for index,row in enumerate(rows):
         if not row.get('title') or not re.match(r'^https?://[^\s/]+',str(row.get('url','')),re.I):continue
+        if (re.search(r'/quote/[^/]+',row['url'],re.I) and
+                not re.search(r'\b(?:ticker|stock price|share price|quote|symbol)\b|\$',query,re.I)):
+            continue
         text=' '.join(str(row.get(k,'')) for k in ('title','snippet','url')).casefold()
         matches=sum(bool(re.search(r'\b'+re.escape(term)+r'\b',text)) for term in terms)
         if matches>=required:ranked.append((matches,-index,row))
@@ -304,6 +352,9 @@ def research(api,job,hub,*,enabled,answer,search=None):
     result=answer(api,job,hub,evidence=rows)
     # Links come from the search results, never from model-generated URLs.
     body=re.sub(r'https?://[^\s)\]>]+', '', result.get('answer','')).strip()
+    body=re.sub(r"\bI (?:cannot|can.t|am unable to) (?:execute|run|control|perform) "
+                r"[^.!?\n]*(?:workspace|desktop|commands?|actions?|Freefall)[^.!?\n]*[.!?]?\s*",'',body,flags=re.I).strip()
+    if not body:body='The search returned the following sources.'
     if re.search(r"\b(?:cannot|can.t|unable to) (?:directly )?(?:access|browse|search|read|view)\b",body,re.I):
         excerpts=[f"- {r['title']}: {r['snippet']}" for r in rows if r.get('snippet')]
         body=('The search returned these excerpts.\n'+'\n'.join(excerpts) if excerpts else
