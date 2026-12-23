@@ -175,7 +175,23 @@ async def run(request):
 def main():
     try:
         request = json.loads(sys.stdin.readline())
-        code = asyncio.run(run(request))
+        if request.get('pointer'):
+            if not request.get('live'):raise RuntimeError('Mouse control is disabled.')
+            cancel=threading.Event()
+            def receive_cancel():
+                try:
+                    # Read the pipe without holding Python's buffered stdin lock at exit.
+                    while os.read(sys.stdin.fileno(),4096):
+                        cancel.set()
+                finally:cancel.set()
+            threading.Thread(target=receive_cancel,daemon=True).start()
+            from jarvis_freefall_pointer import windows_movement
+            moved=windows_movement(request['pointer'],cancel)
+            emit('reply',text='Mouse movement completed.' if moved else 'Mouse movement stopped.')
+            emit('outcome',status='done' if moved else 'stopped')
+            code=0 if moved else 1
+        else:
+            code = asyncio.run(run(request))
         emit("finished", code=code)
         return code
     except (KeyboardInterrupt, asyncio.CancelledError):

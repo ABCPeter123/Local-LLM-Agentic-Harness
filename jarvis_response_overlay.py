@@ -9,8 +9,9 @@ import threading
 
 
 class ResponseOverlay:
-    def __init__(self, hub):
+    def __init__(self, hub, state=None):
         self.hub = hub
+        self.state = Path(state) if state is not None else hub.freefall.state
         self.lock = threading.RLock()
         self.process = None
         self.messages = None
@@ -24,7 +25,7 @@ class ResponseOverlay:
             if not self.process or self.process.poll() is not None:
                 if not create:return
                 script = Path(__file__).resolve()
-                state = self.hub.freefall.state / 'freefall-text-position.json'
+                state = self.state / 'freefall-text-position.json'
                 flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                 try:
                     state.parent.mkdir(parents=True, exist_ok=True)
@@ -107,22 +108,26 @@ class ResponseOverlay:
         with self.lock:
             running=bool(self.process and self.process.poll() is None)
             activated=state['freefall'] and (not self.active or not running)
+            deactivated=self.active and not state['freefall']
             self.active=state['freefall']
-            self._send({'kind':'mode_on' if activated else 'state' if self.active else 'hide',**state},
-                       create=self.active)
+            if activated or running:
+                self._send({'kind':'mode_on' if activated else 'mode_off' if deactivated else 'state',**state},
+                           create=activated)
 
     def level(self,value):
         pass
 
+    def begin_reply(self):
+        self._send({'kind':'begin_reply'})
+
     def publish(self, text):
         state=self._state()
-        if text and state['freefall']:
+        if text:
             self._send({'kind':'response','text':str(text)[:100000],**state},create=True)
 
     def confirm(self, request):
         state=self._state()
-        if state['freefall']:
-            self._send({'kind':'confirm','request':request,**state},create=True)
+        self._send({'kind':'confirm','request':request,**state},create=True)
 
     def clear_confirm(self, ident):
         self._send({'kind':'clear_confirm','id':ident})

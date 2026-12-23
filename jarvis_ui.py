@@ -191,6 +191,9 @@ class Hub:
             self.draft='';self.preview=None;self.transcript='';self.transcript_status='';self.source_view=None;self.desktop_frame=None
             if not (self.freefall and source=='native'):
                 self.event('user',{'text':text,'source':source,'chat_id':job.chat_id,'turn_id':job.turn_id})
+            if self.response_overlay and source!='phone':
+                begin=getattr(self.response_overlay,'begin_reply',None)
+                if begin:begin()
             self.state();self.jobs.put(job)
             self.refresh_overlay()
     def finish(self,job,result):
@@ -216,7 +219,7 @@ class Hub:
             if preview_url and job.source=='native' and getattr(self,'desktop_url',None):
                 threading.Thread(target=webbrowser.open_new_tab,
                     args=(self.desktop_url.rstrip('/')+preview_url,),daemon=True).start()
-            if self.response_overlay and not getattr(job,'suppress_overlay',False):
+            if self.response_overlay and job.source!='phone' and not getattr(job,'suppress_overlay',False):
                 self.response_overlay.publish(result.get('answer',''))
                 if job.source=='native' and not (self.freefall and self.freefall.enabled):
                     print('JARVIS:',result.get('answer',''),flush=True)
@@ -339,11 +342,11 @@ class Hub:
     def progress(self,kind,data):
         with self.lock:
             if self.current_job and self.current_job.stop_requested:return
-            if kind=='freefall_chat_delta':
+            if kind in ('freefall_chat_delta','assistant_delta'):
                 job=self.current_job
                 if not job:return
                 text=str(data.get('text',''))
-                if self.response_overlay:self.response_overlay.publish(text)
+                if self.response_overlay and job.source!='phone':self.response_overlay.publish(text)
                 if (self.speech and self.speak_replies and job.source in ('native','browser')
                         and job.speech_generation is not None and not getattr(job,'spoken_prefix','')):
                     from jarvis_speech_output import stable_first_phrase
@@ -1279,10 +1282,11 @@ def _serve(args,prepared,execute,server_factory,spoken):
     hub.mode_changed=voice.refresh_listening
     if getattr(args,'freefall',False):
         from jarvis_freefall import FreefallMode
-        from jarvis_response_overlay import ResponseOverlay
         hub.freefall=FreefallMode(prepared[2],allow_control=not args.read_only)
         hub.ack_enabled=False
-        hub.response_overlay=ResponseOverlay(hub)
+    if not getattr(args,'mobile',False):
+        from jarvis_response_overlay import ResponseOverlay
+        hub.response_overlay=ResponseOverlay(hub,prepared[2]/'freefall')
     hub.prepared=prepared;hub.capability_options=args;hub.operation_log=prepared[2]/'operations.jsonl'
     hub.attach_chats(prepared[2])
     from jarvis_milestones import Milestones

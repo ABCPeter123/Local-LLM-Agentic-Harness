@@ -114,8 +114,14 @@ class FreefallMode:
     def run(self, api, job, hub):
         from jarvis_inference import SharedModelAPI
         from jarvis_freefall_chat import route, answer, quick_answer
+        from jarvis_freefall_pointer import pointer_request
         if isinstance(api,SharedModelAPI) and not getattr(api,'profile',{}).get('vision'):
             raise RuntimeError('Freefall requires the shared Qwen 4B vision server.')
+        pointer=pointer_request(job.text)
+        if pointer:
+            if not self.allow_control:
+                return {'status':'incomplete','answer':'Mouse control is disabled in read-only mode.'}
+            return self._run(api,job,hub,pointer=pointer)
         quick=quick_answer(job.text)
         if quick is not None:return quick
         route_name=route(job.text,getattr(job,'history',[]))
@@ -127,7 +133,7 @@ class FreefallMode:
         with reservation:
             return self._run(api,job,hub)
 
-    def _run(self, api, job, hub):
+    def _run(self, api, job, hub, *, pointer=None):
         self.state.mkdir(parents=True, exist_ok=True)
         python = os.environ.get("JARVIS_FREEFALL_PYTHON", sys.executable)
         checkout = os.environ.get("JARVIS_FREEFALL_CHECKOUT", str(Path(__file__).resolve().parent / "vendor" / "freefall"))
@@ -143,12 +149,14 @@ class FreefallMode:
         request = {"text":job.text, "port":api.port, "api_key":api.key,
                    "live":self.allow_control, "history":history,
                    "max_edge":planner_max_edge(job.text,context)}
+        if pointer:request['pointer']=pointer
         rows = queue.Queue()
         replies = []
         summary = error = outcome = ""
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         started=time.monotonic()
-        if hasattr(hub,'progress'):hub.progress('phase',{'name':'Starting Freefall screen planner'})
+        if hasattr(hub,'progress'):
+            hub.progress('phase',{'name':'Moving the mouse' if pointer else 'Starting Freefall screen planner'})
         with (self.state / "worker-stderr.log").open("a", encoding="utf8") as log:
             proc = self.popen([python, "-B", "-u", str(worker)], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf8", env=env,

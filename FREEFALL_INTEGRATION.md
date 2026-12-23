@@ -10,8 +10,10 @@ Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
 The command center opens in your browser. Say “Hey Jarvis, turn on Freefall”
 or type “run Freefall.” The interface turns blue and the microphone enters
 continuous conversation mode. Say “Freefall off” to return to the orange
-interface. Right-click the transparent response text to control the microphone
-and spoken replies. Spoken replies turn on when Freefall is activated unless
+interface. Desktop replies appear in a translucent, draggable JARVIS window in
+both modes. Scroll long replies, click the × to hide the current reply, or
+right-click for microphone and speech controls. Phone replies stay on the phone.
+Spoken replies turn on when Freefall is activated unless
 you have explicitly muted them. Closing JARVIS leaves the browser showing a dark red orb
 until the connection returns.
 
@@ -30,6 +32,11 @@ Explicit screen questions use one image at 640 pixels. Screen actions use the
 planner at 640 pixels, or 512 for simple pointer moves. The planner stops after
 120 seconds or six turns. The first sentence of a streamed answer can be spoken
 while the remaining text generates.
+
+For a quick mouse test, say “move my mouse around.” Freefall moves the pointer
+in a small circle and returns it to its starting position. “Move my mouse right
+100 pixels” and “move the mouse to 500, 300” also work. Movement stops when you
+use the mouse or keyboard. Read-only sessions cannot move the pointer.
 
 For more detail, set `$env:JARVIS_FREEFALL_MAX_EDGE = '1024'` before starting.
 Values from 512 to 1280 override the default screen sizes. Larger images take

@@ -24,9 +24,26 @@ def answer(api,task,history,on_event=None):
     messages+=chat_messages(history,2048,task)
     messages.append({'role':'user','content':task})
     if on_event:on_event('model_start',{'turn':1})
-    result=api.request('/v1/chat/completions',{'model':'local-agent','messages':messages,
-        'temperature':0,'seed':42,'max_tokens':512,'stream':False,'cache_prompt':True,
-        'chat_template_kwargs':{'enable_thinking':False}},timeout=120)
+    # Only this tool-free path streams text into the reply window. Agent drafts
+    # can contain tool arguments or code that has not been delivered to the user.
+    streaming=bool(on_event and hasattr(api,'on_delta'))
+    previous=getattr(api,'on_delta',None)
+    if streaming:
+        def delta(count,elapsed,text,metrics=None):
+            # Keep the task's cancellation and timing checks active without
+            # sending the same text through the draft or speech-preview path.
+            if previous:previous(count,elapsed,'',metrics)
+            elif not (metrics and metrics.get('heartbeat')):
+                on_event('model_metrics',{'tokens':count,'seconds':round(elapsed,2),**(metrics or {})})
+            if metrics and metrics.get('heartbeat'):return
+            if text:on_event('assistant_delta',{'text':text})
+        api.on_delta=delta
+    try:
+        result=api.request('/v1/chat/completions',{'model':'local-agent','messages':messages,
+            'temperature':0,'seed':42,'max_tokens':512,'stream':False,'cache_prompt':True,
+            'chat_template_kwargs':{'enable_thinking':False}},timeout=120)
+    finally:
+        if streaming:api.on_delta=previous
     choice=result['choices'][0]
     text=(choice.get('message',{}).get('content') or '').strip()
     if not text:return None
