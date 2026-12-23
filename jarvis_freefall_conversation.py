@@ -74,6 +74,8 @@ class DirectedSpeech:
         elif directed:accepted=True
         elif re.match(r'^(?:how are you(?: doing)?|what do you (?:think|mean)|'
                       r'tell me (?:a joke|more|about)|help me)\b',phrase,re.I):accepted=True
+        elif re.match(r'^(?:go (?:ahead )?and )?(?:research|investigate|look up|browse the web)\b',
+                      phrase,re.I):accepted=True
         elif kind in ('queue','parallel','replace') and re.match(
                 r'^(?:open|go|run|move|click|make|change|use|do|start|play|write|build|show|find|search|'
                 r'check|read|set|switch|redo)\b',body,re.I):accepted=True

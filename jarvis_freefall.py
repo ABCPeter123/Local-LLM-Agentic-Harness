@@ -24,7 +24,7 @@ def control_command(text):
                          r'i want you to\s+)', '', phrase)
         if cleaned == phrase:break
         phrase = cleaned
-    phrase = re.sub(r'(?:\s+(?:please|thanks|thank you|uh|um|now))+$', '', phrase)
+    phrase = re.sub(r'(?:\s+(?:please|thanks|thank you|uh|um|right now|now))+$', '', phrase)
     if phrase in {"turn on","turn off","switch on","switch off","freefall mode"}:
         return "clarify"
     if phrase in {"freefall on", "freefall mode on", "turn on freefall", "turn on freefall mode",
@@ -39,7 +39,13 @@ def control_command(text):
                   "stop freefall", "stop freefall mode", "exit freefall", "exit freefall mode",
                   "switch back to jarvis", "return to jarvis", "normal jarvis mode"}:
         return "freefall_off"
-    if phrase in {"is freefall on", "is freefall mode on", "is freefall active", "freefall status"}:
+    if phrase in {"is freefall on", "is freefall mode on", "is freefall active", "freefall status",
+                  "is freefall enabled", "is freefall mode enabled", "is freefall mode active",
+                  "are you in freefall", "are you in freefall mode", "are we in freefall",
+                  "are we in freefall mode", "what mode are you in", "which mode are you in",
+                  "are you running freefall", "are you running freefall mode"} or re.fullmatch(
+            r'are you (?:still|currently) in freefall(?: mode)?',phrase) or re.fullmatch(
+            r'(?:you are|you re|we are|i am) in freefall(?: mode)?',phrase):
         return "freefall_status"
     if (re.match(r'^(?:turn|switch|enable|disable|activate|deactivate|start|stop|run|launch|enter|exit)\b',phrase)
             and re.search(r'\bfreefall\b',phrase)):
@@ -61,7 +67,9 @@ def control_command(text):
 def jarvis_system_prompt(prompt):
     """Keep the assistant identity in the upstream screen-agent prompt."""
     prompt=prompt.replace('You are Freefall', 'You are Jarvis in Freefall mode', 1)
-    return ('Your name is Jarvis. Freefall is a mode of Jarvis. '
+    return ('Your name is Jarvis. Freefall is an active mode of Jarvis. '
+            'The runtime has already enabled this mode. Use the available screen tools and follow '
+            'their approval rules. Report only actions that actually ran. '
             'When the user says Jarvis, they mean you.\n\n'+prompt)
 
 
@@ -89,6 +97,9 @@ class FreefallMode:
         self.state = Path(state) / "freefall"
         self.popen = popen
         self.allow_control = allow_control
+        self.tool_runner=None
+        self.tool_options={}
+        self.workspace_lock=threading.Lock()
         self.enabled = False
         self.lock = threading.RLock()
         from jarvis_freefall_tasks import DesktopAccess
@@ -120,20 +131,35 @@ class FreefallMode:
         from jarvis_freefall_chat import route
         from jarvis_freefall_pointer import pointer_request
         from jarvis_freefall_browser import browser_request
+        from jarvis_freefall_tools import (tool_request,capability_question,capability_answer,retry_request,
+                                           app_request,mode_correction)
         if isinstance(api,SharedModelAPI) and not getattr(api,'profile',{}).get('vision'):
             raise RuntimeError('Freefall requires the shared Qwen 4B vision server.')
+        previous=retry_request(job.text,getattr(job,'history',[]))
+        if previous:
+            import copy
+            job=copy.copy(job);job.text=previous
+        elif mode_correction(job.text):
+            return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner))
+        if capability_question(job.text):
+            return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner))
         pointer=pointer_request(job.text)
         browser=browser_request(job.text)
-        route_name=route(job.text,getattr(job,'history',[]))
-        needs_desktop=bool(pointer or browser or route_name in ('screen','agent'))
+        app=app_request(job.text)
+        route_name=tool_request(job.text) or route(job.text,getattr(job,'history',[]))
+        needs_desktop=bool(pointer or browser or app or route_name in ('screen','agent'))
         if needs_desktop:
-            if not self.allow_control and (pointer or browser):
+            if not self.allow_control and (pointer or browser or app):
                 return {'status':'incomplete','answer':'Desktop control is disabled in read-only mode.'}
             if self.desktop.lock.locked() and hasattr(hub,'progress'):
                 hub.progress('phase',{'name':'Waiting for the desktop'})
             if not self.desktop.acquire(getattr(job,'cancel',threading.Event()),
                                         getattr(hub,'stop',threading.Event())):raise InterruptedError('Stopped')
         try:
+            if app:
+                from jarvis_freefall_tools import launch_app
+                if hasattr(hub,'progress'):hub.progress('phase',{'name':'Opening '+app})
+                return launch_app(app,job.cancel,self.popen)
             if browser:
                 if hasattr(hub,'progress'):hub.progress('phase',{'name':'Opening the browser'})
                 return self.browser.run(browser,job.cancel)
@@ -148,6 +174,26 @@ class FreefallMode:
             return self._run(api,job,hub,pointer=pointer)
         quick=quick_answer(job.text)
         if quick is not None:return quick
+        if route_name=='research':
+            from jarvis_freefall_tools import research
+            return research(api,job,hub,enabled=self.tool_options.get('web',False),answer=answer)
+        if route_name=='workspace':
+            if not self.tool_runner:
+                return {'status':'incomplete','answer':'Workspace tools are unavailable in this session.'}
+            from jarvis_freefall_conversation import clean_lead
+            phrase=clean_lead(job.text)
+            if re.match(r'^(?:run|execute)\b',phrase,re.I) and not self.tool_options.get('commands'):
+                return {'status':'incomplete','answer':'Command execution is disabled in this session.'}
+            from jarvis_intent import requests_changes
+            if requests_changes(phrase) and not self.tool_options.get('write'):
+                return {'status':'incomplete','answer':'Workspace editing is disabled in this session.'}
+            if self.workspace_lock.locked():hub.progress('phase',{'name':'Waiting for workspace tools'})
+            while not self.workspace_lock.acquire(timeout=.1):
+                if job.cancel.is_set() or hub.stop.is_set():raise InterruptedError('Stopped')
+            try:
+                if job.cancel.is_set() or hub.stop.is_set():raise InterruptedError('Stopped')
+                return self.tool_runner(api,job,hub)
+            finally:self.workspace_lock.release()
         if route_name in ('chat','screen'):
             # Simple conversation needs no screen capture or planner process.
             edge=screen_max_edge(None) if 'JARVIS_FREEFALL_MAX_EDGE' in os.environ else 640

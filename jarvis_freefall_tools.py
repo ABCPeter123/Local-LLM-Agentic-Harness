@@ -1,0 +1,327 @@
+"""Route explicit tool requests to real JARVIS tools while Freefall is active."""
+import os
+from pathlib import Path
+import queue
+import re
+import threading
+import time
+from difflib import SequenceMatcher
+
+from jarvis_freefall_conversation import clean_lead
+
+
+_APPS={
+    'notepad':('System32','notepad.exe'), 'calculator':('System32','calc.exe'),
+    'calc':('System32','calc.exe'), 'paint':('System32','mspaint.exe'),
+    'task manager':('System32','taskmgr.exe'), 'file explorer':('','explorer.exe'),
+    'windows explorer':('','explorer.exe'),
+}
+
+
+def app_request(text):
+    phrase=clean_lead(text).strip(' .!?')
+    match=re.fullmatch(r'(?:open|launch|start|run) (?:the |my )?(?:windows )?(.+)',phrase,re.I)
+    if match and match[1].lower() in _APPS:return match[1].lower()
+    return None
+
+
+def launch_app(name,cancel,popen):
+    if cancel.is_set():return {'status':'cancelled','answer':'Stopped.'}
+    folder,exe=_APPS[name]
+    path=Path(os.environ.get('SystemRoot',r'C:\Windows'))/folder/exe
+    try:popen([str(path)])
+    except OSError as exc:
+        return {'status':'incomplete','answer':f'Could not open {name}. {exc}'}
+    return {'status':'completed_unverified','answer':f'Requested Windows to open {name}.'}
+
+
+def mode_correction(text):
+    phrase=clean_lead(text).strip(' .!?')
+    return bool(re.fullmatch(r"(?:you are|you.re) in freefall(?: mode)?(?:,? yes)? "
+                             r"you can perform (?:these|those|the|this) actions",phrase,re.I))
+
+
+def retry_request(text,history):
+    phrase=clean_lead(text).strip(' .!?')
+    correction=mode_correction(text)
+    retry=bool(re.fullmatch(r'(?:try again|do it|go ahead|run it|execute it)',phrase,re.I))
+    if not (correction or retry) or not history:return None
+    previous=history[-1]
+    request=str(previous.get('request',''))
+    kind=tool_request(request)
+    failed=previous.get('status') in ('incomplete','failed','interrupted')
+    refused=bool(re.search(r"\b(?:cannot|can.t|unable to|not in freefall|only (?:observe|provide))\b",
+                           str(previous.get('answer','')),re.I))
+    # A mode correction may retry read-only research. Side-effecting work needs
+    # an explicit retry and still goes through its normal tool approvals.
+    if (failed or refused) and (kind=='research' or (retry and kind=='workspace')):
+        return request
+    return None
+
+
+def capability_question(text):
+    phrase=' '.join(str(text).replace('’',"'").strip(' .!?').split())
+    phrase=re.sub(r'^(?:hey )?jarvis[ ,]+','',phrase,flags=re.I)
+    return bool(re.fullmatch(
+        r'(?:what can you do|what are you able to do|'
+        r'(?:can you|are you able to) (?:run|execute|perform|take|use) '
+        r'(?:(?:these|those|the|any|computer|workspace) )?'
+        r'(?:things|actions|commands|code|scripts|tools))',phrase,re.I))
+
+
+def capability_answer(options,control,workspace):
+    available=[]
+    if options.get('web'):available.append('research the web')
+    if workspace and options.get('write'):available.append('edit workspace files')
+    if workspace and options.get('commands'):available.append('run workspace commands and scripts')
+    if control:available.append('control the desktop and open browser pages')
+    result='Freefall is active.'
+    if available:result+=' I can '+', '.join(available)+'.'
+    if not options.get('web'):result+=' Web search is disabled in this session.'
+    if not options.get('commands'):result+=' Command execution is disabled in this session.'
+    if not control:result+=' Desktop control is disabled in this session.'
+    return {'status':'completed','answer':result+' Actions requiring approval still ask for it.'}
+
+
+def tool_request(text):
+    phrase=clean_lead(text).strip(' .!?')
+    phrase=re.sub(r'^(?:go (?:ahead )?and|then)\s+', '', phrase, flags=re.I)
+    if (re.match(r'^(?:what|who|how)\b',phrase,re.I) and
+            re.search(r'\b(?:latest|current|today.s|right now|recent news)\b',phrase,re.I) and
+            not re.search(r'\b(?:my|screen|desktop|workspace|file|folder|computer|system)\b',phrase,re.I)):
+        return 'research'
+    if re.match(r'^(?:do not|don.t|never|how|why|explain|describe|tell me how|what (?:is|are|does|do))\b',
+                phrase,re.I):
+        if re.match(r'^what (?:is|are) (?:in|inside) (?:my|the|this) (?:file|folder|directory)\b',phrase,re.I):
+            return 'workspace'
+        return None
+    if re.match(r'^(?:research|investigate|look up|browse (?:the web|online)|'
+                r'search (?:the (?:web|internet)|online|for)|find (?:sources|information|articles))\b',phrase,re.I):
+        if re.search(r'\b(?:my|the|this) (?:workspace|repository|repo|folder|directory|files?)\b',phrase,re.I):
+            return 'workspace'
+        return 'research'
+    if re.match(r'^(?:run|execute|test|build|create|write|implement|fix|repair|edit|modify|'
+                r'refactor|read|search|check|inspect|list|find)\b',phrase,re.I):
+        if re.search(r'\b(?:screen|mouse|cursor|keyboard|window|button|browser)\b',phrase,re.I) and not re.search(
+                r'\b(?:code|script|project|repository|file|tests?|app|program)\b',phrase,re.I):
+            return None
+        if (re.match(r'^(?:run|execute)\s+(?:the\s+|my\s+|this\s+|a\s+)?(?:python|powershell|'
+                     r'command|script|program|code|tests?|project|app|file|git|node|npm|'
+                     r'ls|dir|echo|pytest|pip|cargo|dotnet|[a-z]+-[a-z]+)\b',phrase,re.I) or
+                re.search(r'\b(?:code|files?|scripts?|tests?|project|repository|repo|workspace|folder|'
+                          r'directory|program|app|function|module|bug|game|dashboard)\b|'
+                          r'\b[\w.-]+\.(?:py|js|ts|html|css|ps1|json)\b',phrase,re.I)):
+            return 'workspace'
+    return None
+
+
+def search_query(text):
+    phrase=clean_lead(text).strip(' .!?')
+    phrase=re.sub(r'^(?:go (?:ahead )?and|then)\s+', '', phrase, flags=re.I)
+    phrase=re.sub(r'^(?:research|investigate|look up|browse (?:the web|online)(?: for)?|'
+                  r'search (?:the (?:web|internet)|online)(?: for)?|search for|'
+                  r'find (?:sources|information|articles)(?: on| about)?)\s*', '', phrase,flags=re.I)
+    return phrase[:300].strip()
+
+
+def workspace_task(text):
+    phrase=clean_lead(text)
+    return re.sub(r'^(?:go (?:ahead )?and|then)\s+', '', phrase,flags=re.I)
+
+
+def script_request(text):
+    phrase=workspace_task(text).strip().rstrip('!?').rstrip('.')
+    match=re.fullmatch(r'(?:run|execute)\s+(?:(?:the|my)\s+)?'
+                       r'(?:(?:(?:python|javascript|node)\s+)?(?:script|file)\s+(?:at\s+|named\s+)?)?'
+                       r'(?:"([^"]+)"|\'([^\']+)\'|([^\s]+))',phrase,re.I)
+    if not match:return None
+    path=next((part for part in match.groups() if part),None)
+    return path if path and Path(path).suffix.lower() in ('.py','.js','.mjs','.cjs') else None
+
+
+def run_script(path,workspace,state,job,view):
+    from jarvis_tools import JarvisWorkspace
+    ws=JarvisWorkspace(workspace,state,commands=True)
+    ws.cancel=job.cancel
+    try:
+        view.progress('tool_start',{'name':'run_project','target':path})
+        receipt=ws.call('run_project',{'path':path})
+        view.progress('tool_result',{'name':'run_project','target':path,'result':receipt})
+    finally:ws.db.close()
+    if receipt.startswith('exit=0\n'):
+        return {'status':'completed_unverified','answer':'Ran '+path+'.\n'+receipt[7:].strip()}
+    return {'status':'incomplete','answer':'Could not complete '+path+'. '+receipt[:1600]}
+
+
+_SEARCH_FILLER=set(('about after also and are best can could documentation docs for from give how '
+                    'information into look make more official please research search should show some '
+                    'that the their them then this through use what when where which who why with would '
+                    'you your find sources articles investigate online web internet setup set up want '
+                    'whats personal year old latest current recent today').split())
+
+
+def search_terms(query):
+    words=re.findall(r'[a-z0-9]+',query.casefold())
+    short_terms={'ai','uk','us','eu','vr','3d','5g','go','js','ts'}
+    return list(dict.fromkeys(w for w in words if (len(w)>2 or w.isdigit() or w in short_terms)
+                              and w not in _SEARCH_FILLER))
+
+
+def relevant_sources(query,rows):
+    terms=search_terms(query)
+    if not terms:return []
+    required=min(2,len(terms))
+    ranked=[]
+    for index,row in enumerate(rows):
+        if not row.get('title') or not re.match(r'^https?://[^\s/]+',str(row.get('url','')),re.I):continue
+        text=' '.join(str(row.get(k,'')) for k in ('title','snippet','url')).casefold()
+        matches=sum(bool(re.search(r'\b'+re.escape(term)+r'\b',text)) for term in terms)
+        if matches>=required:ranked.append((matches,-index,row))
+    return [row for _,_,row in sorted(ranked,key=lambda x:(x[0],x[1]),reverse=True)[:6]]
+
+
+def rewrite_query(api,query,job,hub):
+    """Use a short model pass to repair spelling only after public search fails."""
+    if not hasattr(api,'stream_chat'):return None
+    def delta(count,seconds,text,metrics=None):
+        if job.cancel.is_set() or hub.stop.is_set():raise InterruptedError('Stopped')
+        if not (metrics and metrics.get('heartbeat')):
+            hub.progress('model_metrics',{'tokens':count,'seconds':seconds,**(metrics or {})})
+    delta.cancel=job.cancel
+    result=api.stream_chat('/v1/chat/completions',{'model':'local-agent','temperature':0,'seed':42,
+        'max_tokens':48,'cache_prompt':True,'chat_template_kwargs':{'enable_thinking':False},
+        'messages':[{'role':'system','content':'Rewrite the request as a short web search query. '
+            'Correct spelling, preserve its topic and numbers, and do not infer a location. '
+            'Output only the search terms. Do not answer the request.'},
+            {'role':'user','content':query}]},timeout=30,on_delta=delta)
+    raw=(result['choices'][0].get('message',{}).get('content') or '').splitlines()
+    if not raw:return None
+    words=search_terms(raw[0][:150])[:8];original=search_terms(query)
+    if not words or not original:return None
+    # Drop additions unrelated to the request, including guessed locations.
+    words=[w for w in words if any(SequenceMatcher(None,w,v).ratio()>=.65 for v in original)]
+    words.extend(w for w in original if w.isdigit() and w not in words)
+    rewritten=' '.join(words)
+    return rewritten if rewritten and rewritten.casefold()!=query.casefold() else None
+
+
+def page_excerpt(text,query):
+    from jarvis_tools import Page
+    page=Page();page.feed(text)
+    terms=search_terms(query)
+    chunks=[' '.join(s.split()) for s in re.split(r'\n+|(?<=[.!?])\s+', ''.join(page.text))]
+    ranked=[]
+    for index,chunk in enumerate(chunks):
+        if not 45<=len(chunk)<=700:continue
+        score=sum(bool(re.search(r'\b'+re.escape(t)+r'\b',chunk,re.I)) for t in terms)
+        if score:ranked.append((score,index,chunk))
+    selected=sorted(sorted(ranked,key=lambda x:(-x[0],x[1]))[:4],key=lambda x:x[1])
+    return ' '.join(x[2] for x in selected)[:1600]
+
+
+def add_page_excerpts(rows,query,job,hub):
+    from jarvis_tools import fetch
+    results=queue.Queue()
+    def fetch_page(index,url):
+        try:results.put((index,page_excerpt(fetch(url),query)))
+        except Exception:results.put((index,''))
+    for index,row in enumerate(rows[:2]):
+        threading.Thread(target=fetch_page,args=(index,row['url']),daemon=True).start()
+    deadline=time.monotonic()+4
+    for _ in rows[:2]:
+        while time.monotonic()<deadline and not (job.cancel.is_set() or hub.stop.is_set()):
+            try:
+                index,excerpt=results.get(timeout=min(.1,max(.001,deadline-time.monotonic())))
+                if excerpt:rows[index]={**rows[index],'page_excerpt':excerpt}
+                break
+            except queue.Empty:continue
+        else:break
+    if job.cancel.is_set() or hub.stop.is_set():raise InterruptedError('Stopped')
+    return rows
+
+
+def research(api,job,hub,*,enabled,answer,search=None):
+    if not enabled:
+        return {'status':'incomplete','answer':'Web search is disabled in this session.'}
+    live_search=search is None
+    if live_search:
+        from jarvis_web_search import search as web_search
+        from jarvis_tools import search_links
+        search=lambda query:web_search(query,search_links)
+    query=search_query(job.text)
+    if not query:
+        return {'status':'incomplete','answer':'What would you like me to research?'}
+    if job.cancel.is_set() or hub.stop.is_set():raise InterruptedError('Stopped')
+    hub.progress('tool_start',{'name':'web_search','target':query})
+    def lookup(search_text):
+        result_queue=queue.Queue(maxsize=1)
+        def work():
+            try:result_queue.put((True,search(search_text)))
+            except Exception as exc:result_queue.put((False,exc))
+        threading.Thread(target=work,name='jarvis-freefall-search',daemon=True).start()
+        while not (job.cancel.is_set() or hub.stop.is_set()):
+            try:
+                ok,found=result_queue.get(timeout=.1)
+                if not ok:raise found
+                return found.get('results',[])
+            except queue.Empty:continue
+        raise InterruptedError('Stopped')
+    rows=relevant_sources(query,lookup(query))
+    from jarvis_web_search import wants_fresh
+    short=' '.join(search_terms(query)[:6])
+    if not rows and short and short.casefold()!=query.casefold() and not wants_fresh(query):
+        rows=relevant_sources(query,lookup(short))
+    source_query=query
+    if not rows and not wants_fresh(query):
+        rewritten=rewrite_query(api,query,job,hub)
+        if rewritten and rewritten.casefold()!=short.casefold():
+            rows=relevant_sources(rewritten,lookup(rewritten))
+            source_query=rewritten
+    if job.cancel.is_set() or hub.stop.is_set():raise InterruptedError('Stopped')
+    hub.progress('tool_result',{'name':'web_search','target':query,'result':f'{len(rows)} sources returned'})
+    if not rows:
+        return {'status':'incomplete','answer':'The web search returned no usable sources. Please try again.'}
+    if re.search(r'\b(?:best|compare|comparison|versus|recommend|better)\b',query,re.I):
+        from urllib.parse import urlsplit
+        def domain(row):return (urlsplit(row['url']).hostname or '').removeprefix('www.')
+        domains={domain(r) for r in rows}
+        if len(domains)<2 and live_search and not wants_fresh(query):
+            extra=relevant_sources(source_query,lookup((source_query+' comparison')[:300]))
+            for row in extra:
+                if domain(row) and domain(row) not in domains:
+                    rows.insert(1,row);domains.add(domain(row));break
+        if len(domains)<2:
+            sources='\n'.join(f"- {r['title']} — {r['url']}" for r in rows)
+            return {'status':'incomplete','answer':'I found only one independent source, so I cannot '
+                    'reliably compare options yet.\n\nSources\n'+sources}
+        unique=[];remaining=[];seen=set()
+        for row in rows:
+            host=domain(row)
+            if host not in seen:unique.append(row);seen.add(host)
+            else:remaining.append(row)
+        rows=(unique+remaining)[:6]
+    if live_search:rows=add_page_excerpts(rows,source_query,job,hub)
+    result=answer(api,job,hub,evidence=rows)
+    # Links come from the search results, never from model-generated URLs.
+    body=re.sub(r'https?://[^\s)\]>]+', '', result.get('answer','')).strip()
+    if re.search(r"\b(?:cannot|can.t|unable to) (?:directly )?(?:access|browse|search|read|view)\b",body,re.I):
+        excerpts=[f"- {r['title']}: {r['snippet']}" for r in rows if r.get('snippet')]
+        body=('The search returned these excerpts.\n'+'\n'.join(excerpts) if excerpts else
+              'I found relevant sources, but their search excerpts lack enough detail for a reliable answer.')
+    sources='\n'.join(f"- {r['title']} — {r['url']}" for r in rows[:4])
+    return {**result,'answer':(body+'\n\n' if body else '')+'Sources\n'+sources}
+
+
+def workspace_result(result,events,text):
+    """An execution request cannot succeed without a recorded execution tool result."""
+    phrase=clean_lead(text)
+    if re.match(r'^(?:go (?:ahead )?and\s+)?(?:run|execute|test)\b',phrase,re.I):
+        names={'run_project','run_command','run_powershell'}
+        if re.match(r'^(?:go (?:ahead )?and\s+)?test\b',phrase,re.I):names.add('verify')
+        if not any(name in names for name in events):
+            return {'status':'incomplete','answer':'No execution tool ran. The task was not executed.'}
+        failures=[value for name,value in events.items() if name in names and
+                  re.search(r'^(?:ERROR:|exit=(?!0\b))',str(value),re.I)]
+        if failures and result.get('status') in ('verified','completed_unverified','completed'):
+            return {'status':'incomplete','answer':'Execution reported an error. '+str(failures[-1])[:800]}
+    return result

@@ -271,7 +271,8 @@ class JarvisAgent(Agent):
 
 def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,read_only,
                  verify,budget,steps,rounds,agent_class=JarvisAgent,on_event=None,
-                 cancel=None,resume_checkpoint=None,desktop=False,external_approval=None,local_root=None,system_read=False):
+                 cancel=None,resume_checkpoint=None,desktop=False,external_approval=None,local_root=None,system_read=False,
+                 freefall=False):
     if on_event:on_event('phase',{'name':'Preparing context'})
     cancel=cancellation_event(cancel)
     if cancel.is_set():raise TaskCancelled('Stopped by user')
@@ -433,6 +434,11 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
             if resume_checkpoint:clear_active(state,checkpoint)
             return {'status':'completed_unverified','answer':answer}
         agent=agent_class(api,ws,task,checkpoint,steps,history)
+        if freefall:
+            agent.prefix[0]['content']+=(' Freefall mode is active in the JARVIS runtime. '
+                'Use the available tools for requested workspace actions. Earlier claims that Freefall '
+                'is off or that tools are unavailable may be incorrect. Report actual tool results.')
+            agent.base_prefix=list(agent.prefix)
         if cancel.is_set():raise TaskCancelled('Stopped by user')
         if on_event:agent.on_event=on_event
         repair_page=getattr(agent,'repair_page',None)

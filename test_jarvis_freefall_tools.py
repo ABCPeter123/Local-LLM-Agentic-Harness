@@ -1,0 +1,179 @@
+import contextlib
+from pathlib import Path
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from jarvis_freefall import FreefallMode, control_command
+from jarvis_freefall_chat import answer
+from jarvis_freefall_conversation import DirectedSpeech
+from jarvis_freefall_tools import (app_request, research, retry_request, tool_request, script_request,
+                                  workspace_result, workspace_task, relevant_sources, rewrite_query)
+from jarvis_ui import Hub, run_engine
+
+
+FAILED_REQUEST=('go and research how to setup a tradidng account and whats the best '
+                'tradding account for personal use for an 18 year old')
+CORRECTION='you are in freefall yes you can perform these actions'
+
+
+def make_job(text,history=()):
+    return SimpleNamespace(text=text,history=list(history),cancel=threading.Event(),checkpoint=None)
+
+
+class FreefallToolTests(unittest.TestCase):
+    def setUp(self):
+        self.hub=Hub()
+        self.mode=FreefallMode('.')
+        self.hub.freefall=self.mode
+        self.mode.control('Freefall on')
+        self.mode.tool_options={'web':True,'commands':True,'write':True}
+
+    def test_logged_failure_routes_to_research_and_correction_retries(self):
+        history=[{'request':FAILED_REQUEST,'answer':'I cannot conduct live research.',
+                  'status':'incomplete'}]
+        self.assertEqual(tool_request(FAILED_REQUEST),'research')
+        self.assertEqual(retry_request(CORRECTION,history),FAILED_REQUEST)
+        with patch('jarvis_freefall_tools.research',return_value={'status':'completed','answer':'Sourced'}) as search:
+            result=self.mode.run(SimpleNamespace(),make_job(CORRECTION,history),self.hub)
+        self.assertEqual(result['answer'],'Sourced')
+        self.assertEqual(search.call_args.args[1].text,FAILED_REQUEST)
+        self.assertTrue(search.call_args.kwargs['enabled'])
+
+    def test_mode_status_uses_runtime_state(self):
+        for phrase in ('Are you in Freefall?', 'What mode are you in?', 'You are in Freefall'):
+            self.assertEqual(control_command(phrase),'freefall_status')
+            self.assertEqual(self.mode.control(phrase),'Freefall mode is on.')
+        self.mode.control('Freefall off')
+        self.assertEqual(self.mode.control('Are you in Freefall?'),'Freefall mode is off.')
+
+    def test_capabilities_and_disabled_permissions_are_real(self):
+        self.mode.tool_runner=Mock()
+        result=self.mode.run(SimpleNamespace(),make_job('Can you run code?'),self.hub)
+        self.assertIn('Freefall is active',result['answer'])
+        self.assertIn('run workspace commands',result['answer'])
+        self.mode.tool_options={'web':False,'commands':False,'write':False}
+        self.assertIn('disabled',self.mode.run(SimpleNamespace(),make_job('Run my script'),self.hub)['answer'])
+        self.assertIn('disabled',self.mode.run(SimpleNamespace(),make_job(FAILED_REQUEST),self.hub)['answer'])
+        self.assertIn('disabled',self.mode.run(SimpleNamespace(),make_job('Create a Python app'),self.hub)['answer'])
+        self.mode.tool_runner.assert_not_called()
+
+    def test_search_uses_real_results_and_ignores_generated_links(self):
+        job=make_job('Research Python documentation')
+        search=Mock(return_value={'results':[{'title':'Python docs','url':'https://docs.python.org/',
+                                              'snippet':'Python documentation'}]})
+        synth=Mock(return_value={'status':'completed','answer':'Read https://invented.example/ for details.'})
+        result=research(None,job,self.hub,enabled=True,answer=synth,search=search)
+        search.assert_called_once_with('Python documentation')
+        self.assertNotIn('invented.example',result['answer'])
+        self.assertIn('https://docs.python.org/',result['answer'])
+        self.assertEqual(synth.call_args.kwargs['evidence'][0]['title'],'Python docs')
+        synth.reset_mock()
+        result=research(None,job,self.hub,enabled=True,answer=synth,search=lambda _: {'results':[]})
+        self.assertEqual(result['status'],'incomplete');synth.assert_not_called()
+
+    def test_grounded_prompt_and_no_unverified_speech_stream(self):
+        def stream(path,payload,timeout,on_delta):
+            self.assertIn('ACTIVE',payload['messages'][0]['content'])
+            self.assertIn('only the supplied search results',payload['messages'][0]['content'])
+            self.assertIn('docs.python.org',str(payload['messages']))
+            on_delta(2,1,'An unverified draft.',{})
+            return {'choices':[{'message':{'content':'A grounded answer.'},'finish_reason':'stop'}]}
+        with patch.object(self.hub,'progress') as progress:
+            result=answer(SimpleNamespace(stream_chat=stream),make_job('Research Python'),self.hub,
+                          evidence=[{'url':'https://docs.python.org/'}])
+        self.assertEqual(result['answer'],'A grounded answer.')
+        self.assertFalse(any(c.args[0]=='freefall_chat_delta' for c in progress.call_args_list))
+
+    def test_search_rejects_unrelated_results_and_can_repair_typoes(self):
+        rows=[{'title':'Welcome to Python.org','url':'https://python.org/','snippet':'Python downloads'},
+              {'title':'pathlib Python documentation','url':'https://docs.python.org/pathlib','snippet':'Paths'}]
+        self.assertEqual(relevant_sources('Python pathlib official documentation',rows),[rows[1]])
+        def stream(path,payload,timeout,on_delta):
+            return {'choices':[{'message':{'content':'trading account 18 Canada'}}]}
+        result=rewrite_query(SimpleNamespace(stream_chat=stream),'tradidng account for 18 year old',
+                             make_job('test'),self.hub)
+        self.assertEqual(result,'trading account 18')
+
+    def test_false_search_access_denial_uses_actual_excerpts(self):
+        search=lambda _: {'results':[{'title':'Python pathlib','url':'https://docs.python.org/pathlib',
+                                       'snippet':'Object-oriented filesystem paths.'}]}
+        synth=lambda *a,**k: {'status':'completed','answer':'I cannot access the documentation.'}
+        result=research(None,make_job('Research Python pathlib'),self.hub,enabled=True,answer=synth,search=search)
+        self.assertIn('Object-oriented filesystem paths.',result['answer'])
+        self.assertNotIn('cannot access',result['answer'])
+
+    def test_comparison_requires_independent_sources(self):
+        synth=Mock()
+        search=lambda _: {'results':[{'title':'Trading account','url':'https://example.org/account',
+                                       'snippet':'Trading account information'}]}
+        result=research(None,make_job('Research the best trading account'),self.hub,
+                        enabled=True,answer=synth,search=search)
+        self.assertEqual(result['status'],'incomplete')
+        self.assertIn('\n\nSources\n',result['answer'])
+        synth.assert_not_called()
+
+    def test_search_can_be_stopped_while_waiting(self):
+        entered=threading.Event();release=threading.Event();job=make_job('Research Python pathlib')
+        def search(_):
+            entered.set();release.wait(3);return {'results':[]}
+        errors=[]
+        def run():
+            try:research(None,job,self.hub,enabled=True,answer=Mock(),search=search)
+            except InterruptedError:errors.append('stopped')
+        thread=threading.Thread(target=run);thread.start()
+        try:
+            self.assertTrue(entered.wait(2));job.cancel.set();thread.join(2)
+            self.assertEqual(errors,['stopped'])
+        finally:release.set();thread.join(2)
+
+    def test_execution_requires_a_tool_receipt(self):
+        success={'status':'completed_unverified','answer':'Done'}
+        self.assertEqual(workspace_result(success,{},'Run my script')['status'],'incomplete')
+        self.assertEqual(workspace_result(success,{'run_project':'exit=1\nError'},'Run my script')['status'],'incomplete')
+        self.assertEqual(workspace_result(success,{'run_project':'exit=0\n42'},'Run my script'),success)
+        self.assertEqual(workspace_task('Please go and build a game'),'build a game')
+        self.assertEqual(script_request('Run the Python script at "my file.py"'),'my file.py')
+
+    def test_windows_app_launch_is_direct_and_respects_read_only(self):
+        self.assertEqual(app_request('Open the calculator'),'calculator')
+        self.mode.popen=Mock()
+        result=self.mode.run(SimpleNamespace(),make_job('Open the calculator'),self.hub)
+        self.assertEqual(result['status'],'completed_unverified')
+        self.assertTrue(self.mode.popen.call_args.args[0][0].endswith('calc.exe'))
+        self.mode.allow_control=False;self.mode.popen.reset_mock()
+        self.assertEqual(self.mode.run(SimpleNamespace(),make_job('Open Notepad'),self.hub)['status'],'incomplete')
+        self.mode.popen.assert_not_called()
+
+    def test_no_implicit_retry_of_side_effects(self):
+        history=[{'request':'Run my script','answer':'The command failed.','status':'incomplete'}]
+        self.assertIsNone(retry_request(CORRECTION,history))
+        self.assertEqual(retry_request('Try again',history),'Run my script')
+        self.assertTrue(DirectedSpeech().accepts('go and research Python documentation'))
+
+    def test_engine_wires_real_workspace_command(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)/'workspace';root.mkdir()
+            state=Path(temp)/'state';state.mkdir()
+            (root/'hello.py').write_text('print(6 * 7)\n',encoding='utf8')
+            self.hub.prepared=(root,root,state,{},None)
+            args=SimpleNamespace(port=1,allow_commands=True,allow_web=True,read_only=False,
+                                 budget_min=1,steps=4,rounds=1,allow_desktop=False,allow_system_read=False)
+            @contextlib.contextmanager
+            def server(*_):
+                self.hub.stop.set();yield SimpleNamespace(profile={})
+            execute=Mock(return_value={'status':'completed_unverified','answer':'Done'})
+            run_engine(self.hub,args,self.hub.prepared,execute,server,None)
+            self.hub.stop.clear()
+            result=self.mode.run(SimpleNamespace(),make_job('run hello.py'),self.hub)
+            self.assertEqual(result['status'],'completed_unverified',result)
+            self.assertIn('42',result['answer'])
+            execute.assert_not_called()
+            result=self.mode.run(SimpleNamespace(),make_job('run my script'),self.hub)
+            self.assertEqual(result['status'],'incomplete')
+            self.assertTrue(execute.call_args.kwargs['freefall'])
+
+
+if __name__=='__main__':unittest.main()

@@ -16,13 +16,28 @@ def shared_freefall_model(api,cancel):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
 
+        def reject(self,status):
+            # Windows can reset a connection if a small request body remains
+            # unread when the error response is sent.
+            self.close_connection=True
+            try:
+                length=int(self.headers.get('Content-Length','0'))
+                if 0<length<=4096:
+                    self.connection.settimeout(.25)
+                    self.rfile.read(length)
+                self.send_response(status)
+                self.send_header('Content-Length','0')
+                self.send_header('Connection','close')
+                self.end_headers()
+            except (OSError,ValueError):pass
+
         def do_POST(self):
             if (self.path!='/v1/chat/completions' or not hmac.compare_digest(
                     self.headers.get('Authorization',''),'Bearer '+key)):
-                self.send_error(403);return
+                self.reject(403);return
             try:length=int(self.headers.get('Content-Length','0'))
             except ValueError:length=0
-            if not 0<length<=32*1024*1024:self.send_error(413);return
+            if not 0<length<=32*1024*1024:self.reject(413);return
             body=self.rfile.read(length)
             sent=False
             try:

@@ -1348,6 +1348,49 @@ def load_recovery(hub,prepared,args,auto=False):
 
 def run_engine(hub,args,prepared,execute,server_factory,spoken):
     workspace,root,state,servers,verify=prepared
+    if hub.freefall and hasattr(hub.freefall,'workspace_lock'):
+        mode=hub.freefall
+        mode.tool_options={'web':bool(args.allow_web),'commands':bool(args.allow_commands),
+                           'write':not args.read_only}
+        def freefall_workspace(api,job,view):
+            from jarvis_freefall_tools import workspace_result,workspace_task,script_request,run_script
+            with hub.lock:current=hub.prepared or prepared
+            workspace,root,state,servers,verify=current
+            task=workspace_task(job.text)
+            script=script_request(task)
+            if script and args.allow_commands and not args.read_only:
+                return run_script(script,workspace,state,job,view)
+            events={}
+            def progress(kind,data):
+                if kind=='tool_result':events[data.get('name','')]=data.get('result','')
+                view.progress(kind,data)
+            desktop=getattr(args,'allow_desktop',False)
+            acquired=False
+            try:
+                if desktop:
+                    acquired=mode.desktop.acquire(job.cancel,hub.stop)
+                    if not acquired:raise InterruptedError('Stopped')
+                result=execute(api,workspace,state,task,job.history,commands=args.allow_commands,
+                    web=args.allow_web,servers=servers,read_only=args.read_only,verify=verify,
+                    budget=args.budget_min*60,steps=args.steps,rounds=args.rounds,on_event=progress,
+                    cancel=job.cancel,resume_checkpoint=job.checkpoint,desktop=desktop,local_root=root,
+                    system_read=getattr(args,'allow_system_read',False),freefall=True,
+                    external_approval=lambda server,tool,arguments:view.approve_external(server,tool,arguments,job.cancel))
+                return workspace_result(result,events,job.text)
+            except TaskRetry as exc:
+                active=read_active(state)
+                if active and active['task']==task:
+                    write_active(state,task,active['checkpoint'],active['permissions'],'paused',str(exc))
+                return {'status':'interrupted','answer':'Workspace task paused. Checkpoint saved. '+str(exc)}
+            except Exception as exc:
+                active=read_active(state)
+                if active and active['task']==task:
+                    write_active(state,task,active['checkpoint'],active['permissions'],'paused',str(exc))
+                raise
+            finally:
+                if acquired:mode.desktop.release()
+                load_recovery(hub,current,args)
+        mode.tool_runner=freefall_workspace
     job=None;delay=1;started=False;failures=0
     while not hub.stop.is_set():
         try:
