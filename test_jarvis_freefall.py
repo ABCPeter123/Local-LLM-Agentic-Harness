@@ -193,10 +193,10 @@ class FreefallTests(unittest.TestCase):
             job=SimpleNamespace(text='First question',chat_id='chat',cancel=threading.Event(),
                                 history=[{'request':'Earlier JARVIS question','answer':'Earlier answer'}])
             with patch.dict(os.environ,env):
-                result=mode.run(api,job,hub)
+                result=mode._run(api,job,hub)
                 job.text='Follow up'
                 job.history.append({'request':'First question','answer':'First answer'})
-                mode.run(api,job,hub)
+                mode._run(api,job,hub)
             self.assertEqual(result,{'status':'completed','answer':'First answer'})
             first=[json.loads(s) for s in processes[0].sent.splitlines()]
             second=[json.loads(s) for s in processes[1].sent.splitlines()]

@@ -32,6 +32,15 @@ def first_chunk(text):
     return None,text
 
 
+def stable_first_phrase(text):
+    """Return a complete opening sentence from a growing response."""
+    if '`' in text or 'http' in text.lower():return None
+    text=speech_text(text)
+    match=re.search(r'[.!?](?=\s)',text)
+    if not match or match.end()>160:return None
+    return text[:match.end()].strip()
+
+
 def speech_chunks(text, limit=160):
     text=speech_text(text)
     chunks=[]

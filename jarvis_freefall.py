@@ -67,6 +67,13 @@ def screen_max_edge(context):
     return edge
 
 
+def planner_max_edge(text, context):
+    """Use smaller frames for simple pointer moves and retain an explicit override."""
+    if 'JARVIS_FREEFALL_MAX_EDGE' in os.environ:return screen_max_edge(context)
+    if re.search(r'\b(?:move|point|circle)\b.*\b(?:mouse|cursor|pointer)\b',text,re.I):return 512
+    return 640
+
+
 class FreefallMode:
     def __init__(self, state, *, allow_control=True, popen=subprocess.Popen):
         self.state = Path(state) / "freefall"
@@ -92,8 +99,16 @@ class FreefallMode:
 
     def run(self, api, job, hub):
         from jarvis_inference import SharedModelAPI
+        from jarvis_freefall_chat import route, answer, quick_answer
         if isinstance(api,SharedModelAPI) and not getattr(api,'profile',{}).get('vision'):
             raise RuntimeError('Freefall requires the shared Qwen 4B vision server.')
+        quick=quick_answer(job.text)
+        if quick is not None:return quick
+        route_name=route(job.text,getattr(job,'history',[]))
+        if route_name in ('chat','screen'):
+            # Simple conversation needs no screen capture or planner process.
+            edge=screen_max_edge(None) if 'JARVIS_FREEFALL_MAX_EDGE' in os.environ else 640
+            return answer(api,job,hub,screen=route_name=='screen',edge=edge)
         reservation=api.external_inference() if isinstance(api,SharedModelAPI) else nullcontext()
         with reservation:
             return self._run(api,job,hub)
@@ -113,11 +128,13 @@ class FreefallMode:
         history=chat_messages(getattr(job,'history',[]),min(int(context),4096),job.text)
         request = {"text":job.text, "port":api.port, "api_key":api.key,
                    "live":self.allow_control, "history":history,
-                   "max_edge":screen_max_edge(context)}
+                   "max_edge":planner_max_edge(job.text,context)}
         rows = queue.Queue()
         replies = []
         summary = error = outcome = ""
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        started=time.monotonic()
+        if hasattr(hub,'progress'):hub.progress('phase',{'name':'Starting Freefall screen planner'})
         with (self.state / "worker-stderr.log").open("a", encoding="utf8") as log:
             proc = self.popen([python, "-B", "-u", str(worker)], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf8", env=env,
@@ -147,6 +164,10 @@ class FreefallMode:
                             send({"kind":"cancel"})
                         elif time.monotonic() - cancelled_at > 1:
                             break
+                    if time.monotonic()-started>150:
+                        error='Freefall screen planning timed out. Try a smaller request.'
+                        send({'kind':'cancel'})
+                        break
                     try: row = rows.get(timeout=.1)
                     except queue.Empty: continue
                     if row is None:break
@@ -164,6 +185,7 @@ class FreefallMode:
                         if hasattr(hub, 'state'):hub.state(stage=message)
                         if hasattr(hub, 'progress'):
                             if message.startswith('Freefall reading the screen'):
+                                hub.progress('phase', {'name':'Freefall reading the screen'})
                                 hub.progress('model_start', {})
                             elif message == 'Freefall generating a response':
                                 hub.progress('model_first_token', {})

@@ -66,7 +66,12 @@ class WindowsVoice:
                 except ValueError:
                     continue
         finally:
-            self.events.put({'event':'error','message':'Voice host exited'})
+            code=proc.poll()
+            if code is None:
+                try:code=proc.wait(timeout=.5)
+                except subprocess.TimeoutExpired:pass
+            detail=f' (exit code {code})' if code is not None else ''
+            self.events.put({'event':'error','message':'Voice host exited'+detail})
 
     def _read_errors(self,proc):
         for line in proc.stderr:

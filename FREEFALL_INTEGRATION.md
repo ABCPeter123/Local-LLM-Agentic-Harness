@@ -11,7 +11,8 @@ The command center opens in your browser. Say “Hey Jarvis, turn on Freefall”
 or type “run Freefall.” The interface turns blue and the microphone enters
 continuous conversation mode. Say “Freefall off” to return to the orange
 interface. Right-click the transparent response text to control the microphone
-and spoken replies. Closing JARVIS leaves the browser showing a dark red orb
+and spoken replies. Spoken replies turn on when Freefall is activated unless
+you have explicitly muted them. Closing JARVIS leaves the browser showing a dark red orb
 until the connection returns.
 
 Use `-NoDashboard` to suppress opening the browser. Use `-NoFreefall` to
@@ -24,10 +25,16 @@ stops a normal task and gives Freefall exclusive inference access. The server
 loads Qwen and its vision projector at startup, retaining the same GPU layer,
 MTP, prompt lookup and cache settings. The projector runs on the CPU.
 
-The default screen size is 768 pixels on its longest edge. For faster, less
-detailed screen reading, set `$env:JARVIS_FREEFALL_MAX_EDGE = '512'` before
-starting. For small text, try `1024` or `1280`. Larger images take longer to
-process. Remove the override with `Remove-Item Env:JARVIS_FREEFALL_MAX_EDGE`.
+Ordinary conversation now streams directly from Qwen without a screenshot.
+Explicit screen questions use one image at 640 pixels. Screen actions use the
+planner at 640 pixels, or 512 for simple pointer moves. The planner stops after
+120 seconds or six turns. The first sentence of a streamed answer can be spoken
+while the remaining text generates.
+
+For more detail, set `$env:JARVIS_FREEFALL_MAX_EDGE = '1024'` before starting.
+Values from 512 to 1280 override the default screen sizes. Larger images take
+longer to process. Remove the override with
+`Remove-Item Env:JARVIS_FREEFALL_MAX_EDGE`.
 
 ## Source and data
 
@@ -48,15 +55,20 @@ Close JARVIS before running the model benchmark.
 
 ~~~powershell
 $python = "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe"
-& $python -B -m unittest test_jarvis_freefall test_jarvis_freefall_conversation test_jarvis_freefall_overlay
+& $python -B -m unittest test_jarvis_freefall_chat test_jarvis_freefall test_jarvis_freefall_conversation test_jarvis_freefall_overlay
 $env:JARVIS_TEST_FREEFALL_UPSTREAM = '1'
 try { & $python -B -m unittest test_jarvis_freefall_upstream }
 finally { Remove-Item Env:JARVIS_TEST_FREEFALL_UPSTREAM }
 
 $out = "E:\LocalAI\jarvis-state\vision-test-$(Get-Date -Format yyyyMMdd-HHmmss)"
 & $python -B jarvis_vision_benchmark.py --output $out --compare-k2
+
+$out = "E:\LocalAI\jarvis-state\freefall-latency-$(Get-Date -Format yyyyMMdd-HHmmss)"
+& $python -B jarvis_freefall_latency_probe.py --output $out --voice --planner
 ~~~
 
 Add `--worker-only` to test the real Freefall worker with a synthetic screen.
 The benchmark saves timings and results to a new output directory. It does
 not measure microphone quality or prove that every screen action is correct.
+The latency probe uses generated speech and a synthetic screen. Its planner
+test is a dry run and sends no desktop input.

@@ -158,7 +158,7 @@ async def run(request):
     cfg = Config(
         provider=f"openai-compatible:{ALIAS}", decider="local", stt="off",
         data_dir=str(STATE / "brain"), runs_dir=str(STATE / "runs"),
-        app_notes=False, max_tokens=600, max_seconds=300,
+        app_notes=False, max_tokens=600, max_seconds=120, max_turns=6,
         max_edge=min(1280,max(512,int(request.get('max_edge',1280)))), fps=2.0, reasoning_effort="none",
         key_envs={"openai-compatible": ["FREEFALL_LOCAL_KEY"]},
     )

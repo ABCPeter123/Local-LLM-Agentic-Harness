@@ -50,6 +50,7 @@ class Hub:
         self.lock=threading.RLock();self.events=deque(maxlen=500);self.seq=0
         self.jobs=queue.Queue();self.stop=threading.Event()
         self.engine='loading';self.voice='off';self.busy=False;self.speak_replies=False
+        self.voice_preference=None
         self.freefall=None;self.response_overlay=None
         self.mic_muted=False;self.mic_control=None;self.mode_changed=None
         self.mic_lock=threading.Lock()
@@ -222,8 +223,13 @@ class Hub:
             if (self.speech and self.speak_replies and not job.stop_requested and not getattr(job,'suppress_overlay',False)
                     and (self.freefall or job.source in ('native','browser'))):
                 answer=str(result.get('answer',''))
-                if result.get('status')=='incomplete':answer='The task is incomplete. '+answer
-                self.speech.reply(answer,job.speech_generation)
+                prefix=getattr(job,'spoken_prefix','')
+                if prefix:
+                    from jarvis_speech_output import speech_text
+                    normalized=speech_text(answer)
+                    answer=normalized[len(prefix):].strip() if normalized.startswith(prefix) else ''
+                if result.get('status')=='incomplete':answer='The response is incomplete. '+answer
+                if answer:self.speech.reply(answer,job.speech_generation)
             self.busy=False;self.stage='Idle';self.level=0;self.current_job=None
             self.state();job.done.set()
             self.subagents.clear();self.phase_started=None
@@ -241,7 +247,9 @@ class Hub:
         if control_command(text) not in ('freefall_on','freefall_off'):return None
         with self.lock:
             if not self.busy:return None
-            return self.freefall_control(text)
+        # Mode changes can also refresh the voice host. Do that without holding
+        # the hub lock, which the voice controller may need while switching.
+        return self.freefall_control(text)
 
     def freefall_control(self,text):
         if not self.freefall:return None
@@ -257,6 +265,7 @@ class Hub:
             if command in ('voice_on','voice_off'):
                 if command=='voice_on' and not self.speech:return 'Voice output is unavailable.'
                 self.speak_replies=command=='voice_on'
+                self.voice_preference=self.speak_replies
                 if not self.speak_replies and self.speech:self.speech.begin(False)
                 answer='Voice output is on.' if self.speak_replies else 'Voice output is off.'
             else:
@@ -265,6 +274,8 @@ class Hub:
                 changed=previous!=self.freefall.enabled
                 if changed:
                     self.voice_mode='conversation' if self.freefall.enabled else 'wake'
+                    if self.voice_preference is None:
+                        self.speak_replies=bool(self.freefall.enabled and self.speech)
                 if (command=='freefall_on' and changed and self.current_job and
                         control_command(self.current_job.text)!='freefall_on'):
                     self.current_job.suppress_overlay=True
@@ -325,6 +336,19 @@ class Hub:
     def progress(self,kind,data):
         with self.lock:
             if self.current_job and self.current_job.stop_requested:return
+            if kind=='freefall_chat_delta':
+                job=self.current_job
+                if not job:return
+                text=str(data.get('text',''))
+                if self.response_overlay:self.response_overlay.publish(text)
+                if (self.speech and self.speak_replies and job.source in ('native','browser')
+                        and job.speech_generation is not None and not getattr(job,'spoken_prefix','')):
+                    from jarvis_speech_output import stable_first_phrase
+                    phrase=stable_first_phrase(text)
+                    if phrase:
+                        job.spoken_prefix=phrase
+                        self.speech.reply(phrase,job.speech_generation)
+                return
             previous_stage=self.stage
             self.live_dashboard.event(kind,data)
             if kind=='visual':
@@ -1072,6 +1096,7 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                     if type(data.get('enabled')) is not bool:raise ValueError('Invalid speech mode')
                     with hub.lock:
                         hub.speak_replies=data['enabled']
+                        hub.voice_preference=data['enabled']
                         if not hub.speak_replies and hub.speech:hub.speech.begin(False)
                     return self.send(200,{'ok':True})
                 if self.path=='/api/barge':
