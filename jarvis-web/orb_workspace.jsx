@@ -5,6 +5,16 @@ import {loadWindowPosition,saveWindowPosition} from './window_layout.js';
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(v,Math.max(lo,hi)));
 const narrowQuery='(max-width: 700px), (pointer: coarse) and (max-height: 600px)';
 
+function speedLabel(state){
+  const current=state.metrics?.decode_tps,last=state.last_decode;
+  const valid=n=>typeof n==='number'&&Number.isFinite(n)&&n>0;
+  const format=(n,estimated)=>(estimated?'~':'')+n.toFixed(1)+' t/s';
+  if(state.busy&&valid(current))return 'Decode '+format(current,state.metrics.decode_estimated!==false);
+  if(state.busy&&/processing prompt|reading the screen|preparing the model/i.test(state.stage||''))return 'Waiting for tokens';
+  if(valid(last?.value))return 'Last '+format(last.value,last.estimated);
+  return 'No speed recorded yet';
+}
+
 const orbColors={
   normal:{glow:'255,119,27',halo:'255,94,10',ring:'255,137,49',tick:'255,151,63',
     arc:'255,159,65',light:'255,215,147',mid:'255,125,32',dark:'131,44,4',
@@ -307,6 +317,7 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
         <OrbCanvas mode={mode} level={state.level} theme={theme}/>
       </button>
       <div className="orb-status" role="status" aria-live="polite"><i className={mode}/><span>J.A.R.V.I.S.</span><small>{status}</small></div>
+      {!mobile&&<div className="orb-speed" title="Output tokens per second. ~ indicates an estimate.">{speedLabel(state)}</div>}
     </div>
     {(phone?(chatOpen?['chat']:[]):mobile?open.slice(-1):open).map((id,index)=>available.has(id)&&<FloatingPanel key={(state.workspace||'')+':'+id} item={available.get(id)} index={index}
       scope={state.workspace} focus={show} close={close} report={report} mobile={mobile}/>)}

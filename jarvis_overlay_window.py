@@ -47,6 +47,9 @@ def window(state_path):
     state={'freefall':False,'voice':False,'mic_muted':False,'busy':False}
     pending=None
     response=''
+    has_reply=False
+    speed=None
+    speed_estimated=True
     activation_id=0
     activating=False
     queued_response=None
@@ -167,6 +170,9 @@ def window(state_path):
         # Cover text when scrolled beneath the fixed header.
         canvas.create_rectangle(5,5,width-5,36,fill=panel,outline=panel)
         canvas.create_text(pad,19,text='JARVIS',anchor='w',font=('Segoe UI Semibold',10),fill=accent)
+        if isinstance(speed,(int,float)) and speed>0:
+            label=('~' if speed_estimated else '')+f'{speed:.1f} t/s'
+            canvas.create_text(width-42,19,text=label,anchor='e',font=('Segoe UI',10),fill=accent)
         canvas.create_rectangle(width-36,5,width-5,35,fill=panel,outline=panel,tags='close')
         canvas.create_text(width-20,19,text='×',font=('Segoe UI',16),fill='#e3edf7',tags='close')
         canvas.create_line(pad,35,width-pad,35,fill=accent,width=1)
@@ -225,7 +231,7 @@ def window(state_path):
     threading.Thread(target=read,daemon=True).start()
 
     def poll():
-        nonlocal pending,activation_id,activating,queued_response,dismissed,scroll_offset
+        nonlocal pending,activation_id,activating,queued_response,dismissed,scroll_offset,has_reply,speed,speed_estimated
         try:
             while True:
                 row=incoming.get_nowait()
@@ -234,7 +240,13 @@ def window(state_path):
                 for key in state:
                     if key in row:state[key]=bool(row[key])
                 if kind=='begin_reply':
-                    dismissed=False;scroll_offset=0
+                    dismissed=False;scroll_offset=0;has_reply=False;speed=None
+                elif kind=='activity':
+                    if dismissed or pending:continue
+                    speed=row.get('decode_tps');speed_estimated=bool(row.get('estimated',True))
+                    if not activating:
+                        if not has_reply:display(str(row.get('stage') or 'Working'))
+                        else:draw()
                 elif kind=='hide':
                     pending=None;activation_id+=1;activating=False;queued_response=None
                     root.withdraw()
@@ -243,7 +255,7 @@ def window(state_path):
                     if activation_display:hide()
                     elif response:display(response)
                 elif kind=='mode_on':
-                    dismissed=False
+                    dismissed=False;has_reply=False;speed=None
                     activation_id+=1;activating=True;queued_response=None
                     display('Jarvis is in Freefall mode.'+(' Microphone is muted.' if state['mic_muted'] else ' Conversation is active.'),activation=True)
                     ident=activation_id
@@ -251,6 +263,7 @@ def window(state_path):
                 elif kind=='response':
                     pending=None
                     if dismissed:continue
+                    has_reply=True
                     text=str(row.get('text',''))
                     if activating:queued_response=text
                     else:display(text)
@@ -269,7 +282,7 @@ def window(state_path):
                     def report(expected=row.get('expected')):
                         send({'kind':'probe','mapped':bool(root.winfo_viewable()),
                               'items':len(canvas.find_all()),'freefall':state['freefall'],
-                              'matches':response==expected})
+                              'matches':response==expected,'speed':speed})
                     root.after(100,report)
         except queue.Empty:pass
         root.after(30,poll)

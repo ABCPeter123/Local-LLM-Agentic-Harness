@@ -37,5 +37,18 @@ class ChatOverlayTests(unittest.TestCase):
         with self.assertRaises(InterruptedError):answer(api,'Tell me a joke',[],lambda *_:None)
         self.assertIs(api.on_delta,cancelled)
 
+    def test_speed_activity_is_sent_only_to_desktop(self):
+        sent=[];hub=Hub()
+        hub.response_overlay=SimpleNamespace(activity=lambda *args:sent.append(args))
+        hub.current_job=SimpleNamespace(source='browser',stop_requested=False)
+        hub.progress('model_start',{})
+        self.assertEqual(sent[-1][0],'Processing prompt')
+        hub.progress('model_metrics',{'tokens':12,'decode_tps':32.5,'decode_estimated':True})
+        self.assertEqual(sent[-1][0],'Generating response')
+        self.assertEqual(sent[-1][1]['decode_tps'],32.5)
+        hub.current_job.source='phone';count=len(sent)
+        hub.progress('model_metrics',{'tokens':14,'decode_tps':33})
+        self.assertEqual(len(sent),count)
+
 
 if __name__=='__main__':unittest.main()

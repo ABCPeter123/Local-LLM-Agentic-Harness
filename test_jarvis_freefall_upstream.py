@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -45,11 +46,14 @@ class UpstreamSmokeTest(unittest.TestCase):
             def do_POST(self):
                 body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 seen.append(body)
-                text='answer "The rectangle is red."\ndone "Answered."\n'
-                event=json.dumps({'choices':[{'delta':{'content':text},'finish_reason':None}]})
-                data=('data: '+event+'\n\ndata: [DONE]\n\n').encode()
+                def delta(text):
+                    event=json.dumps({'choices':[{'delta':{'content':text},'finish_reason':None}]})
+                    return ('data: '+event+'\n\n').encode()
+                first=delta('answer "The rectangle ')
+                rest=delta('is red."\ndone "Answered."\n')+b'data: {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 12}}\n\ndata: [DONE]\n\n'
                 self.send_response(200);self.send_header('Content-Type','text/event-stream')
-                self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+                self.send_header('Content-Length',str(len(first)+len(rest)));self.end_headers()
+                self.wfile.write(first);self.wfile.flush();time.sleep(.4);self.wfile.write(rest)
             def log_message(self,*args):pass
         server=ThreadingHTTPServer(('127.0.0.1',0),Model)
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -76,6 +80,9 @@ class UpstreamSmokeTest(unittest.TestCase):
                 stderr=proc.stderr.read();proc.stderr.close()
                 self.assertEqual(proc.returncode,0,(events,stderr))
                 self.assertTrue(any(e['kind']=='reply' and 'red' in e['text'] for e in events),events)
+                self.assertTrue(any(e['kind']=='metrics' and not e['data'].get('final') for e in events),events)
+                self.assertTrue(any(e['kind']=='metrics' and e['data'].get('final') and
+                                    e['data']['tokens']==12 for e in events),events)
                 self.assertTrue(seen)
                 self.assertEqual(seen[0]['model'],'local-agent')
                 self.assertIn('image_url',json.dumps(seen[0]['messages']))

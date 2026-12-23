@@ -135,6 +135,15 @@ def transcribe(model,audio,wake=False,*,cancel=None):
     return model.transcribe_audio(audio,cancel=cancel)
 
 
+def listen_voice_mode(op,model,wake_model,wake,device,cancel,*,microphone,emit,followup,activity):
+    """Both wake-word and conversation modes use the same final transcriber."""
+    from jarvis_live_audio import listen_conversation
+    return listen_conversation(model,wake_model,wake,device,cancel,microphone=microphone,
+        transcribe=transcribe,emit=emit,followup=followup,activity=activity,
+        use_wake_detector=wake_model is not None,response_only=True,
+        conversation=op=='listen_conversation')
+
+
 def with_microphone_retry(operation,cancel,emit_event=emit):
     """Reopen a disconnected input device a bounded number of times."""
     for attempt in range(3):
@@ -343,11 +352,8 @@ def main():
                 try:
                     op=request.get('op')
                     if op in ('listen','listen_conversation'):
-                        from jarvis_live_audio import listen_conversation
-                        listen_conversation(model,wake_model,a.wake,device,cancel,
-                            microphone=lambda _:audio,transcribe=transcribe,emit=voice_event,
-                            followup=followup,activity=activity,use_wake_detector=wake_model is not None,
-                            response_only=True,conversation=op=='listen_conversation')
+                        listen_voice_mode(op,model,wake_model,a.wake,device,cancel,
+                            microphone=lambda _:audio,emit=voice_event,followup=followup,activity=activity)
                     elif op=='listen_once':
                         from jarvis_live_audio import listen_once_live
                         listen_once_live(model,device,cancel,microphone=lambda _:audio,

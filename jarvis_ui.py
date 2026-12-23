@@ -339,6 +339,12 @@ class Hub:
             if self.current_job:self.current_job.cancel.set()
             self.stop.set()
 
+    def overlay_activity(self):
+        job=self.current_job
+        activity=getattr(self.response_overlay,'activity',None)
+        if activity and job and job.source!='phone' and not getattr(job,'suppress_overlay',False):
+            activity(self.stage,self.metrics)
+
     def progress(self,kind,data):
         with self.lock:
             if self.current_job and self.current_job.stop_requested:return
@@ -389,6 +395,7 @@ class Hub:
                     self.stage='Generating response';self.phase_started=time.time()
                 self.metrics={'tokens':self.total_tokens+self.turn_tokens,
                     **{k:data.get(k) for k in ('decode_tps','decode_estimated','prefill_tps','request_tps','seconds')}}
+                self.overlay_activity()
                 return
             if kind=='speech_preview':
                 job=self.current_job
@@ -399,6 +406,7 @@ class Hub:
             if kind=='draft':
                 self.draft=plain_response(data.get('text',''))[-16000:];return
             if kind=='phase':self.stage=data.get('name','Working')
+            elif kind=='model_first_token':self.stage='Generating response'
             elif kind=='model_start':
                 self.stage='Processing prompt';self.model_calls+=1
                 self.total_tokens+=self.turn_tokens;self.session_total+=self.turn_tokens;self.turn_tokens=0
@@ -451,6 +459,7 @@ class Hub:
                                   '?v='+str(self.seq+1)}
                     self.event('preview',self.preview)
             if self.stage!=previous_stage:self.phase_started=time.time()
+            if self.stage!=previous_stage or kind=='model_start':self.overlay_activity()
             self.event(kind,data)
 
     def visual_link(self,item):

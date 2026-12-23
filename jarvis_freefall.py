@@ -1,6 +1,7 @@
 """Persistent Freefall mode for the JARVIS request loop."""
 import json
 from contextlib import nullcontext
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import queue
@@ -152,7 +153,7 @@ class FreefallMode:
         if pointer:request['pointer']=pointer
         rows = queue.Queue()
         replies = []
-        summary = error = outcome = ""
+        summary = error = outcome = denied = ""
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         started=time.monotonic()
         if hasattr(hub,'progress'):
@@ -202,6 +203,7 @@ class FreefallMode:
                         if hub.response_overlay:hub.response_overlay.publish("\n\n".join(replies))
                     elif kind == "summary":summary = str(row.get("text", ""))
                     elif kind == "error":error = str(row.get("text", "Freefall failed."))
+                    elif kind == 'denied':denied=str(row.get('text','Action denied.'))[:300]
                     elif kind == "status":
                         message=str(row.get('text', 'Freefall working'))[:160]
                         if hasattr(hub, 'state'):hub.state(stage=message)
@@ -229,9 +231,24 @@ class FreefallMode:
                         except subprocess.TimeoutExpired:proc.kill();proc.wait()
                 proc.stdin.close()
                 proc.stdout.close()
+        answer = "\n\n".join(replies).strip() or summary
+        # The planner can repeat a denial as its final answer after calling done.
+        if denied and re.fullmatch(r'(?:hold\s+)?denied[.!]?',answer,re.I):outcome='denied'
+        if pointer or denied:
+            record={'time':datetime.now(timezone.utc).isoformat(),
+                    'kind':pointer.get('kind') if pointer else 'planner',
+                    'status':'interrupted' if cancelled_at is not None else outcome or 'failed',
+                    'seconds':round(time.monotonic()-started,3)}
+            if error or denied:record['reason']=(error or denied)[:300]
+            elif pointer and replies and outcome=='stopped':record['reason']=replies[-1][:300]
+            try:
+                with (self.state/'action-events.jsonl').open('a',encoding='utf8') as log:
+                    log.write(json.dumps(record,ensure_ascii=True)+'\n')
+            except OSError:pass
         if job.cancel.is_set() or cancelled_at is not None:
             return {"status":"interrupted", "answer":"Freefall stopped."}
-        answer = "\n\n".join(replies).strip() or summary
+        if outcome not in ('done','asked') and (error or denied):
+            answer=error or 'Freefall could not complete the action. '+denied
         if not answer:
             return {"status":"incomplete", "answer":error or "Freefall ended without a response. Check its log."}
         status = "completed" if outcome in ("done", "asked") else "incomplete"

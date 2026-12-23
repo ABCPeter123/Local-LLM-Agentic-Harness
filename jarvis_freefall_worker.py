@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import time
 import traceback
 
 sys.dont_write_bytecode = True
@@ -32,25 +33,23 @@ async def run(request):
     from freefall.brain import loop as brain_loop
     from freefall.providers.openai_compatible import OpenAICompatibleProvider
     from jarvis_freefall import jarvis_system_prompt
+    from jarvis_freefall_metrics import StreamSpeed
 
     # Distinguish multimodal prefill from the first generated text.
     original_stream=OpenAICompatibleProvider.stream
     async def reporting_stream(self,*args,**kwargs):
         emit('status',text='Freefall reading the screen and preparing the model')
         first=True
+        speed=StreamSpeed()
         async for chunk in original_stream(self,*args,**kwargs):
             if first:
                 first=False
                 emit('status',text='Freefall generating a response')
+            sample=speed.chunk(time.monotonic(),self.timing.request_start)
+            if sample:emit('metrics',data=sample)
             yield chunk
-        timing=self.timing
-        if timing.output_tokens and timing.output_tokens>1 and timing.first_token_at and timing.done_at:
-            seconds=timing.done_at-timing.first_token_at
-            if seconds>0:
-                emit('metrics',data={'tokens':timing.output_tokens,'predicted_n':timing.output_tokens,
-                    'predicted_ms':seconds*1000,'decode_tps':(timing.output_tokens-1)/seconds,
-                    'decode_estimated':True,'seconds':timing.done_at-timing.request_start,
-                    'prompt_n':timing.input_tokens,'final':True})
+        sample=speed.finish(self.timing)
+        if sample:emit('metrics',data=sample)
     OpenAICompatibleProvider.stream=reporting_stream
 
     original_prompt=brain_loop.system_prompt
@@ -107,6 +106,9 @@ async def run(request):
             pass
 
         def __call__(self, message):
+            if message.lstrip().startswith('DENIED '):
+                reason=message.partition(': ')[2].strip()
+                emit('denied',text=reason or 'The action was denied by the safety rules.')
             if message.startswith(("provider=", "capture unavailable:", "warning:",
                                    "KILL SWITCH:", "result:")):
                 emit("status", text=message)
@@ -182,14 +184,23 @@ def main():
                 try:
                     # Read the pipe without holding Python's buffered stdin lock at exit.
                     while os.read(sys.stdin.fileno(),4096):
+                        if not hasattr(cancel,'reason'):cancel.reason='Stopped by JARVIS.'
                         cancel.set()
+                except OSError:pass
                 finally:cancel.set()
             threading.Thread(target=receive_cancel,daemon=True).start()
             from jarvis_freefall_pointer import windows_movement
-            moved=windows_movement(request['pointer'],cancel)
-            emit('reply',text='Mouse movement completed.' if moved else 'Mouse movement stopped.')
-            emit('outcome',status='done' if moved else 'stopped')
-            code=0 if moved else 1
+            try:
+                moved=windows_movement(request['pointer'],cancel)
+            except (OSError,ValueError,RuntimeError) as exc:
+                emit('error',text='Mouse movement failed. '+str(exc))
+                emit('outcome',status='failed')
+                code=1
+            else:
+                reason=getattr(cancel,'reason','Movement was interrupted.')
+                emit('reply',text='Mouse movement completed.' if moved else 'Mouse movement stopped. '+reason)
+                emit('outcome',status='done' if moved else 'stopped')
+                code=0 if moved else 1
         else:
             code = asyncio.run(run(request))
         emit("finished", code=code)

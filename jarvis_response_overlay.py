@@ -120,6 +120,11 @@ class ResponseOverlay:
     def begin_reply(self):
         self._send({'kind':'begin_reply'})
 
+    def activity(self, stage, metrics):
+        self._send({'kind':'activity','stage':str(stage)[:160],
+                    'decode_tps':metrics.get('decode_tps'),
+                    'estimated':metrics.get('decode_estimated') is not False,**self._state()},create=True)
+
     def publish(self, text):
         state=self._state()
         if text:

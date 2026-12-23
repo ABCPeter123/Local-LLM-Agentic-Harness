@@ -36,7 +36,21 @@ while the remaining text generates.
 For a quick mouse test, say “move my mouse around.” Freefall moves the pointer
 in a small circle and returns it to its starting position. “Move my mouse right
 100 pixels” and “move the mouse to 500, 300” also work. Movement stops when you
-use the mouse or keyboard. Read-only sessions cannot move the pointer.
+click, scroll, press a key, or move the pointer away from its expected path.
+This allows Remote Desktop to report JARVIS's own movement without cancelling it.
+“Move my mouse across the screen” moves to the opposite side of the current
+display. Read-only sessions cannot move the pointer.
+
+Desktop replies and the browser orb show token speed during generation. A `~`
+marks a rate estimated from streaming timing. The browser shows the last rate
+when idle. Phone layouts keep the token display hidden. Freefall records mouse
+results and denied actions in `state\freefall\action-events.jsonl` and completed
+speed measurements in `state\speed-metrics.jsonl`.
+
+Normal wake-word mode and Freefall conversation mode use the same local
+Parakeet transcriber. Normal mode also checks the wake phrase before accepting a
+command. Missing voice files now produce a setup error instead of silently
+switching to Windows speech recognition.
 
 For more detail, set `$env:JARVIS_FREEFALL_MAX_EDGE = '1024'` before starting.
 Values from 512 to 1280 override the default screen sizes. Larger images take

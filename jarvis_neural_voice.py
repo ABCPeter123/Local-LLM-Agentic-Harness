@@ -68,4 +68,4 @@ class NeuralSpeaker:
 def make_voice(root,wake='Hey Jarvis',culture='',voice='',confidence=.55):
     assets=Path(root)/'jarvis-voice'
     if installed(assets):return NeuralVoice(assets,wake,culture,voice,confidence)
-    return WindowsVoice(wake,culture,voice,confidence)
+    raise VoiceError('Local voice files are incomplete. Run start_jarvis.ps1 to verify the Parakeet setup.')

@@ -25,6 +25,7 @@
 .orb-status i{width:6px;height:6px;border-radius:50%;background:#f18a39;box-shadow:0 0 10px #ff7a1a}
 .orb-status i.speaking,.orb-status i.listening{animation:status-pulse .65s ease-in-out infinite alternate}
 .orb-status small{font-size:10px;letter-spacing:.04em;color:#ab8060}
+.orb-speed{margin-top:4px;font:11px/1.5 var(--mono);letter-spacing:.04em;color:var(--jarvis-accent,#ffad65);opacity:.85}
 @keyframes status-pulse{to{transform:scale(1.7);box-shadow:0 0 18px #ff8b33}}
 .orbit-window{position:fixed;display:flex;flex-direction:column;width:min(490px,calc(100vw - 16px));
   max-height:calc(100dvh - 100px);overflow:hidden;border:1px solid #a8613299;border-radius:15px;

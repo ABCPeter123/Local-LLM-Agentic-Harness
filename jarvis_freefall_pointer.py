@@ -1,12 +1,25 @@
 """Handle explicit, mouse-only Freefall requests without a model round trip."""
 import math
 import re
+import time
 
 
 def pointer_request(text):
     """Recognize complete movement requests. Leave clicks and named targets to the planner."""
-    phrase=str(text).strip().lower().strip(' .!?')
-    prefix=r'(?:(?:hey\s+)?jarvis[\s,]+|(?:free\s*fall|freeful)[\s,]+|(?:please|uh|um|could you|can you|would you)[\s,]+)'
+    raw=str(text).strip().lower()
+    # Speech recognition commonly misspells "circle" and repeats lead-ins.
+    raw=re.sub(r'\b(?:cirlce|circel|cirle)\b','circle',raw)
+    if re.search(r"\b(?:not|don't|dont|cannot|can't|cant|never|stop|avoid|how|why|explain|"
+                 r"click|double|drag|type|press|open|close|scroll|hold|release)\b",raw):return None
+    parts=[p.strip(' ,') for p in re.split(r'[.!?;]+',raw) if p.strip(' ,')]
+    while parts and parts[-1] in ('please','thanks','thank you','okay','ok'):parts.pop()
+    if not parts:return None
+    phrase=parts[-1]
+    if re.search(r'\b(?:mouse|cursor|pointer)\b',raw):
+        phrase=re.sub(r'\b(move|circle|wiggle)\s+it\b',r'\1 the mouse',phrase)
+    prefix=(r'(?:(?:hey\s+)?jarvis|free\s*fall|freeful|please|uh|um|like|yo|hey|alright|okay|ok|'
+            r'bro|listen to me|could you|can you|would you|will you|i need you to|i want you to|'
+            r'try to|try and)[\s,]+')
     while True:
         cleaned=re.sub('^'+prefix,'',phrase,count=1)
         if cleaned==phrase:break
@@ -16,6 +29,8 @@ def pointer_request(text):
     if (re.fullmatch(r'(?:move|wiggle)\s+'+mouse+r'(?:\s+(?:around(?: the screen| a little| for a bit)?|about|randomly))?',phrase)
             or re.fullmatch(r'(?:move\s+'+mouse+r'(?:\s+around)?\s+in (?:a circle|circles)|circle\s+'+mouse+r')',phrase)):
         return {'kind':'circle'}
+    if re.fullmatch(r'move\s+'+mouse+r'\s+across (?:the |my )?screen',phrase):
+        return {'kind':'across'}
     direction=re.fullmatch(r'move\s+'+mouse+r'\s+(?:(\d{1,4})\s*(?:pixels?|px)\s+)?(?:to the\s+)?(left|right|up|down)(?:\s+(\d{1,4})\s*(?:pixels?|px))?',phrase)
     if direction and not (direction[1] and direction[3]):
         distance=int(direction[1] or direction[3] or 160)
@@ -59,6 +74,11 @@ def movement_path(request, origin, displays):
         left,top,width,height=current
         target=(min(max(round(x+dx*request['distance']),left),left+width-1),
                 min(max(round(y+dy*request['distance']),top),top+height-1))
+    elif kind=='across':
+        left,top,width,height=current
+        target=(left+width-10 if x<left+width/2 else left+9,round(y))
+        points=[(round(x+(target[0]-x)*i/48),round(y+(target[1]-y)*i/48)) for i in range(1,49)]
+        return points,.025
     elif kind=='point':target=(request['x'],request['y'])
     elif kind=='center':
         left,top,width,height=displays[0]
@@ -78,21 +98,39 @@ def perform_movement(request, backend, cursor, displays, monitor, cancel, *, eve
     origin=cursor()
     points,interval=movement_path(request,origin,displays)
     if all(p==origin for p in points):raise ValueError('The cursor is already at that position or screen edge.')
-    checked=False
-    for point in points:
+    previous=None
+    for index,point in enumerate(points):
         if cancel.is_set() or monitor.killswitch.stopped:return False
+        if previous is not None:
+            actual=cursor()
+            if max(abs(a-b) for a,b in zip(actual,previous))>12:
+                cancel.reason='The cursor moved independently of Freefall.'
+                return False
         backend.post(event_factory('mouse_move',*point))
         if cancel.wait(interval):return False
-        if not checked and max(abs(a-b) for a,b in zip(origin,point))>8:
+        # Remote Desktop may apply an injected move a little after SendInput returns.
+        deadline=time.monotonic()+.15
+        tolerance=3 if index==len(points)-1 else 12
+        while True:
             actual=cursor()
-            if max(abs(a-b) for a,b in zip(actual,point))>3:
+            if max(abs(a-b) for a,b in zip(actual,point))<=tolerance:break
+            if time.monotonic()>=deadline:
                 raise RuntimeError('Windows did not move the cursor to the requested position.')
-            checked=True
+            if cancel.wait(.01) or monitor.killswitch.stopped:return False
+        previous=point
     if cancel.is_set() or monitor.killswitch.stopped:return False
     actual=cursor()
     if max(abs(a-b) for a,b in zip(actual,points[-1]))>3:
         raise RuntimeError('Windows did not move the cursor to the requested position.')
     return True
+
+
+def stop_on_input(cancel, kind, *_):
+    # Remote Desktop may report our own moves as untagged mouse events.
+    # Cursor position is checked after each move to detect a real takeover.
+    if kind!='mouse_move':
+        cancel.reason='User input interrupted the movement.'
+        cancel.set()
 
 
 def windows_movement(request, cancel):
@@ -105,7 +143,7 @@ def windows_movement(request, cancel):
     from freefall.safety.killswitch import KillSwitch
     backend=WindowsBackend()
     displays=[(int(d.x),int(d.y),int(d.width_pt),int(d.height_pt)) for d in list_displays()]
-    monitor=UserInputMonitor(KillSwitch(),on_user_input=lambda *_:cancel.set()).start()
+    monitor=UserInputMonitor(KillSwitch(),on_user_input=lambda *event:stop_on_input(cancel,*event)).start()
     try:
         if monitor.error:raise RuntimeError('Could not start the mouse stop monitor: '+monitor.error)
         return perform_movement(request,backend,cursor_position,displays,monitor,cancel)
