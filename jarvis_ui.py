@@ -244,7 +244,7 @@ class Hub:
         """Allow an explicit mode switch to interrupt work from the command center."""
         if not self.freefall or not isinstance(text,str) or len(text)>12000:return None
         from jarvis_freefall import control_command
-        if control_command(text) not in ('freefall_on','freefall_off'):return None
+        if control_command(text) not in ('freefall_on','freefall_off','freefall_status'):return None
         with self.lock:
             if not self.busy:return None
         # Mode changes can also refresh the voice host. Do that without holding
@@ -252,10 +252,13 @@ class Hub:
         return self.freefall_control(text)
 
     def freefall_control(self,text):
-        if not self.freefall:return None
         from jarvis_freefall import control_command
         command=control_command(text)
         if not command:return None
+        if not self.freefall:
+            if command in ('freefall_on','freefall_off','freefall_status','freefall_clarify'):
+                return 'Freefall is unavailable in this session. Start JARVIS with start_jarvis.ps1.'
+            return None
         if command=='clarify':
             return 'Which should I change? Say Freefall on, Freefall off, voice on, or voice off.'
         if command in ('mic_on','mic_off'):
@@ -284,8 +287,8 @@ class Hub:
                     self.current_job.suppress_overlay=True
                     self.stop_task()
             self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
-        if changed and self.mode_changed:self.mode_changed()
         self.refresh_overlay()
+        if changed and self.mode_changed:self.mode_changed()
         return answer
 
     def refresh_overlay(self):
@@ -1158,7 +1161,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                     workspace,root,state,servers,verify=current
                     try:
                         if job.stop_requested:raise ValueError('Stopped by user')
-                        control=hub.freefall_control(job.text) if hub.freefall else None
+                        control=hub.freefall_control(job.text)
                         if control is not None:
                             result={'status':'completed','answer':control}
                         elif hub.freefall and hub.freefall.enabled and not job.checkpoint:

@@ -38,11 +38,18 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
     browser=await chromium.launch({...browserOptions(),headless:true});
     const page=await browser.newPage({viewport:{width:1200,height:800}});
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await page.addInitScript(()=>{
+      window.freefallAnimations=[];
+      document.addEventListener('animationstart',e=>{
+        if(e.animationName==='freefall-sweep')window.freefallAnimations.push(e.pseudoElement);
+      });
+    });
     await page.goto('http://127.0.0.1:'+server.address().port);
     await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='normal');
     assert.equal(await page.locator('.command-dock').count(),1);
     freefall=true;
     await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='freefall');
+    await page.waitForFunction(()=>window.freefallAnimations.length>0);
     assert.equal(await page.locator('.freefall-workspace').count(),1);
     assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement)
       .getPropertyValue('--jarvis-accent').trim()),'#68aaff');

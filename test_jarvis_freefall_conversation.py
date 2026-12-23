@@ -15,6 +15,10 @@ from jarvis_response_overlay import ResponseOverlay
 
 
 class ConversationTests(unittest.TestCase):
+    def test_unavailable_mode_never_claims_activation(self):
+        hub=Hub()
+        self.assertIn('unavailable',hub.freefall_control('uh can you turn on free fall mode please?'))
+
     def test_text_mode_switch_interrupts_active_work(self):
         hub=Hub();hub.freefall=FreefallMode('.')
         job=hub.submit('Work on a file')
@@ -40,7 +44,7 @@ class ConversationTests(unittest.TestCase):
                 worker=threading.Thread(target=run_engine,args=(hub,args,prepared,normal,server,None),daemon=True)
                 worker.start()
                 try:
-                    activation=hub.submit('Can you turn on free fall mode, please?','native')
+                    activation=hub.submit('uh can you turn on free fall mode please?','native')
                     self.assertTrue(activation.done.wait(5))
                     self.assertTrue(hub.freefall.enabled)
                     self.assertTrue(any(c.args[0].get('kind')=='mode_on' for c in send.call_args_list))

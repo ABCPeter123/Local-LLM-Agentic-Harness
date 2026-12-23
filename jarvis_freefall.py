@@ -16,10 +16,15 @@ def control_command(text):
     phrase = " ".join(words)
     # Parakeet sometimes renders the mode name as "freeful".
     phrase = re.sub(r"\b(?:free fall|free full|freeful)\b", "freefall", phrase)
-    phrase = re.sub(r'^(?:hey )?jarvis\s+', '', phrase)
-    phrase = re.sub(r'^(?:can|could|would|will) you\s+', '', phrase)
-    phrase = re.sub(r'^(?:(?:please|uh|um)\s+)+', '', phrase)
-    phrase = re.sub(r'(?:\s+(?:please|thanks|thank you))+$', '', phrase)
+    # Speech recognition may put a filler before the polite request or wake name.
+    # Consume only known leading phrases, then match the entire command below.
+    while True:
+        cleaned = re.sub(r'^(?:(?:please|uh|um|erm|hmm|well)\s+|'
+                         r'(?:hey )?jarvis\s+|(?:can|could|would|will) you\s+|'
+                         r'i want you to\s+)', '', phrase)
+        if cleaned == phrase:break
+        phrase = cleaned
+    phrase = re.sub(r'(?:\s+(?:please|thanks|thank you|uh|um|now))+$', '', phrase)
     if phrase in {"turn on","turn off","switch on","switch off","freefall mode"}:
         return "clarify"
     if phrase in {"freefall on", "freefall mode on", "turn on freefall", "turn on freefall mode",
@@ -34,6 +39,11 @@ def control_command(text):
                   "stop freefall", "stop freefall mode", "exit freefall", "exit freefall mode",
                   "switch back to jarvis", "return to jarvis", "normal jarvis mode"}:
         return "freefall_off"
+    if phrase in {"is freefall on", "is freefall mode on", "is freefall active", "freefall status"}:
+        return "freefall_status"
+    if (re.match(r'^(?:turn|switch|enable|disable|activate|deactivate|start|stop|run|launch|enter|exit)\b',phrase)
+            and re.search(r'\bfreefall\b',phrase)):
+        return "freefall_clarify"
     if phrase in {"voice on", "turn on voice", "turn your voice on", "turn on your voice",
                   "turn the voice on", "enable voice", "speak aloud", "unmute yourself"}:
         return "voice_on"
@@ -95,6 +105,10 @@ class FreefallMode:
                     return "Freefall is already off. Say “turn on Freefall” to start."
                 self.enabled = False
                 return "Freefall mode is off."
+            if command == "freefall_status":
+                return 'Freefall mode is on.' if self.enabled else 'Freefall mode is off.'
+            if command == "freefall_clarify":
+                return 'Say “turn on Freefall” or “turn off Freefall”.'
         return command
 
     def run(self, api, job, hub):
