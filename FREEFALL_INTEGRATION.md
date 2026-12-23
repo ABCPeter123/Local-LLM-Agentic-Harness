@@ -23,15 +23,38 @@ JARVIS with `-NoFreefall -K2`. Freefall currently requires the Qwen vision
 projector.
 
 JARVIS and Freefall share one Qwen server and model slot. Activating Freefall
-stops a normal task and gives Freefall exclusive inference access. The server
+stops a normal task. Freefall releases the model between planning turns so other
+requests can run. Desktop actions are serialized to protect the shared screen. The server
 loads Qwen and its vision projector at startup, retaining the same GPU layer,
 MTP, prompt lookup and cache settings. The projector runs on the CPU.
 
 Ordinary conversation now streams directly from Qwen without a screenshot.
 Explicit screen questions use one image at 640 pixels. Screen actions use the
 planner at 640 pixels, or 512 for simple pointer moves. The planner stops after
-120 seconds or six turns. The first sentence of a streamed answer can be spoken
+90 seconds or five turns. The first sentence of a streamed answer can be spoken
 while the remaining text generates.
+
+## Tasks and follow-ups
+
+Freefall filters likely background conversation using the words it hears. Say
+“Jarvis” to address it explicitly when a request is ambiguous. This filter does
+not identify speakers, so occasional false matches remain possible.
+
+- “Make it blue” or “Instead open YouTube” changes the current task.
+- “After that, open GitHub” queues a task. Unmarked requests received while
+  busy also join the queue.
+- “In parallel, explain this error” starts a background task. Up to two
+  background tasks can run. They share the model and desktop with the main task.
+- “What is the status?” reports progress. “Stop the current task” or the
+  **Stop current task** button stops the foreground task and pauses the queue.
+  Freefall remains on. Use **Resume queue** to continue queued tasks.
+- Open **Tasks** beside the command box to see, stop, or remove individual
+  background and queued tasks.
+
+Simple website requests open directly in the default browser. A YouTube video
+request selects a public video and opens its watch page once. Browser playback
+depends on the browser's autoplay settings. Freefall records task lifecycle
+events in `state\freefall\task-events.jsonl`.
 
 For a quick mouse test, say “move my mouse around.” Freefall moves the pointer
 in a small circle and returns it to its starting position. “Move my mouse right
@@ -76,7 +99,7 @@ Close JARVIS before running the model benchmark.
 
 ~~~powershell
 $python = "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe"
-& $python -B -m unittest test_jarvis_freefall_chat test_jarvis_freefall test_jarvis_freefall_conversation test_jarvis_freefall_overlay
+& $python -B -m unittest test_jarvis_freefall_tasks test_jarvis_freefall_chat test_jarvis_freefall test_jarvis_freefall_conversation test_jarvis_freefall_overlay
 $env:JARVIS_TEST_FREEFALL_UPSTREAM = '1'
 try { & $python -B -m unittest test_jarvis_freefall_upstream }
 finally { Remove-Item Env:JARVIS_TEST_FREEFALL_UPSTREAM }

@@ -473,12 +473,13 @@ function App(){
   },[]);
   const sendPhone=useCallback(async(text,request_id)=>{
     if(previewTask(text))previewTabs.current.set(request_id,null);
-    try{return await api('/api/task',{text,request_id,source:'phone'});}
+    try{const result=await api('/api/task',{text,request_id,source:'phone'});
+      if(result.ignored)previewTabs.current.delete(request_id);return result;}
     catch(error){previewTabs.current.delete(request_id);throw error;}
   },[]);
   const synthesize=useCallback(async text=>(await api('/api/speech-audio',{text})).audio,[]);
   const phoneVoice=usePhoneConversation({enabled:!!state.mobile_access,available:!!state.mobile_mic_available,
-    busy:!!state.busy,transcribe,send:sendPhone,synthesize});
+    busy:!!state.busy,continuous:!!state.freefall,transcribe,send:sendPhone,synthesize});
   useEffect(()=>{
     if(state.mobile_access&&state.mobile_mic_available&&window.isSecureContext)
       api('/api/phone/warmup',{}).catch(()=>{});
@@ -579,7 +580,9 @@ function App(){
     ...(state.visuals||[]).map(item=>({id:'visual-'+item.id,title:item.title,wide:true,content:<VisualWindow item={item}/>})),
   ];
   return <>
-    <OrbWorkspace state={{...state,speak_replies:state.mobile_access?mobileSpeak:state.speak_replies,speaking:state.speaking||browserSpeaking||phoneVoice.phase==='speaking'}} items={panels} submit={text=>{if(state.mobile_access)phoneVoice.stop();submit(text);}} voiceAction={voiceAction}
+    <OrbWorkspace state={{...state,speak_replies:state.mobile_access?mobileSpeak:state.speak_replies,speaking:state.speaking||browserSpeaking||phoneVoice.phase==='speaking'}} items={panels} submit={text=>{if(state.mobile_access&&!state.freefall)phoneVoice.stop();submit(text);}} voiceAction={voiceAction}
+      stopTask={()=>{phoneVoice.interrupt();act('/api/stop',{});}} resumeTasks={()=>act('/api/tasks/resume',{})}
+      cancelTask={id=>act('/api/tasks/cancel',{id})}
       phoneVoice={{...phoneVoice,start:()=>{stopAudio();phoneVoice.start();}}} connected={connected} disconnected={connectionLost}
       onMute={()=>{if(state.mobile_access){const next=!mobileSpeakRef.current;mobileSpeakRef.current=next;setMobileSpeak(next);if(!next)stopAudio();}
         else act('/api/speech',{enabled:!state.speak_replies});}}

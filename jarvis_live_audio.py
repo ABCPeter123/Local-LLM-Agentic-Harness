@@ -358,6 +358,7 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
                     reset(mode)
                     continue
                 text=final.text.strip()
+                addressed=mode=='wake'
                 if mode=='wake':
                     matched,command=command_after_wake(text,wake,wake_confirmed)
                     if not matched:
@@ -375,7 +376,7 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
                     command=text
                     if wake:
                         matched,remainder=split_wake(command,wake)
-                        if matched:command=remainder
+                        if matched:command=remainder;addressed=True
                 # Give a trailing conjunction more time without splitting the audio.
                 if command and unfinished_command(command) and not forced and not extended and gate.ending<1.6:
                     extended=True
@@ -388,6 +389,7 @@ def _listen(model,wake_model,wake,device,cancel,*,microphone,transcribe,emit,
                     reset(mode)
                     continue
                 emit('transcript',text=command,final=True)
+                if conversation and addressed:emit('addressed')
                 emit('utterance',text=command)
                 return
             emit('cancelled')

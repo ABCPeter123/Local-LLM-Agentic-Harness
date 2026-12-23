@@ -13,10 +13,13 @@ class SharedModelAPI:
         return getattr(self.api,name)
 
     @contextmanager
-    def inference(self,timeout):
+    def inference(self,timeout,cancel=None):
         start=time.monotonic()
-        if not self.inference_lock.acquire(timeout=max(0,timeout)):
-            raise TimeoutError('The shared model is busy')
+        while True:
+            if cancel and cancel.is_set():raise InterruptedError('Stopped')
+            left=timeout-(time.monotonic()-start)
+            if left<=0:raise TimeoutError('The shared model is busy')
+            if self.inference_lock.acquire(timeout=min(.1,left)):break
         try:
             left=timeout-(time.monotonic()-start)
             if left<=0:raise TimeoutError('The shared model is busy')
@@ -29,14 +32,14 @@ class SharedModelAPI:
             return self.api.request(path,data,timeout=left)
 
     def stream_chat(self,path,data,timeout=300,on_delta=None):
-        with self.inference(timeout) as left:
+        with self.inference(timeout,getattr(on_delta,'cancel',None)) as left:
             return self.api.stream_chat(path,data,timeout=left,on_delta=on_delta)
 
     @contextmanager
-    def external_inference(self,timeout=300):
+    def external_inference(self,timeout=300,cancel=None):
         """Reserve the same model while the Freefall process calls it directly."""
         slot=getattr(self.api,'slot_cache',None)
-        with self.inference(timeout):
+        with self.inference(timeout,cancel):
             try:
                 with (slot.inference() if slot else nullcontext()):yield
             finally:

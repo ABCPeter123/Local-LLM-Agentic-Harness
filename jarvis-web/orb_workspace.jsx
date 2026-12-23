@@ -240,7 +240,7 @@ export function Chart({item}){
   </div>;
 }
 
-export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connected,disconnected,onMute,audioControls}){
+export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connected,disconnected,onMute,audioControls,stopTask,resumeTasks,cancelTask}){
   const workspace=useRef(null);
   const [narrow,setMobile]=useState(()=>window.matchMedia(narrowQuery).matches);
   const phone=!!state.mobile_access,mobile=phone||narrow;
@@ -293,7 +293,7 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
   const modeSwitch=!state.mobile_access&&((/\b(?:free\s*fall|freeful)\b/i.test(text)&&
     /\b(?:on|off|enable|disable|activate|deactivate|start|stop|run|launch|enter|exit|switch)\b/i.test(text))||
     /\b(?:switch back to|return to|normal)\s+jarvis\b/i.test(text));
-  const canSend=(!state.busy||state.stopping||modeSwitch)&&!state.pending_prompt;
+  const canSend=(!state.busy||state.freefall||state.stopping||modeSwitch)&&!state.pending_prompt;
   function send(){if(canSend&&text.trim()){submit(text.trim());setText('');show('chat');}}
   const mode=phone?(phoneVoice.phase==='speaking'?'speaking':phoneVoice.phase==='listening'?'listening':
     ['transcribing','thinking'].includes(phoneVoice.phase)||state.busy?'working':'idle'):
@@ -322,6 +322,24 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
     {(phone?(chatOpen?['chat']:[]):mobile?open.slice(-1):open).map((id,index)=>available.has(id)&&<FloatingPanel key={(state.workspace||'')+':'+id} item={available.get(id)} index={index}
       scope={state.workspace} focus={show} close={close} report={report} mobile={mobile}/>)}
     <div className="command-dock">
+      {state.freefall&&(state.busy||state.background_tasks?.length>0||state.queued_tasks?.length>0)&&
+        <div className="freefall-task-controls" aria-label="Freefall tasks">
+          {(state.busy||state.background_tasks?.length>0)&&<button type="button" className="freefall-stop"
+            disabled={state.stopping} onClick={stopTask}>{state.stopping?'Stopping…':'■ Stop current task'}</button>}
+          {!!state.queued_tasks?.length&&<span>{state.queued_tasks.length} queued</span>}
+          {state.task_paused&&!!state.queued_tasks?.length&&<button type="button" onClick={resumeTasks}>Resume queue</button>}
+          {!!state.background_tasks?.length&&<span title={state.background_tasks.map(t=>t.text+' — '+t.stage).join('\n')}>
+            {state.background_tasks.length} background</span>}
+          {!!(state.background_tasks?.length||state.queued_tasks?.length)&&<details className="freefall-task-list">
+            <summary>Tasks</summary>
+            <div>
+              {(state.background_tasks||[]).map(t=><section key={t.id}><span><b>Background</b> {t.text}<small>{t.stage}</small></span>
+                <button type="button" onClick={()=>cancelTask(t.id)}>Stop</button></section>)}
+              {(state.queued_tasks||[]).map(t=><section key={t.id}><span><b>Queued</b> {t.text}</span>
+                <button type="button" onClick={()=>cancelTask(t.id)}>Remove</button></section>)}
+            </div>
+          </details>}
+        </div>}
       {menu&&<div className="dock-menu" aria-label="Available windows">
         <div className="dock-menu-title">Windows</div>
         {items.map(item=><button key={item.id} onClick={()=>show(item.id)}>

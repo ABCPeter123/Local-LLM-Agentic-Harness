@@ -101,7 +101,7 @@ class ResponseOverlay:
                 'mic_muted':bool(self.hub.mic_muted),
                 'freefall':bool(self.hub.freefall and self.hub.freefall.enabled),
                 'listening':self.hub.voice in ('listening','waiting','hearing'),
-                'busy':bool(self.hub.busy)}
+                'busy':bool(self.hub.busy or getattr(self.hub,'background_jobs',{}))}
 
     def refresh(self):
         state=self._state()

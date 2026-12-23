@@ -1,0 +1,72 @@
+"""Share the local model between Freefall turns and other JARVIS requests."""
+from contextlib import contextmanager
+import hmac
+import http.client
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import secrets
+import socket
+import threading
+from types import SimpleNamespace
+
+
+@contextmanager
+def shared_freefall_model(api,cancel):
+    key=secrets.token_urlsafe(24)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+
+        def do_POST(self):
+            if (self.path!='/v1/chat/completions' or not hmac.compare_digest(
+                    self.headers.get('Authorization',''),'Bearer '+key)):
+                self.send_error(403);return
+            try:length=int(self.headers.get('Content-Length','0'))
+            except ValueError:length=0
+            if not 0<length<=32*1024*1024:self.send_error(413);return
+            body=self.rfile.read(length)
+            sent=False
+            try:
+                # Release the model between planning turns so another task can run.
+                with api.external_inference(cancel=cancel):
+                    conn=http.client.HTTPConnection('127.0.0.1',api.port,timeout=300)
+                    done=threading.Event()
+                    upstream=[None]
+                    def watch():
+                        while not done.wait(.1):
+                            if cancel.is_set():
+                                sock=upstream[0] or conn.sock
+                                if sock:
+                                    try:sock.shutdown(socket.SHUT_RDWR)
+                                    except OSError:pass
+                                return
+                    threading.Thread(target=watch,daemon=True).start()
+                    try:
+                        conn.request('POST','/v1/chat/completions',body,headers={
+                            'Authorization':'Bearer '+api.key,'Content-Type':'application/json'})
+                        upstream[0]=conn.sock
+                        response=conn.getresponse()
+                        self.send_response(response.status)
+                        self.send_header('Content-Type',response.getheader('Content-Type','application/json'))
+                        self.send_header('Connection','close');self.end_headers();sent=True
+                        while not cancel.is_set():
+                            chunk=response.read1(16384)
+                            if not chunk:break
+                            self.wfile.write(chunk);self.wfile.flush()
+                    finally:
+                        done.set();conn.close()
+            except (OSError,ValueError,http.client.HTTPException,InterruptedError):
+                if not sent:
+                    try:self.send_error(503,'Local model request stopped')
+                    except OSError:pass
+            finally:self.close_connection=True
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads=True
+        block_on_close=False
+
+    server=Server(('127.0.0.1',0),Handler)
+    thread=threading.Thread(target=lambda:server.serve_forever(poll_interval=.1),daemon=True)
+    thread.start()
+    try:yield SimpleNamespace(port=server.server_port,key=key,profile=api.profile)
+    finally:
+        server.shutdown();server.server_close();thread.join(timeout=1)

@@ -1,6 +1,5 @@
 """Persistent Freefall mode for the JARVIS request loop."""
 import json
-from contextlib import nullcontext
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -92,6 +91,10 @@ class FreefallMode:
         self.allow_control = allow_control
         self.enabled = False
         self.lock = threading.RLock()
+        from jarvis_freefall_tasks import DesktopAccess
+        from jarvis_freefall_browser import BrowserLauncher
+        self.desktop=DesktopAccess()
+        self.browser=BrowserLauncher()
 
     def control(self, text):
         command = control_command(text)
@@ -114,25 +117,46 @@ class FreefallMode:
 
     def run(self, api, job, hub):
         from jarvis_inference import SharedModelAPI
-        from jarvis_freefall_chat import route, answer, quick_answer
+        from jarvis_freefall_chat import route
         from jarvis_freefall_pointer import pointer_request
+        from jarvis_freefall_browser import browser_request
         if isinstance(api,SharedModelAPI) and not getattr(api,'profile',{}).get('vision'):
             raise RuntimeError('Freefall requires the shared Qwen 4B vision server.')
         pointer=pointer_request(job.text)
+        browser=browser_request(job.text)
+        route_name=route(job.text,getattr(job,'history',[]))
+        needs_desktop=bool(pointer or browser or route_name in ('screen','agent'))
+        if needs_desktop:
+            if not self.allow_control and (pointer or browser):
+                return {'status':'incomplete','answer':'Desktop control is disabled in read-only mode.'}
+            if self.desktop.lock.locked() and hasattr(hub,'progress'):
+                hub.progress('phase',{'name':'Waiting for the desktop'})
+            if not self.desktop.acquire(getattr(job,'cancel',threading.Event()),
+                                        getattr(hub,'stop',threading.Event())):raise InterruptedError('Stopped')
+        try:
+            if browser:
+                if hasattr(hub,'progress'):hub.progress('phase',{'name':'Opening the browser'})
+                return self.browser.run(browser,job.cancel)
+            return self._run_routed(api,job,hub,pointer,route_name)
+        finally:
+            if needs_desktop:self.desktop.release()
+
+    def _run_routed(self,api,job,hub,pointer,route_name):
+        from jarvis_inference import SharedModelAPI
+        from jarvis_freefall_chat import answer,quick_answer
         if pointer:
-            if not self.allow_control:
-                return {'status':'incomplete','answer':'Mouse control is disabled in read-only mode.'}
             return self._run(api,job,hub,pointer=pointer)
         quick=quick_answer(job.text)
         if quick is not None:return quick
-        route_name=route(job.text,getattr(job,'history',[]))
         if route_name in ('chat','screen'):
             # Simple conversation needs no screen capture or planner process.
             edge=screen_max_edge(None) if 'JARVIS_FREEFALL_MAX_EDGE' in os.environ else 640
             return answer(api,job,hub,screen=route_name=='screen',edge=edge)
-        reservation=api.external_inference() if isinstance(api,SharedModelAPI) else nullcontext()
-        with reservation:
-            return self._run(api,job,hub)
+        if isinstance(api,SharedModelAPI):
+            from jarvis_freefall_model_proxy import shared_freefall_model
+            with shared_freefall_model(api,job.cancel) as proxy:
+                return self._run(proxy,job,hub)
+        return self._run(api,job,hub)
 
     def _run(self, api, job, hub, *, pointer=None):
         self.state.mkdir(parents=True, exist_ok=True)
@@ -215,6 +239,11 @@ class FreefallMode:
                                 hub.progress('model_first_token', {})
                     elif kind == "metrics" and hasattr(hub, 'progress'):
                         hub.progress('model_metrics', row.get('data', {}))
+                    elif kind == 'step' and hasattr(hub,'progress'):
+                        phase=row.get('phase','monitoring');action=str(row.get('action','action'))[:60]
+                        hub.progress('phase',{'name':('Performing ' if phase=='performing' else 'Monitoring ')+action})
+                        from jarvis_freefall_tasks import trace_event
+                        trace_event(hub,job,phase,action)
                     elif kind == "outcome":outcome = str(row.get("status", ""))
                     elif kind == "confirm":
                         allowed = hub.approve_external("Freefall", "screen action",

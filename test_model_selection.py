@@ -30,6 +30,7 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertTrue(options['prompt_lookup'])
         self.assertNotIn('model', options)
         self.assertNotIn('depth', options)
+        self.assertEqual(self.factory_options(['--gpu-layers','5'])['layers'],5)
 
     def test_alternate_model_disables_speculation_by_default(self):
         options = self.factory_options(['--model', str(self.model), '--gpu-layers', '24',
@@ -60,7 +61,7 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertNotIn('draft-mtp', command)
 
     def test_rejects_invalid_models_and_conflicting_options(self):
-        for extra in (['--gpu-layers', '5'], ['--model', str(self.model), '--gpu-layers', '100'],
+        for extra in (['--gpu-layers', '100'], ['--model', str(self.model), '--gpu-layers', '100'],
                       ['--model', str(self.root / 'missing.gguf')],
                       ['--model', str(self.model), '--runtime-profile', 'profile.json']):
             with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()):

@@ -95,6 +95,19 @@
 .dock-input button:hover{background:#6b351c66;color:#ffc18b}
 .dock-input .dock-send{background:#a34b19;color:#ffe0bd;border:1px solid #d2702b}
 .dock-input .dock-send:disabled{background:transparent;border-color:transparent;opacity:.35}
+.freefall-task-controls{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin:0 0 7px;
+  color:#a9d5fa;font-size:12px}
+.freefall-task-controls button{border:1px solid #4d87b7;background:#102538;color:#cde8ff;border-radius:9px;padding:6px 10px}
+.freefall-task-controls .freefall-stop{border-color:#bf5861;background:#382029;color:#ffd9dc}
+.freefall-task-controls button:disabled{opacity:.55}
+.freefall-task-list{position:relative}
+.freefall-task-list summary{cursor:pointer;padding:6px;color:#cde8ff}
+.freefall-task-list>div{position:absolute;bottom:100%;right:0;width:min(330px,85vw);max-height:35vh;overflow:auto;
+  background:#102538;border:1px solid #4d87b7;border-radius:10px;padding:7px;box-shadow:0 8px 30px #0008}
+.freefall-task-list section{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px;
+  border-bottom:1px solid #42678755;overflow-wrap:anywhere}
+.freefall-task-list section span{min-width:0}
+.freefall-task-list section small{display:block;color:#90b7d9}
 .dock-menu{position:absolute;bottom:calc(100% + 10px);left:0;width:min(290px,100%);max-height:55vh;
   overflow:auto;background:#21150ff5;backdrop-filter:blur(20px);border:1px solid #95582e;
   border-radius:13px;padding:8px;box-shadow:0 15px 45px #0008}

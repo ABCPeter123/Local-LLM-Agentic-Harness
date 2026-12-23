@@ -85,6 +85,34 @@ async def run(request):
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
             self.said = Replies()
+            self.tab_opened = False
+            self.open_failures = 0
+
+        async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+            keys={str(k).lower() for k in cmd.args.get('keys', [])} if cmd.verb=='press' else set()
+            new_tab=bool(keys & {'ctrl','control','cmd','command','win','windows'} and 't' in keys)
+            if cmd.verb=='open' or (new_tab and self.tab_opened):
+                if assessment is not None:assessment.cancel()
+                self._not_run(cmd)
+                await self.gate.finalize(cmd,brain_loop.Verdict('deny','Repeated or unavailable browser action'))
+                timing.dispatched_t=self.clock.now()
+                timing.extra['verdict']='deny'
+                self._finish_timing(timing)
+                self.confirmed.append(f'{cmd.as_written} (skipped)')
+                self.feedback.append('Opening apps through this planner is unavailable on Windows. '
+                                     'Use the existing window. Do not repeat the new-tab action.')
+                self.open_failures += 1
+                if self.open_failures>=2:self.killswitch.trigger('Repeated browser open action')
+                emit('step', phase='monitoring', action='Skipped repeated browser action')
+                return
+            if new_tab:self.tab_opened=True
+            if cmd.verb in ('type','press') and not new_tab:
+                self.tab_opened=False
+            active=cmd.verb in ('click','double','move','drag','scroll','press','type','open',
+                                'hold','release','inspect','point')
+            if active:emit('step',phase='performing',action=cmd.verb)
+            await super()._dispatch(cmd,timing,frame,assessment,plan)
+            if active:emit('step',phase='monitoring',action=cmd.verb)
 
         async def run(self, task):
             history = request.get("history", [])
@@ -160,7 +188,7 @@ async def run(request):
     cfg = Config(
         provider=f"openai-compatible:{ALIAS}", decider="local", stt="off",
         data_dir=str(STATE / "brain"), runs_dir=str(STATE / "runs"),
-        app_notes=False, max_tokens=600, max_seconds=120, max_turns=6,
+        app_notes=False, max_tokens=600, max_seconds=90, max_turns=5,
         max_edge=min(1280,max(512,int(request.get('max_edge',1280)))), fps=2.0, reasoning_effort="none",
         key_envs={"openai-compatible": ["FREEFALL_LOCAL_KEY"]},
     )

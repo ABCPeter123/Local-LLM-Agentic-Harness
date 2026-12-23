@@ -110,6 +110,8 @@ def answer(api, job, hub, *, screen=False, edge=640, capture=screen_image):
         if text:
             hub.progress('freefall_chat_delta', {'text': text})
 
+    delta.cancel=job.cancel
+
     result = api.stream_chat('/v1/chat/completions', {
         'model': 'local-agent', 'messages': messages, 'temperature': 0, 'seed': 42,
         'max_tokens': 192, 'cache_prompt': True, 'chat_template_kwargs': {'enable_thinking': False},

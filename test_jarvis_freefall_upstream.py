@@ -4,6 +4,8 @@ Run with JARVIS_TEST_FREEFALL_UPSTREAM=1 using the Freefall Python environment.
 The test uses a synthetic screen and a local fake model. It never sends input.
 """
 import json
+from contextlib import ExitStack
+from types import SimpleNamespace
 import os
 from pathlib import Path
 import subprocess
@@ -40,7 +42,13 @@ class UpstreamSmokeTest(unittest.TestCase):
     def test_live_monitor_with_synthetic_screen_and_no_actions(self):
         self.check_synthetic_screen(live=True)
 
-    def check_synthetic_screen(self,live):
+    def test_shared_model_proxy_with_synthetic_screen(self):
+        self.check_synthetic_screen(live=False,proxy=True)
+
+    def test_unavailable_open_is_skipped(self):
+        self.check_synthetic_screen(live=False,blocked_open=True)
+
+    def check_synthetic_screen(self,live,proxy=False,blocked_open=False):
         seen=[]
         class Model(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -49,8 +57,8 @@ class UpstreamSmokeTest(unittest.TestCase):
                 def delta(text):
                     event=json.dumps({'choices':[{'delta':{'content':text},'finish_reason':None}]})
                     return ('data: '+event+'\n\n').encode()
-                first=delta('answer "The rectangle ')
-                rest=delta('is red."\ndone "Answered."\n')+b'data: {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 12}}\n\ndata: [DONE]\n\n'
+                first=delta('open "https://www.youtube.com"\n' if blocked_open else 'answer "The rectangle ')
+                rest=delta(('answer "The rectangle ' if blocked_open else '')+'is red."\ndone "Answered."\n')+b'data: {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 12}}\n\ndata: [DONE]\n\n'
                 self.send_response(200);self.send_header('Content-Type','text/event-stream')
                 self.send_header('Content-Length',str(len(first)+len(rest)));self.end_headers()
                 self.wfile.write(first);self.wfile.flush();time.sleep(.4);self.wfile.write(rest)
@@ -58,10 +66,16 @@ class UpstreamSmokeTest(unittest.TestCase):
         server=ThreadingHTTPServer(('127.0.0.1',0),Model)
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
-            with tempfile.TemporaryDirectory() as tmp:
+            with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+                target=SimpleNamespace(port=server.server_port,key='test')
+                if proxy:
+                    from jarvis_inference import SharedModelAPI
+                    from jarvis_freefall_model_proxy import shared_freefall_model
+                    target=stack.enter_context(shared_freefall_model(
+                        SharedModelAPI(SimpleNamespace(**vars(target),profile={})),threading.Event()))
                 env=os.environ.copy()
                 env['JARVIS_FREEFALL_STATE']=tmp
-                request={'port':server.server_port,'api_key':'test','live':live,
+                request={'port':target.port,'api_key':target.key,'live':live,
                          'text':'What color is the rectangle?','history':[]}
                 proc=subprocess.Popen([sys.executable,'-B','-u',str(Path(__file__).resolve()),'--worker'],
                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
@@ -80,6 +94,9 @@ class UpstreamSmokeTest(unittest.TestCase):
                 stderr=proc.stderr.read();proc.stderr.close()
                 self.assertEqual(proc.returncode,0,(events,stderr))
                 self.assertTrue(any(e['kind']=='reply' and 'red' in e['text'] for e in events),events)
+                if blocked_open:
+                    self.assertTrue(any(e['kind']=='step' and e.get('action')=='Skipped repeated browser action'
+                                        for e in events),events)
                 self.assertTrue(any(e['kind']=='metrics' and not e['data'].get('final') for e in events),events)
                 self.assertTrue(any(e['kind']=='metrics' and e['data'].get('final') and
                                     e['data']['tokens']==12 for e in events),events)

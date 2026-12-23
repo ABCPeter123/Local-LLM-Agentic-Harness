@@ -1,0 +1,226 @@
+import contextlib
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from jarvis_freefall_browser import BrowserLauncher,browser_request
+from jarvis_freefall_conversation import DirectedSpeech,task_intent
+from jarvis_freefall_tasks import DesktopAccess
+from jarvis_freefall_model_proxy import shared_freefall_model
+from jarvis_inference import SharedModelAPI
+from jarvis_ui import Hub,run_engine
+
+
+class FreefallTaskTests(unittest.TestCase):
+    def test_speech_filter_and_followups(self):
+        now=[0]
+        speech=DirectedSpeech(clock=lambda:now[0],window=10)
+        for text in ('I was telling your brother to go to the store',
+                     'Can you pick up the kids?', 'Open the door', 'What are we having for dinner?'):
+            self.assertFalse(speech.accepts(text,busy=True),text)
+        self.assertTrue(speech.accepts('Can you open YouTube?'))
+        self.assertTrue(speech.accepts('What about that?',busy=True))
+        self.assertTrue(speech.accepts('make it blue',busy=True))
+        self.assertTrue(speech.accepts('stop the current task',busy=True))
+        self.assertTrue(speech.accepts('Do you hear me?',addressed=True))
+        now[0]=11
+        self.assertFalse(speech.accepts('what about that'))
+        self.assertTrue(speech.accepts('yes',approval=True))
+
+    def test_intents(self):
+        examples={
+            'Stop your current action':('stop',''),
+            "Stop what you're doing":('stop',''),
+            'After that open GitHub':('queue','open GitHub'),
+            'Add a new task for later: open YouTube':('queue','open YouTube'),
+            'In parallel, open Google':('parallel','open Google'),
+            'Open Google in the background':('parallel','Open Google'),
+            'Instead open YouTube':('replace','open YouTube'),
+            "Change what you're doing to open Google":('replace','open Google'),
+            'Make it blue':('replace','Make it blue'),
+            "What's the status?":('status',''),
+            'Resume the queue':('resume',''),
+        }
+        for text,expected in examples.items():
+            with self.subTest(text=text):self.assertEqual(task_intent(text),expected)
+
+    def test_youtube_request_opens_once(self):
+        phrase=('Can you uh can you open a new tab in Google and uh go to my YouTube '
+                'and just click on any video and just start watching it.')
+        req=browser_request(phrase)
+        self.assertEqual(req,{'url':'https://www.youtube.com/','video':True,'browser':'chrome'})
+        opener=Mock(return_value=True)
+        chrome=Mock(return_value=True)
+        launcher=BrowserLauncher(opener,lambda:'https://www.youtube.com/watch?v=abcdefghijk',open_chrome=chrome)
+        cancel=threading.Event()
+        self.assertEqual(launcher.run(req,cancel)['status'],'completed_unverified')
+        launcher.run(req,cancel)
+        chrome.assert_called_once_with('https://www.youtube.com/watch?v=abcdefghijk')
+        opener.assert_not_called()
+        cancel.set()
+        launcher.run({'url':'https://www.google.com/','video':False},cancel)
+        self.assertEqual(chrome.call_count,1)
+        self.assertEqual(opener.call_count,0)
+        self.assertIsNone(browser_request('Do not open YouTube'))
+        self.assertEqual(browser_request('Open https://example.com/AbC?q=Hi')['url'],
+                         'https://example.com/AbC?q=Hi')
+
+    def test_failed_video_lookup_does_not_repeat(self):
+        opener=Mock(return_value=True)
+        launcher=BrowserLauncher(opener,Mock(side_effect=OSError('offline')))
+        req=browser_request('Open YouTube and play a video')
+        self.assertEqual(launcher.run(req,threading.Event())['status'],'incomplete')
+        launcher.run(req,threading.Event())
+        opener.assert_called_once_with('https://www.youtube.com/',new=2)
+
+    def test_queue_replace_stop_and_resume(self):
+        hub=Hub();hub.freefall=SimpleNamespace(enabled=True)
+        first=hub.submit('Build a game')
+        queued=hub.submit('After that open GitHub')
+        background=hub.submit('In parallel, open Google')
+        self.assertTrue(background.background)
+        self.assertEqual(queued.text,'open GitHub')
+        self.assertFalse(queued.done.is_set())
+        status=hub.submit('What is the status?')
+        self.assertIn('background',status.result['answer'])
+        replacement=hub.submit('Instead open YouTube')
+        self.assertTrue(first.cancel.is_set())
+        self.assertFalse(background.cancel.is_set())
+        hub.finish(first,{'status':'completed','answer':'ignored'})
+        self.assertIs(hub.current_job,replacement)
+        hub.stop_task()
+        self.assertTrue(replacement.cancel.is_set())
+        self.assertFalse(background.cancel.is_set())
+        hub.finish(replacement,{'status':'cancelled','answer':'Stopped'})
+        self.assertTrue(hub.task_paused)
+        self.assertIsNone(hub.current_job)
+        hub.resume_task_queue()
+        self.assertIs(hub.current_job,queued)
+        hub.finish(queued,{'status':'completed','answer':'Done'})
+        hub.finish_background(background,{'status':'completed','answer':'Done'})
+        self.assertFalse(hub.busy)
+        self.assertFalse(hub.background_jobs)
+
+    def test_desktop_and_model_waits_cancel(self):
+        desktop=DesktopAccess();cancel=threading.Event();stop=threading.Event()
+        self.assertTrue(desktop.acquire(cancel,stop))
+        cancel.set()
+        self.assertFalse(desktop.acquire(cancel,stop))
+        desktop.release()
+        api=SharedModelAPI(SimpleNamespace())
+        with api.inference(1):
+            with self.assertRaises(InterruptedError):
+                with api.inference(1,cancel):pass
+
+    def test_cancel_only_selected_task(self):
+        hub=Hub();hub.freefall=SimpleNamespace(enabled=True)
+        first=hub.submit('Build a game')
+        queued=hub.submit('After that open GitHub')
+        bg=hub.submit('In parallel, open Google')
+        hub.cancel_task(queued.id)
+        self.assertTrue(queued.done.is_set())
+        hub.cancel_task(bg.id)
+        self.assertTrue(bg.cancel.is_set())
+        self.assertFalse(first.cancel.is_set())
+        with self.assertRaises(ValueError):hub.cancel_task('missing')
+
+    def test_queued_task_keeps_its_chat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hub=Hub();hub.freefall=SimpleNamespace(enabled=True);hub.attach_chats(Path(tmp))
+            original=hub.chat_id
+            first=hub.submit('Build a game')
+            queued=hub.submit('After that open GitHub')
+            hub.stop_task();hub.finish(first,{'status':'cancelled','answer':'Stopped.'})
+            hub.change_chat()
+            hub.resume_task_queue()
+            self.assertEqual(queued.chat_id,original)
+            self.assertNotEqual(hub.chat_id,original)
+
+    def test_change_runs_while_older_queue_remains_paused(self):
+        hub=Hub();hub.freefall=SimpleNamespace(enabled=True)
+        first=hub.submit('Build a game')
+        queued=hub.submit('After that open GitHub')
+        hub.stop_task();hub.finish(first,{'status':'cancelled','answer':'Stopped.'})
+        current=hub.submit('Build another game')
+        change=hub.submit('Make it blue')
+        hub.finish(current,{'status':'cancelled','answer':'Stopped.'})
+        self.assertIs(hub.current_job,change)
+        hub.finish(change,{'status':'completed','answer':'Done.'})
+        self.assertFalse(queued.done.is_set())
+        self.assertTrue(hub.task_paused)
+
+    def test_model_proxy_streams_and_releases_shared_model(self):
+        started=threading.Event();release=threading.Event();seen=[]
+        class Model(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append((self.path,self.headers.get('Authorization')))
+                self.rfile.read(int(self.headers['Content-Length']))
+                self.send_response(200);self.send_header('Content-Type','text/event-stream')
+                self.end_headers();self.wfile.write(b'data: first\n\n');self.wfile.flush()
+                started.set();release.wait(3)
+                self.wfile.write(b'data: [DONE]\n\n');self.wfile.flush()
+            def log_message(self,*args):pass
+        server=ThreadingHTTPServer(('127.0.0.1',0),Model)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        api=SharedModelAPI(SimpleNamespace(port=server.server_port,key='upstream',profile={}))
+        cancel=threading.Event();finished=threading.Event();result=[]
+        try:
+            with shared_freefall_model(api,cancel) as proxy:
+                url=f'http://127.0.0.1:{proxy.port}/v1/chat/completions'
+                with self.assertRaises(urllib.error.HTTPError):
+                    urllib.request.urlopen(urllib.request.Request(url,data=b'{}'),timeout=2)
+                def request():
+                    req=urllib.request.Request(url,data=b'{}',headers={'Authorization':'Bearer '+proxy.key})
+                    with urllib.request.urlopen(req,timeout=5) as response:result.append(response.read())
+                    finished.set()
+                client=threading.Thread(target=request,daemon=True);client.start()
+                self.assertTrue(started.wait(3))
+                self.assertFalse(api.inference_lock.acquire(blocking=False))
+                release.set();self.assertTrue(finished.wait(3));client.join(1)
+                self.assertIn(b'[DONE]',result[0])
+                self.assertEqual(seen,[('/v1/chat/completions','Bearer upstream')])
+                with api.inference(1):pass
+        finally:
+            release.set();server.shutdown();server.server_close();thread.join(2)
+
+    def test_engine_runs_followups_while_foreground_is_live(self):
+        entered=threading.Event();release=threading.Event();bg_entered=threading.Event()
+        def run(api,job,view):
+            if job.text=='Build a game':
+                entered.set()
+                while not release.wait(.01) and not job.cancel.is_set():pass
+            else:bg_entered.set()
+            return {'status':'completed','answer':job.text}
+        hub=Hub();hub.freefall=SimpleNamespace(enabled=True,run=run)
+        @contextlib.contextmanager
+        def server(*args):yield SimpleNamespace(profile={})
+        args=SimpleNamespace(port=8081)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);prepared=(root,root,root,{},None)
+            thread=threading.Thread(target=run_engine,args=(hub,args,prepared,Mock(),server,None),daemon=True)
+            thread.start()
+            try:
+                first=hub.submit('Build a game')
+                self.assertTrue(entered.wait(3))
+                bg=hub.submit('In parallel, open Google')
+                self.assertTrue(bg_entered.wait(3))
+                self.assertTrue(bg.done.wait(3))
+                follow=hub.submit('After that open GitHub')
+                hub.stop_task()
+                self.assertTrue(first.done.wait(3))
+                self.assertFalse(follow.done.is_set())
+                hub.resume_task_queue()
+                self.assertTrue(follow.done.wait(3))
+                self.assertEqual(follow.result['answer'],'open GitHub')
+            finally:
+                release.set();hub.shutdown();thread.join(6)
+
+
+if __name__=='__main__':unittest.main()

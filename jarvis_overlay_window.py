@@ -98,6 +98,9 @@ def window(state_path):
         finally:menu.grab_release()
 
     def begin(event):
+        if 'stop_task' in canvas.gettags('current'):
+            send({'kind':'stop'})
+            return 'break'
         if 'close' in canvas.gettags('current'):
             hide()
             return 'break'
@@ -172,7 +175,10 @@ def window(state_path):
         canvas.create_text(pad,19,text='JARVIS',anchor='w',font=('Segoe UI Semibold',10),fill=accent)
         if isinstance(speed,(int,float)) and speed>0:
             label=('~' if speed_estimated else '')+f'{speed:.1f} t/s'
-            canvas.create_text(width-42,19,text=label,anchor='e',font=('Segoe UI',10),fill=accent)
+            canvas.create_text(width-(102 if state['busy'] else 42),19,text=label,anchor='e',font=('Segoe UI',10),fill=accent)
+        if state['busy']:
+            canvas.create_rectangle(width-96,8,width-39,32,fill='#592d38',outline='#d36b75',tags='stop_task')
+            canvas.create_text(width-67,20,text='Stop',font=('Segoe UI Semibold',10),fill='#ffdde0',tags='stop_task')
         canvas.create_rectangle(width-36,5,width-5,35,fill=panel,outline=panel,tags='close')
         canvas.create_text(width-20,19,text='×',font=('Segoe UI',16),fill='#e3edf7',tags='close')
         canvas.create_line(pad,35,width-pad,35,fill=accent,width=1)
@@ -241,6 +247,8 @@ def window(state_path):
                     if key in row:state[key]=bool(row[key])
                 if kind=='begin_reply':
                     dismissed=False;scroll_offset=0;has_reply=False;speed=None
+                elif kind=='state':
+                    if not dismissed and root.winfo_viewable() and not activating:draw()
                 elif kind=='activity':
                     if dismissed or pending:continue
                     speed=row.get('decode_tps');speed_estimated=bool(row.get('estimated',True))

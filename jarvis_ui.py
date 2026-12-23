@@ -43,6 +43,9 @@ class Job:
         self.chat_id=None;self.turn_id=None;self.history=[];self.request_id=None
         self.last_document=None
         self.stop_requested=False
+        self.id=secrets.token_hex(8);self.background=False;self.is_freefall=False
+        self.stage='Waiting';self.previous_goal=''
+        self.acknowledged=False;self.priority=False
 
 
 class Hub:
@@ -57,6 +60,10 @@ class Hub:
         self.last_overlay_level=0.
         self.ack_enabled=True;self.speech=None;self.prepared=None;self.switch_workspace=None
         self.current_job=None;self.pending_job=None;self.recovery=None;self.capability_options=None
+        self.task_queue=deque();self.background_jobs={};self.task_paused=False
+        self.task_threads=set()
+        from jarvis_freefall_conversation import DirectedSpeech
+        self.phone_speech_filter=DirectedSpeech()
         self.stage='Idle';self.level=0;self.audio_health='';self.started=None;self.wake='Hey Jarvis';self.backend=''
         from jarvis_source_view import SourceViews
         self.source_views=SourceViews();self.source_view=None;self.desktop_frame=None
@@ -124,6 +131,9 @@ class Hub:
                     'recovery':self.recovery,
                     'stopping':bool(self.current_job and self.current_job.stop_requested),
                     'pending_prompt':self.pending_job.text if self.pending_job else '',
+                    'task_paused':self.task_paused,
+                    'queued_tasks':[{'id':j.id,'text':j.text} for j in self.task_queue],
+                    'background_tasks':[{'id':j.id,'text':j.text,'stage':j.stage} for j in self.background_jobs.values()],
                     'ack_enabled':self.ack_enabled,'voice_style':self.speech.voice if self.speech else DEFAULT_VOICE,
                     'voice_styles':VOICE_NAMES if self.speech else {},
                     'stage':self.stage,'level':self.level,'audio_health':self.audio_health,'started':self.started,'wake':self.wake,'backend':self.backend,
@@ -149,6 +159,9 @@ class Hub:
         text=text.strip()
         with self.lock:
             if self.engine=='error':raise ValueError('Model unavailable. Check the terminal and restart Jarvis.')
+            if self.freefall and self.freefall.enabled and not checkpoint:
+                handled=self._freefall_submission(text,source,request_id)
+                if handled is not None:return handled
             if self.busy:
                 if not self.current_job or not self.current_job.stop_requested:
                     raise ValueError('Jarvis is working on another request.')
@@ -166,6 +179,139 @@ class Hub:
             self._start_job(job)
             return job
 
+    def _freefall_submission(self,text,source,request_id):
+        from jarvis_freefall import control_command
+        from jarvis_freefall_conversation import clean_lead,task_intent
+        if control_command(text):return None
+        intent,body=task_intent(text)
+        if clean_lead(text).strip(' .!?').lower() in ('continue','keep going','go ahead'):
+            if self.busy:return self._task_control_result(text,source,request_id,'Continuing the current task.')
+            if self.task_paused and self.task_queue:intent='resume'
+        if intent=='status':
+            if self.current_job:
+                answer='Current task: '+self.current_job.text+'. '+self.stage+'.'
+            else:answer='No foreground task is running.'
+            if self.background_jobs:answer+=f' {len(self.background_jobs)} background task(s) running.'
+            if self.task_queue:answer+=f' {len(self.task_queue)} task(s) queued.'
+            if self.task_paused:answer+=' The queue is paused.'
+            return self._task_control_result(text,source,request_id,answer)
+        if intent=='stop':
+            if self.busy or self.background_jobs:self.stop_task()
+            return self._task_control_result(text,source,request_id,
+                'Stopping the current task. Queue paused.' if self.busy or self.background_jobs else 'No task is running.')
+        if intent=='resume':
+            self.resume_task_queue()
+            return self._task_control_result(text,source,request_id,'Queue resumed.')
+        if not self.busy:
+            if intent in ('queue','parallel','replace'):
+                job=Job(body,source);job.request_id=request_id
+                self._start_job(job);return job
+            return None
+        if len(self.task_queue)>=16 and intent!='replace' and not (
+                intent=='parallel' and len(self.background_jobs)<2):
+            raise ValueError('The Freefall task queue is full.')
+        job=Job(body if intent!='default' else text,source);job.request_id=request_id
+        if self.chats:job.chat_id=self.chats.active()
+        self._acknowledge_task(job)
+        if intent=='parallel' and len(self.background_jobs)<2:
+            self._start_background(job)
+        else:
+            if intent=='replace' and self.current_job:
+                job.previous_goal=self.current_job.text
+                job.priority=True
+                self.current_job.stop_requested=True
+                self.current_job.suppress_overlay=True
+                self.current_job.cancel.set()
+                if self.speech:self.speech.begin(False)
+                self.task_queue.appendleft(job)
+                self.event('notice',{'text':'Changing the current task.'})
+            else:
+                self.task_queue.append(job)
+                self.event('notice',{'text':'Task queued.'})
+        if source in ('native','browser') and self.speech and self.speak_replies:
+            generation=self.speech.begin(True)
+            if self.current_job:self.current_job.speech_generation=generation
+        return job
+
+    def _acknowledge_task(self,job):
+        if job.acknowledged:return
+        job.acknowledged=True
+        from jarvis_freefall_tasks import trace_event
+        trace_event(self,job,'received');trace_event(self,job,'acknowledged')
+
+    def _task_control_result(self,text,source,request_id,answer):
+        job=Job(text,source);job.request_id=request_id
+        job.result={'status':'completed','answer':answer}
+        if self.chats:
+            job.chat_id=self.chats.active()
+            job.turn_id=self.chats.begin(job.chat_id,text,source)
+            self.chats.finish(job.turn_id,job.result);self.chat_revision+=1
+        self.event('answer',{'text':answer,'status':'completed','source':source,'chat_id':job.chat_id,
+                             'turn_id':job.turn_id,'request_id':request_id})
+        if source=='native' and self.speech and self.speak_replies:
+            generation=self.speech.begin(False);self.speech.reply(answer,generation)
+            if self.current_job:self.current_job.speech_generation=generation
+        job.done.set()
+        return job
+
+    def _start_background(self,job):
+        job.background=True;job.is_freefall=True;job.stage='Starting'
+        if self.chats:
+            job.chat_id=self.chats.active()
+            job.turn_id=self.chats.begin(job.chat_id,job.text,job.source)
+            job.history=self.chats.context(job.chat_id,exclude=job.turn_id,query=job.text)
+            self.chat_revision+=1
+        self.background_jobs[job.id]=job
+        self.event('notice',{'text':'Background task started.'})
+        self.jobs.put(job)
+        self.refresh_overlay()
+
+    def finish_background(self,job,result):
+        with self.lock:
+            if job.stop_requested:result={'status':'cancelled','answer':'Stopped.'}
+            job.result=result
+            if self.chats and job.turn_id is not None:
+                self.chats.finish(job.turn_id,result);self.chat_revision+=1
+            self.event('answer',{'text':str(result.get('answer','')),'status':result.get('status','incomplete'),
+                'source':job.source,'chat_id':job.chat_id,'turn_id':job.turn_id,'request_id':job.request_id,
+                'background':True})
+            self.background_jobs.pop(job.id,None);job.done.set()
+            if not self.busy:
+                self.stage='Idle'
+                if job.source!='phone':
+                    if self.response_overlay:self.response_overlay.publish(result.get('answer',''))
+                    if self.speech and self.speak_replies and job.source in ('native','browser'):
+                        generation=self.speech.begin(False)
+                        self.speech.reply(result.get('answer',''),generation)
+            self._next_freefall_task()
+            self.state()
+            self.refresh_overlay()
+
+    def _next_freefall_task(self):
+        if (not self.busy and self.task_queue and
+                (not self.task_paused or (self.task_queue[0].priority and self.freefall and self.freefall.enabled))):
+            self._start_job(self.task_queue.popleft())
+
+    def resume_task_queue(self):
+        with self.lock:
+            self.task_paused=False
+            self._next_freefall_task()
+            self.event('notice',{'text':'Freefall queue resumed.'})
+
+    def launch_freefall(self,api,job):
+        from jarvis_freefall_tasks import run_job
+        def work():
+            try:run_job(self,api,job)
+            finally:
+                with self.lock:self.task_threads.discard(threading.current_thread())
+        thread=threading.Thread(target=work,name='jarvis-freefall-task',daemon=True)
+        with self.lock:self.task_threads.add(thread)
+        thread.start()
+
+    def wait_freefall(self):
+        with self.lock:threads=list(self.task_threads)
+        for thread in threads:thread.join(timeout=5)
+
     def _start_job(self,job):
         with self.lock:
             text,source,checkpoint=job.text,job.source,job.checkpoint
@@ -176,7 +322,7 @@ class Hub:
                     self.chats.select(job.chat_id);self.chats.mark_running(job.turn_id)
                     self.chat_id=job.chat_id
                 else:
-                    job.chat_id=self.chats.active()
+                    job.chat_id=job.chat_id or self.chats.active()
                     job.turn_id=self.chats.begin(job.chat_id,text,source)
                 job.history=self.chats.context(job.chat_id,exclude=job.turn_id,query=text)
                 self.chat_revision+=1
@@ -184,8 +330,12 @@ class Hub:
             self.live_dashboard.start()
             self.tool_actions=0;self.model_calls=0;self.subagents.clear();self.phase_started=self.started
             job.checkpoint=checkpoint;self.current_job=job
+            from jarvis_freefall import control_command
+            job.is_freefall=bool(self.freefall and self.freefall.enabled and not checkpoint and not control_command(text))
+            if job.is_freefall:self._acknowledge_task(job)
             if self.speech and source not in ('recovery','phone'):
-                job.speech_generation=self.speech.begin(self.speak_replies and self.ack_enabled and source!='text')
+                job.speech_generation=self.speech.begin(self.speak_replies and source!='text' and
+                    (self.ack_enabled or job.is_freefall))
             self.session_total+=self.turn_tokens;self.turn_tokens=0
             self.metrics={'tokens':0,'seconds':0};self.total_tokens=0
             self.draft='';self.preview=None;self.transcript='';self.transcript_status='';self.source_view=None;self.desktop_frame=None
@@ -242,6 +392,7 @@ class Hub:
                 except (ValueError,OSError,sqlite3.Error) as exc:
                     pending.result={'status':'incomplete','answer':str(exc)};pending.done.set()
                     self.event('notice',{'text':'Could not start the new prompt: '+str(exc)})
+            else:self._next_freefall_task()
 
     def interrupt_for_mode(self,text):
         """Allow an explicit mode switch to interrupt work from the command center."""
@@ -288,7 +439,12 @@ class Hub:
                     self.stop_task()
                 if command=='freefall_off' and self.current_job and getattr(self.current_job,'is_freefall',False):
                     self.current_job.suppress_overlay=True
-                    self.stop_task()
+                    self.stop_task(all_tasks=True)
+                if command=='freefall_off' and self.background_jobs:
+                    for job in self.background_jobs.values():
+                        job.stop_requested=True;job.cancel.set()
+                    self.task_paused=True
+                if command=='freefall_off' and self.task_queue:self.task_paused=True
             self.event('state',{'engine':self.engine,'voice':self.voice,'busy':self.busy})
         self.refresh_overlay()
         if changed and self.mode_changed:self.mode_changed()
@@ -324,19 +480,43 @@ class Hub:
             self.mode_changed()
         return generation
 
-    def stop_task(self):
+    def stop_task(self,all_tasks=False):
         with self.lock:
-            if not self.current_job:raise ValueError('No task is running')
-            self.current_job.stop_requested=True
-            self.current_job.cancel.discard_on_stop=True
-            self.current_job.cancel.set();self.stage='Stopping'
+            if not self.current_job and not self.background_jobs and not self.task_queue:
+                raise ValueError('No task is running')
+            if self.freefall and self.freefall.enabled:
+                self.task_paused=True
+                for queued in self.task_queue:queued.priority=False
+            targets=([self.current_job,*self.background_jobs.values()] if all_tasks else
+                     [self.current_job or next(iter(self.background_jobs.values()),None)])
+            for job in targets:
+                if job:
+                    job.stop_requested=True;job.cancel.discard_on_stop=True;job.cancel.set()
+            self.stage='Stopping'
             self.live_dashboard.transition('stopping',self.stage)
             if self.speech:self.speech.begin(False)
             self.event('phase',{'name':self.stage})
+            self.refresh_overlay()
+
+    def cancel_task(self,ident):
+        with self.lock:
+            for job in self.task_queue:
+                if job.id==ident:
+                    self.task_queue.remove(job);job.cancel.set()
+                    job.result={'status':'cancelled','answer':'Queued task removed.'};job.done.set()
+                    self.event('notice',{'text':'Queued task removed.'})
+                    self.event('answer',{'text':job.result['answer'],'status':'cancelled',
+                        'source':job.source,'chat_id':job.chat_id,'request_id':job.request_id})
+                    return
+            job=self.background_jobs.get(ident)
+            if not job:raise ValueError('Task not found')
+            job.stop_requested=True;job.cancel.set()
+            self.event('notice',{'text':'Stopping background task.'})
 
     def shutdown(self):
         with self.lock:
             if self.current_job:self.current_job.cancel.set()
+            for job in self.background_jobs.values():job.cancel.set()
             self.stop.set()
 
     def overlay_activity(self):
@@ -591,8 +771,6 @@ class NativeVoice:
             delay=min(8,delay*2)
     def _run(self,cancel,once=False,reuse=None,previous_worker=None,manual=False):
         voice=reuse
-        pending=queue.Queue()
-        dispatch_stop=threading.Event()
         try:
             if previous_worker:previous_worker.join()
             if cancel.is_set():return
@@ -614,8 +792,12 @@ class NativeVoice:
             with self.lock:self.info=info
             self.hub.state(backend=' / '.join(filter(None,(info.get('backend'),info.get('voice')))) or 'Windows speech')
             self._state(cancel,'hearing' if once else 'listening')
+            from jarvis_freefall_conversation import DirectedSpeech
+            speech_filter=DirectedSpeech();addressed=False
             def on_event(event):
+                nonlocal addressed
                 kind=event.get('event')
+                if kind=='addressed':addressed=True
                 if kind=='level':self.hub.audio_level(event.get('level',0))
                 elif kind=='transcript':self.hub.live_transcript(event.get('text',''))
                 elif kind=='capture_metrics':self.hub.audio_diagnostic('capture',event)
@@ -638,28 +820,10 @@ class NativeVoice:
                 elif kind=='wake_rejected':
                     self.hub.audio_diagnostic('health',{'status':'wake_rejected'})
                     self.hub.live_transcript('');self._state(cancel,'listening')
-            def dispatch_conversation():
-                while not (dispatch_stop.is_set() or cancel.is_set() or self.hub.stop.is_set()):
-                    try:command=pending.get(timeout=.1)
-                    except queue.Empty:continue
-                    while self.hub.busy and not (dispatch_stop.is_set() or cancel.is_set()):
-                        cancel.wait(.1)
-                    if dispatch_stop.is_set() or cancel.is_set():return
-                    with self.hub.lock:
-                        if not self.hub.freefall or not self.hub.freefall.enabled:continue
-                        try:job=self.hub.submit(command,'native')
-                        except ValueError as exc:
-                            self.hub.present_control('Request could not start. '+str(exc))
-                            continue
-                    while not job.done.wait(.1):
-                        if dispatch_stop.is_set() or cancel.is_set():return
-                    if self.hub.speech and self.hub.speak_replies and job.speech_generation is not None:
-                        self.hub.speech.wait_idle(job.speech_generation,cancel)
-            threading.Thread(target=dispatch_conversation,name='jarvis-conversation-queue',daemon=True).start()
             while not cancel.is_set() and not self.hub.stop.is_set():
                 conversation=bool(self.hub.freefall and self.hub.freefall.enabled)
                 if conversation and not once:
-                    if self.hub.speak_replies and self.hub.speech:
+                    if self.hub.speak_replies and self.hub.speech and not self.hub.barge_enabled:
                         self.hub.speech.wait_idle(self.hub.speech.generation,cancel)
                         if cancel.is_set():break
                         if callable(getattr(voice,'discard_pending',None)):voice.discard_pending()
@@ -669,6 +833,7 @@ class NativeVoice:
                 else:
                     listen=voice.listen
                     self.hub.voice_mode='manual' if manual else 'push' if once else 'wake'
+                addressed=False
                 command=(voice.listen_manual(on_event=on_event) if manual
                          else voice.listen_once(on_event=on_event) if once else listen(on_event=on_event))
                 if cancel.is_set():break
@@ -679,9 +844,15 @@ class NativeVoice:
                         self._state(cancel,'listening');continue
                     if once:self._state(cancel,'off');break
                     self._state(cancel,'listening');continue
-                if self.hub.busy and command.lower().strip(' .!?') in ('stop','stop task','cancel task'):
-                    self.hub.stop_task()
-                    self._state(cancel,'listening');continue
+                if conversation and not once:
+                    from jarvis_freefall import control_command
+                    with self.hub.lock:
+                        approval=bool(self.hub.approval_request)
+                        active=self.hub.busy or bool(self.hub.background_jobs)
+                    if not control_command(command) and not speech_filter.accepts(
+                            command,addressed=addressed,busy=active,approval=approval):
+                        self.hub.audio_diagnostic('filtered',{'status':'ambient'})
+                        self._state(cancel,'listening');continue
                 if self.hub.freefall:
                     with self.hub.lock:
                         approval=self.hub.approval_request
@@ -699,7 +870,8 @@ class NativeVoice:
                 if command.lower().strip(' .!?') in ('stop listening','quit','exit','goodbye'):
                     self.hub.live_transcript('');self._state(cancel,'off');break
                 if conversation and not once:
-                    pending.put(command)
+                    try:self.hub.submit(command,'native')
+                    except ValueError as exc:self.hub.present_control('Request could not start. '+str(exc))
                     self._state(cancel,'listening')
                     continue
                 while self.hub.busy and not cancel.is_set() and not self.hub.stop.is_set():
@@ -728,7 +900,6 @@ class NativeVoice:
         except (RuntimeError,OSError,ValueError) as exc:
             if not cancel.is_set():return str(exc) or type(exc).__name__
         finally:
-            dispatch_stop.set()
             with self.lock:
                 handoff=bool(voice and self.voice is voice and self.cancel is not cancel)
                 if self.voice is voice and not handoff:self.voice=None;self.info=None
@@ -1066,6 +1237,16 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                             return self.send(200,{'ok':True})
                     if mobile and data.get('source')=='phone':
                         if ident is None:raise ValueError('Invalid voice request ID')
+                        if hub.freefall and hub.freefall.enabled:
+                            with hub.lock:
+                                active=hub.busy or bool(hub.background_jobs)
+                                accepted=hub.phone_speech_filter.accepts(data.get('text'),busy=active,
+                                    approval=bool(hub.approval_request))
+                            if not accepted:return self.send(200,{'ok':True,'ignored':True})
+                        answer=hub.interrupt_for_mode(data.get('text'))
+                        if answer is not None:
+                            with hub.lock:hub._task_control_result(data['text'],'phone',ident,answer)
+                            return self.send(202,{'ok':True})
                         hub.submit(data.get('text'),'phone',request_id=ident)
                         return self.send(202,{'ok':True})
                     source='browser' if not mobile and data.get('source')=='browser' else 'text'
@@ -1073,6 +1254,13 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                     return self.send(202,{'ok':True})
                 if self.path=='/api/stop':
                     hub.stop_task()
+                    return self.send(200,{'ok':True})
+                if self.path=='/api/tasks/resume':
+                    if not hub.freefall or not hub.freefall.enabled:raise ValueError('Freefall is off')
+                    hub.resume_task_queue()
+                    return self.send(200,{'ok':True})
+                if self.path=='/api/tasks/cancel':
+                    hub.cancel_task(data.get('id'))
                     return self.send(200,{'ok':True})
                 if self.path=='/api/shutdown':
                     if mobile:return self.send(403,{'error':'Desktop access required'})
@@ -1169,6 +1357,10 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                     if job is None:
                         try:job=hub.jobs.get(timeout=.25)
                         except queue.Empty:continue
+                    if job.is_freefall:
+                        hub.launch_freefall(api,job)
+                        job=None
+                        continue
                     with hub.lock:current=hub.prepared or prepared
                     workspace,root,state,servers,verify=current
                     try:
@@ -1208,6 +1400,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                         hub.finish(job,result)
                     if result.get('shutdown'):raise KeyboardInterrupt
                     job=None;delay=1;failures=0
+                if hub.stop.is_set():hub.wait_freefall()
         except Exception as exc:
             if hub.stop.is_set():break
             if job and job.stop_requested:
@@ -1329,7 +1522,7 @@ def _serve(args,prepared,execute,server_factory,spoken):
         if not path.is_dir():raise ValueError('Select an existing directory')
         if path==Path(path.anchor):raise ValueError('Select a project directory, not an entire drive')
         with hub.lock:
-            if hub.busy:raise ValueError('Wait for the current request to finish')
+            if hub.busy or hub.background_jobs or hub.task_queue:raise ValueError('Finish or remove Freefall tasks first')
             if path==hub.workspace:return
             updated=copy.copy(args);updated.workspace=path
             result=prepare(updated)

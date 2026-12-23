@@ -18,14 +18,23 @@ function browserOptions(){
 test('normal, Freefall, disconnected and reconnected views',async()=>{
   const root=path.resolve(__dirname,'..');
   let freefall=false,online=true,busy=false,stage='',metrics={},last_decode=null;
+  let queued_tasks=[],background_tasks=[],task_paused=false;
+  const actions=[];
   const files={'/':['jarvis_ui.html','text/html'],'/app.js':['jarvis_react.js','text/javascript'],
     '/app.css':['jarvis_react.css','text/css'],'/favicon.svg':['jarvis_favicon.svg','image/svg+xml']};
   const server=http.createServer((req,res)=>{
     const url=new URL(req.url,'http://localhost');
+    if(req.method==='POST'&&url.pathname.startsWith('/api/')){
+      actions.push(url.pathname);req.resume();
+      if(url.pathname==='/api/stop'){busy=false;task_paused=true;}
+      if(url.pathname==='/api/tasks/resume'){queued_tasks=[];task_paused=false;}
+      if(url.pathname==='/api/tasks/cancel'){background_tasks=[];}
+      res.writeHead(200,{'Content-Type':'application/json'});res.end('{"ok":true}');return;
+    }
     if(url.pathname==='/api/events'){
       res.writeHead(online?200:503,{'Content-Type':'application/json'});
       res.end(JSON.stringify(online?{engine:'ready',voice:'off',events:[],last_id:0,
-        freefall,busy,stage,metrics,last_decode,mobile_access:false}:{error:'Disconnected'}));return;
+        freefall,busy,stage,metrics,last_decode,queued_tasks,background_tasks,task_paused,mobile_access:false}:{error:'Disconnected'}));return;
     }
     const file=files[url.pathname];
     if(!file){res.writeHead(404);res.end();return;}
@@ -62,6 +71,15 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
     await page.getByText('Waiting for tokens').waitFor({timeout:10000});
     stage='Generating response';metrics={decode_tps:33.2,decode_estimated:true};
     await page.getByText('Decode ~33.2 t/s').waitFor({timeout:10000});
+    queued_tasks=[{id:'q',text:'Open GitHub'}];
+    background_tasks=[{id:'b',text:'Read a file',stage:'Working'}];
+    await page.getByRole('button',{name:'■ Stop current task'}).click();
+    assert.ok(actions.includes('/api/stop'));
+    await page.getByRole('button',{name:'Resume queue'}).click();
+    await page.locator('.freefall-task-list summary').click();
+    await page.locator('.freefall-task-list').getByRole('button',{name:'Stop'}).click();
+    assert.ok(actions.includes('/api/tasks/resume'));
+    assert.ok(actions.includes('/api/tasks/cancel'));
     busy=false;last_decode={value:33.2,estimated:true};
     await page.getByText('Last ~33.2 t/s').waitFor({timeout:10000});
     if(process.env.JARVIS_THEME_SCREENSHOTS)await page.screenshot({path:path.join(process.env.JARVIS_THEME_SCREENSHOTS,'freefall.png')});

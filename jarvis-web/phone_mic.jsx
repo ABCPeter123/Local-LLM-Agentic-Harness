@@ -73,7 +73,7 @@ function dispose(s){
   if(s.context&&s.context.state!=='closed')s.context.close().catch(()=>{});
 }
 
-export function usePhoneConversation({enabled,available,busy,transcribe,send,synthesize}){
+export function usePhoneConversation({enabled,available,busy,continuous=false,transcribe,send,synthesize}){
   const session=useRef(null),mounted=useRef(true);
   const [phase,setPhase]=useState('idle'),[error,setError]=useState('');
   const isActive=useCallback(()=>!!session.current,[]);
@@ -90,6 +90,41 @@ export function usePhoneConversation({enabled,available,busy,transcribe,send,syn
     if(!status(s,'listening'))return;
     s.id=null;s.detector.reset();s.stream.getAudioTracks().forEach(t=>t.enabled=true);
   },[status]);
+  const playAnswers=useCallback(async s=>{
+    if(s.playing||!s.active||!s.answers?.length)return;
+    s.playing=true;
+    try{
+      while(s.active&&!s.interrupted&&s.answers.length){
+        const data=s.answers.shift();
+        if(!status(s,'speaking'))return;
+        s.stream.getAudioTracks().forEach(t=>t.enabled=false);
+        const parts=speechParts(data.text);
+        const prepare=part=>synthesize(part).then(value=>({value}),error=>({error}));
+        let pending=parts.length?prepare(parts[0]):null;
+        for(let i=0;i<parts.length;i++){
+          const result=await pending;
+          if(!s.active||s.interrupted)return;
+          if(result.error)throw result.error;
+          pending=i+1<parts.length?prepare(parts[i+1]):null;
+          const bytes=Uint8Array.from(atob(result.value),c=>c.charCodeAt(0));
+          const buffer=await s.context.decodeAudioData(bytes.buffer);
+          if(!s.active||s.interrupted)return;
+          if(s.context.state==='suspended')await s.context.resume();
+          if(!s.active||s.interrupted)return;
+          await new Promise((resolve,reject)=>{
+            const player=s.context.createBufferSource();s.player=player;
+            player.buffer=buffer;player.connect(s.context.destination);
+            player.onended=()=>{player.disconnect();if(s.player===player)s.player=null;resolve();};
+            try{player.start();}catch(e){reject(e);}
+          });
+          if(!s.active||s.interrupted)return;
+        }
+      }
+      if(s.active&&!s.interrupted)listen(s);
+    }catch(e){if(s.active)stop(e.message||'Could not play the reply.');}
+    finally{s.playing=false;s.interrupted=false;
+      if(s.active&&s.answers.length)Promise.resolve().then(()=>playAnswers(s));}
+  },[synthesize,status,listen,stop]);
   useEffect(()=>{
     mounted.current=true;
     const hidden=()=>{if(document.hidden&&session.current)stop('Voice conversation stopped in the background.');};
@@ -98,19 +133,21 @@ export function usePhoneConversation({enabled,available,busy,transcribe,send,syn
       dispose(session.current);session.current=null;};
   },[stop]);
   useEffect(()=>{if(!enabled&&session.current)stop();},[enabled,stop]);
+  useEffect(()=>{if(session.current&&session.current.continuous!==continuous)stop();},[continuous,stop]);
   useEffect(()=>{
     const s=session.current;
-    if(busy&&s?.phase==='listening')stop('JARVIS is busy with another request. Start voice again when ready.');
+    if(busy&&s?.phase==='listening'&&!s.continuous)stop('JARVIS is busy with another request. Start voice again when ready.');
   },[busy,stop]);
   const start=useCallback(async()=>{
     if(session.current)return;
     if(!available){setError('Install the JARVIS voice pack on the PC first.');return;}
-    if(busy){setError('JARVIS is busy. Start voice when it is ready.');return;}
+    if(busy&&!continuous){setError('JARVIS is busy. Start voice when it is ready.');return;}
     const AudioContextClass=window.AudioContext||window.webkitAudioContext;
     if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia||!AudioContextClass){
       setError('Voice conversation needs HTTPS. Set it up from the desktop QR window.');return;
     }
-    const s={active:true,phase:'connecting'};session.current=s;setError('');setPhase('connecting');
+    const s={active:true,phase:'connecting',continuous,pending:new Set(),answers:[]};
+    session.current=s;setError('');setPhase('connecting');
     try{
       s.context=new AudioContextClass();
       const media=navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
@@ -129,9 +166,13 @@ export function usePhoneConversation({enabled,available,busy,transcribe,send,syn
         try{
           const text=await transcribe(turnWav(frames,s.context.sampleRate));
           if(!s.active)return;
-          if(!text?.trim()){listen(s);return;}
-          s.id=requestId();status(s,'thinking');
-          await send(text.trim(),s.id);
+          if(!text?.trim()){listen(s);playAnswers(s);return;}
+          s.id=requestId();const id=s.id;
+          s.pending.add(id);status(s,'thinking');
+          const response=await send(text.trim(),id);
+          if(!s.active)return;
+          if(response?.ignored)s.pending.delete(id);
+          if((s.continuous||response?.ignored)&&!s.playing){listen(s);playAnswers(s);}
         }catch(e){if(s.active)stop(e.message||'Voice request failed.');}
       }
       function frame(samples){
@@ -157,38 +198,19 @@ export function usePhoneConversation({enabled,available,busy,transcribe,send,syn
       if(s.active)stop(e.name==='NotAllowedError'?'Microphone permission was denied.':
         e.message||'Could not start voice conversation.');
     }
-  },[available,busy,transcribe,send,status,listen,stop]);
+  },[available,busy,continuous,transcribe,send,status,listen,stop,playAnswers]);
   const onAnswer=useCallback(async data=>{
     const s=session.current;
-    if(!s||s.phase!=='thinking'||data.request_id!==s.id)return;
-    if(!status(s,'speaking'))return;
-    try{
-      const parts=speechParts(data.text);
-      const prepare=part=>synthesize(part).then(value=>({value}),error=>({error}));
-      let pending=parts.length?prepare(parts[0]):null;
-      for(let i=0;i<parts.length;i++){
-        const result=await pending;
-        if(!s.active)return;
-        if(result.error)throw result.error;
-        const encoded=result.value;
-        pending=i+1<parts.length?prepare(parts[i+1]):null;
-        const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
-        const buffer=await s.context.decodeAudioData(bytes.buffer);
-        if(!s.active)return;
-        if(s.context.state==='suspended')await s.context.resume();
-        if(!s.active)return;
-        await new Promise((resolve,reject)=>{
-          const player=s.context.createBufferSource();s.player=player;
-          player.buffer=buffer;player.connect(s.context.destination);
-          player.onended=()=>{player.disconnect();if(s.player===player)s.player=null;resolve();};
-          try{player.start();}catch(e){reject(e);}
-        });
-        if(!s.active)return;
-      }
-      listen(s);
-    }catch(e){if(s.active)stop(e.message||'Could not play the reply.');}
-  },[synthesize,status,listen,stop]);
-  return {phase,error,start,stop,onAnswer,isActive,isWaiting,dismiss:()=>setError('')};
+    if(!s||!s.pending.has(data.request_id))return;
+    s.pending.delete(data.request_id);s.answers.push(data);
+    if(s.phase==='listening'||s.phase==='thinking')await playAnswers(s);
+  },[playAnswers]);
+  const interrupt=useCallback(()=>{
+    const s=session.current;if(!s)return;
+    s.answers.length=0;
+    if(s.playing){s.interrupted=true;try{s.player?.stop();}catch(_){} listen(s);}
+  },[listen]);
+  return {phase,error,start,stop,interrupt,onAnswer,isActive,isWaiting,dismiss:()=>setError('')};
 }
 
 export function PhoneVoiceButton({voice}){
