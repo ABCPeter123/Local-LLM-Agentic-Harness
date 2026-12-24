@@ -1,0 +1,30 @@
+"""Shared desktop tool classification, launch scope and evidence semantics."""
+import os
+
+SEMANTIC={'desktop_query':'query','desktop_read_text':'read_text','desktop_control':'control',
+          'desktop_windows':'windows','desktop_wait':'wait_for','desktop_fill_fields':'fill_fields'}
+OBSERVATIONS={'desktop_inspect','desktop_look','desktop_query','desktop_read_text','desktop_wait'}
+MUTATIONS={'desktop_action','open_url','desktop_fill_field','desktop_control','open_target','desktop_fill_fields'}
+DESKTOP_TOOLS=OBSERVATIONS|MUTATIONS|{'browser_tabs','desktop_windows'}
+
+def is_mutation(name,args):
+    return (name in MUTATIONS or (name=='browser_tabs' and bool(args.get('title'))) or
+            (name=='desktop_windows' and bool(args.get('handle'))))
+
+def open_target(ws,target):
+    from jarvis_freefall_tools import open_desktop_target,_APPS,_APP_LOCATIONS
+    from jarvis_filesystem import read_path,DOCUMENTS,IMAGES
+    if not isinstance(target,str) or not target.strip():raise ValueError('A target is required')
+    if target.casefold() in (_APPS.keys()|_APP_LOCATIONS.keys()):
+        kind,name=open_desktop_target(target)
+    else:
+        path=read_path(ws,target)
+        if not path.exists():raise ValueError('Target does not exist. Use find_installed or find_files.')
+        if path.is_dir():kind,name=open_desktop_target(str(path))
+        elif path.suffix.lower()=='.exe':
+            if not ws.commands:raise ValueError('Command execution is disabled')
+            kind,name=open_desktop_target(str(path))
+        elif path.suffix.lower() in DOCUMENTS|IMAGES|{'.txt','.csv','.tsv','.md','.rtf','.html','.htm'}:
+            os.startfile(str(path));kind,name='document',str(path)
+        else:raise ValueError('Unsupported file type. Use an authorized app or command.')
+    return {'opened':name,'kind':kind,'verified':False,'needs_inspection':True}

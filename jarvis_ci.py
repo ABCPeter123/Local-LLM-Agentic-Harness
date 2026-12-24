@@ -14,10 +14,12 @@ sys.dont_write_bytecode=True
 
 def static():
     from jarvis_tools import tools_for
-    tools=tools_for(commands=True,web=True,servers={'fixture':{}},desktop=True)
+    tools=tools_for(commands=True,web=True,servers={'fixture':{}},desktop=True,write=True)
     names=[row['function']['name'] for row in tools]
     required={'web_search','web_fetch','desktop_inspect','desktop_look','desktop_action',
-              'open_url','run_command','run_project','mcp_call','system_info'}
+              'open_url','run_command','run_project','mcp_call','system_info','desktop_query',
+              'desktop_control','desktop_wait','desktop_windows','desktop_read_text','desktop_fill_fields',
+              'open_target','workspace_copy','workspace_mkdir','table_preview','web_links'}
     missing=required-set(names)
     if missing or len(names)!=len(set(names)):
         raise RuntimeError('Tool registration failed. Missing: '+str(sorted(missing)))
@@ -43,7 +45,7 @@ def main():
     if args.level in ('integration','prompts','full'):
         print('Checking system coordination',flush=True)
         run_tests(['test_jarvis_execution','test_jarvis_latency','test_jarvis_freefall_tasks',
-                   'test_jarvis_freefall_outcomes','test_jarvis_freefall_agentic'])
+                   'test_jarvis_freefall_outcomes','test_jarvis_freefall_agentic','test_jarvis_toolkit'])
     if args.level in ('prompts','full'):
         print('Checking simulated user prompts and mode transitions',flush=True)
         run_tests(['test_jarvis_freefall_conversation','test_jarvis_freefall_followups',

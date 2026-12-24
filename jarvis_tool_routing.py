@@ -13,7 +13,7 @@ def tool_extensions(allow_write):
             'type':'object','properties':{'path':{'type':'string'},'content':{'type':'string'}},
             'required':['path','content'],'additionalProperties':False}
         extra.append(batch)
-    extra.append(spec('enable_tool_group','Enable extra tools. Groups: source, workspace, commands, web, system, git, accounts, desktop, research, utility, visuals, all.',
+    extra.append(spec('enable_tool_group','Enable a specific tool by name or a group. Groups: source, workspace, commands, web, system, git, accounts, desktop, research, utility, visuals, all.',
                       {'group':'string'},['group']))
     return extra
 
@@ -28,18 +28,18 @@ def suggested_groups(task):
             groups.append(name)
 
     add('source', r'\b(file|files|folder|folders|source|code|repository|repo|project|directory|directories|module|function)\b')
-    add('workspace', r'\b(edit|modify|implement|refactor|patch|write|create|fix|build|generate)\b.*\b(file|code|project|script|tool|test|program|app|feature|module)\b')
+    add('workspace', r'\b(edit|modify|implement|refactor|patch|write|create|fix|build|generate|copy|organize)\b.*\b(file|files|folder|directory|code|project|script|tool|test|program|app|feature|module)\b')
     add('web', r'\b(web|internet|online|browse|browser|news|headlines|sources|research|latest|current events)\b')
     if 'source' not in groups:
         add('web', r'\b(search|look up)\b')
     add('system', r'\b(system|hardware|installed|install|dependency|dependencies|runtime|gpu|cpu|ram|disk|model|package|python version)\b')
     add('git', r'\b(git|branch|commit|diff|history|changes)\b')
     add('commands', r'\b(command|commands|terminal|powershell|shell|execute|run|tests?|install)\b')
-    add('accounts', r'\b(email|emails|mail|gmail|outlook|account|mcp|connector)\b|\b(?:reply|respond)\s+to\s+(?:the\s+)?(?:thread|message)\b')
-    add('desktop', r'\b(screen|desktop|window|click|mouse|keyboard|screenshot|browser|tabs?|form|application|fill)\b')
+    add('accounts', r'\b(email|emails|mail|gmail|outlook|account|mcp|connector|calendar|meeting|appointment|contacts|drive|onedrive|sharepoint)\b|\b(?:reply|respond)\s+to\s+(?:the\s+)?(?:thread|message)\b')
+    add('desktop', r'\b(screen|desktop|windows?|click|mouse|keyboard|screenshot|browser|tabs?|form|application|fill|launch|switch|drag|scroll|focus|toggle|expand|collapse|select|press|open|maximize|minimize|restore)\b')
     add('visuals', r'\b(graph|graphs|chart|charts|dashboard|visualization|visualizations|visualise|visualize|plot|pdf|diagram|display)\b')
     add('research', r'\b(delegate|subagent|sub-agent|agents|parallel research)\b')
-    add('utility', r'\b(calculate|compute|math|arithmetic|remember|recall|memory|notes?)\b')
+    add('utility', r'\b(calculate|compute|math|arithmetic|remember|recall|memory|notes?|csv|tsv|spreadsheet|table)\b')
     return groups
 
 

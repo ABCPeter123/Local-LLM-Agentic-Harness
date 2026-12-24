@@ -7,7 +7,7 @@ from jarvis_freefall_tasks import trace_event
 
 _VERB = (r'open|go to|go on|navigate to|launch|play|search|research|look up|find|read|'
          r'check|inspect|click|type|press|scroll|run|execute|test|create|write|'
-         r'edit|fix|save|send|reply|close|switch|select|move|download')
+         r'edit|fix|save|send|reply|close|switch|select|move|download|fill|submit|copy|organize|focus|toggle|expand|collapse|upload|maximize|minimize|restore|schedule|reschedule|book|export|import')
 _SEPARATOR = re.compile(
     r'\s+(?:and then|after that|then|also|and)\s+(?=(?:please\s+)?(?:'+_VERB+r')\b)', re.I)
 

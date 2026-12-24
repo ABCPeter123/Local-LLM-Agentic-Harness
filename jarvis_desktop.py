@@ -168,16 +168,22 @@ def tab_creation_control(ui,x,y):
     return False
 
 
-def _action(op, x=None, y=None, text=None, keys=None, amount=None, guard_tabs=False):
+def _action(op, x=None, y=None, text=None, keys=None, amount=None, guard_tabs=False, end_x=None, end_y=None):
     mouse,ui = libraries()
     # Keep PyAutoGUI's corner fail-safe enabled.
-    if op in ('click','move'):
+    if op in ('click','move','double_click','right_click','drag'):
         if type(x) is not int or type(y) is not int or not mouse.onScreen(x,y):
             raise ValueError('Use on-screen integer coordinates')
-        if op == 'click':
+        if op in ('click','double_click','right_click'):
             if guard_tabs and tab_creation_control(ui,x,y):
                 raise ValueError('New browser tabs are blocked in Freefall. Use open_url to reuse the current tab.')
-            mouse.click(x,y)
+            if op=='double_click':mouse.doubleClick(x,y,interval=.10)
+            elif op=='right_click':mouse.rightClick(x,y)
+            else:mouse.click(x,y)
+        elif op=='drag':
+            if type(end_x) is not int or type(end_y) is not int or not mouse.onScreen(end_x,end_y):
+                raise ValueError('Use on-screen integer drag destination coordinates')
+            mouse.moveTo(x,y,duration=.10);mouse.dragTo(end_x,end_y,duration=.35)
         else:
             mouse.moveTo(x,y,duration=.15)
     elif op == 'scroll':
@@ -243,18 +249,37 @@ def _snapshot():
     return {'image':'data:image/jpeg;base64,'+base64.b64encode(data.getvalue()).decode('ascii')}
 
 
-def _worker(operation, arguments):
+def _worker(operation, arguments, cancel=None):
     from jarvis_tool_runtime import tool_python
     runtime=tool_python()
     if not runtime.is_file():
         raise ValueError('Install desktop support with python install_jarvis_desktop.py')
-    result=subprocess.run([str(runtime),'-B',str(Path(__file__).resolve()),'--worker'],
-        input=json.dumps({'operation':operation,'arguments':arguments}),capture_output=True,
-        text=True,encoding='utf8',timeout=45)
-    if result.returncode:
-        lines=result.stderr.strip().splitlines()
+    argv=[str(runtime),'-B',str(Path(__file__).resolve()),'--worker']
+    payload=json.dumps({'operation':operation,'arguments':arguments})
+    if cancel is None:
+        result=subprocess.run(argv,input=payload,capture_output=True,text=True,encoding='utf8',timeout=45)
+        stdout,stderr,code=result.stdout,result.stderr,result.returncode
+    else:
+        from jarvis_cancel import run_cancellable
+        with tempfile.TemporaryFile() as out,tempfile.TemporaryFile() as err:
+            result=run_cancellable(argv,cancel=cancel,input=payload.encode('utf8'),stdout=out,stderr=err,timeout=45)
+            out.seek(0);err.seek(0)
+            stdout,stderr,code=out.read().decode('utf8'),err.read().decode('utf8','replace'),result.returncode
+    if code:
+        lines=stderr.strip().splitlines()
         raise ValueError(lines[-1][:300] if lines else 'Desktop worker failed')
-    return json.loads(result.stdout)
+    return json.loads(stdout)
+
+
+def semantic(operation,arguments,cancel=None):
+    return _worker(operation,arguments,cancel)
+
+
+def _semantic(operation,arguments):
+    from jarvis_desktop_semantic import query,read_text,control,windows,wait_for,fill_fields
+    _,ui=libraries()
+    funcs={'query':query,'read_text':read_text,'control':control,'windows':windows,'wait_for':wait_for,'fill_fields':fill_fields}
+    return funcs[operation](ui,foreground_window,**arguments)
 
 
 def inspect(state):
@@ -297,6 +322,8 @@ if __name__=='__main__':
         elif request['operation']=='snapshot':result=_snapshot()
         elif request['operation']=='tabs':result=_tabs(**request['arguments'])
         elif request['operation']=='form_field':result=_form_field(**request['arguments'])
+        elif request['operation'] in ('query','read_text','control','windows','wait_for','fill_fields'):
+            result=_semantic(request['operation'],request['arguments'])
         else:raise ValueError('Unknown operation')
         print(json.dumps(result,ensure_ascii=True))
     except Exception as exc:

@@ -1,0 +1,217 @@
+"""Capability contracts and simulated execution through the shared JARVIS registry."""
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock,patch
+
+from jarvis import JarvisAgent,TOOL_GROUPS
+from jarvis_tools import JarvisWorkspace,tools_for
+from jarvis_desktop_tools import SEMANTIC
+from jarvis_desktop_semantic import query,read_text,control,windows,wait_for,fill_fields
+from jarvis_freefall_tools import action_gap
+from jarvis_freefall_chat import route
+
+
+class Control:
+    def __init__(self,name,kind='Button',enabled=True,password=False):
+        self.element_info=SimpleNamespace(name=name,control_type=kind,
+                                          element=SimpleNamespace(CurrentIsPassword=password))
+        self.enabled=enabled;self.value='';self.invoked=0
+        self.iface_toggle=SimpleNamespace(CurrentToggleState=0,Toggle=self.toggle)
+    def rectangle(self):
+        return SimpleNamespace(left=0,right=80,top=0,bottom=40,width=lambda:80,height=lambda:40)
+    def is_visible(self):return True
+    def is_enabled(self):return self.enabled
+    def invoke(self):self.invoked+=1
+    def toggle(self):self.iface_toggle.CurrentToggleState=1-self.iface_toggle.CurrentToggleState
+    def set_edit_text(self,value):self.value=value
+    def get_value(self):return self.value
+
+
+class Window:
+    def __init__(self,children,handle=10):
+        self.children=children;self.handle=handle
+    def window_text(self):return 'Fixture application'
+    def descendants(self):return self.children
+
+
+class SemanticTests(unittest.TestCase):
+    def setUp(self):
+        self.button=Control('Save')
+        self.checkbox=Control('Notifications','CheckBox')
+        self.name=Control('Name','Edit')
+        self.city=Control('City','Edit')
+        self.password=Control('Password','Edit',password=True)
+        self.window=Window([self.button,self.checkbox,self.name,self.city,self.password,Control('Account ready','Text')])
+        self.foreground=lambda ui:self.window
+
+    def test_named_query_and_pagination(self):
+        result=query(None,self.foreground,limit=2)
+        self.assertEqual([r['name'] for r in result['controls']],['Save','Notifications'])
+        self.assertEqual(result['next_offset'],2)
+        second=query(None,self.foreground,offset=2)
+        self.assertNotIn('Password',[r['name'] for r in second['controls']])
+        self.assertEqual(query(None,self.foreground,'save','Button')['controls'][0]['name'],'Save')
+
+    def test_read_text_does_not_read_input_values(self):
+        self.name.value='PRIVATE';self.password.value='SECRET'
+        text=read_text(None,self.foreground)['text']
+        self.assertIn('Account ready',text)
+        self.assertNotIn('PRIVATE',text);self.assertNotIn('SECRET',text)
+
+    def test_semantic_invoke_and_repeatable_checkbox_state(self):
+        self.assertFalse(control(None,self.foreground,'Save','Button','invoke')['verified'])
+        self.assertEqual(self.button.invoked,1)
+        checked=control(None,self.foreground,'Notifications','CheckBox','check')
+        self.assertTrue(checked['verified'])
+        self.assertEqual(checked['toggle_state'],1)
+        control(None,self.foreground,'Notifications','CheckBox','check')
+        self.assertEqual(self.checkbox.iface_toggle.CurrentToggleState,1)
+        self.assertEqual(query(None,self.foreground,'Notifications')['controls'][0]['toggle_state'],1)
+        self.assertTrue(control(None,self.foreground,'Notifications','CheckBox','uncheck')['verified'])
+
+    def test_ambiguous_or_disabled_targets_never_invoke(self):
+        self.window.children.append(Control('Save'))
+        with self.assertRaises(ValueError):control(None,self.foreground,'Save','Button','invoke')
+        self.assertEqual(self.button.invoked,0)
+        self.window.children=[self.button];self.button.enabled=False
+        with self.assertRaises(ValueError):control(None,self.foreground,'Save','Button','invoke')
+
+    def test_password_skipped_and_duplicate_fields_preflight(self):
+        with self.assertRaises(ValueError):fill_fields(None,self.foreground,[{'name':'Name','value':'A'},{'name':'Password','value':'B'}])
+        self.assertEqual(self.name.value,'')
+        with self.assertRaises(ValueError):fill_fields(None,self.foreground,[{'name':'Name','value':'A'},{'name':'name','value':'B'}])
+        self.assertEqual(self.name.value,'')
+
+    def test_batch_fill_verified_and_no_submit(self):
+        result=fill_fields(None,self.foreground,[{'name':'Name','value':'Alice'},{'name':'City','value':'Waterloo'}])
+        self.assertTrue(result['complete'])
+        self.assertEqual(self.city.value,'Waterloo')
+        self.assertNotIn('Alice',json.dumps(result))
+        self.assertEqual(self.button.invoked,0)
+
+    def test_batch_partial_failure_reported(self):
+        self.city.get_value=lambda:'unchanged'
+        result=fill_fields(None,self.foreground,[{'name':'Name','value':'Alice'},{'name':'City','value':'Waterloo'}])
+        self.assertFalse(result['complete'])
+        self.assertTrue(result['fields'][0]['verified'])
+        self.assertFalse(result['fields'][1]['verified'])
+
+    def test_foreground_change_prevents_action(self):
+        current=Mock(side_effect=[self.window,Window([],99)])
+        with self.assertRaises(ValueError):control(None,current,'Save','Button','invoke')
+        self.assertEqual(self.button.invoked,0)
+
+    def test_wait_for_expected_state(self):
+        result=wait_for(None,self.foreground,'Account ready','Text',1)
+        self.assertTrue(result['found'])
+        with patch('jarvis_desktop_semantic.time.monotonic',side_effect=[0,2]):
+            with self.assertRaises(ValueError):wait_for(None,self.foreground,'Missing','Text',1)
+
+    def test_windows_list_and_verified_focus(self):
+        window=Mock(handle=31)
+        window.window_text.return_value='Other application';window.is_visible.return_value=True
+        ui=Mock();ui.Desktop.return_value.windows.return_value=[window]
+        result=windows(ui,lambda _:window)
+        self.assertEqual(result['windows'][0]['handle'],31)
+        self.assertTrue(windows(ui,lambda _:window,handle=31)['verified'])
+        window.set_focus.assert_called_once()
+        with self.assertRaises(ValueError):windows(ui,lambda _:window,handle=999)
+
+
+class RegistryTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)/'project';self.root.mkdir()
+        self.state=Path(tmp.name)/'state'
+        self.ws=JarvisWorkspace(self.root,self.state,True,commands=True,web=True,desktop=True)
+        self.addCleanup(self.ws.db.close)
+
+    def test_all_definitions_grouped_and_on_demand(self):
+        names={t['function']['name'] for t in tools_for(True,True,{'fixture':{}},True,True)}
+        self.assertLessEqual(names,set().union(*TOOL_GROUPS.values()))
+        agent=JarvisAgent(None,self.ws,'Calculate 2+2',self.state/'task.json',8)
+        agent.enable_tool_group('desktop_query')
+        self.assertIn('desktop_query',{t['function']['name'] for t in agent.tools})
+        agent.enable_tool_group('all')
+        self.assertEqual({t['function']['name'] for t in agent.tools},
+                         {t['function']['name'] for t in agent.available_tools}|{'enable_tool_group'})
+
+    def test_permission_boundaries(self):
+        self.ws.desktop=False;self.ws.allow_write=False;self.ws.web=False
+        self.assertTrue(self.ws.call('desktop_query',{}).startswith('ERROR'))
+        self.assertTrue(self.ws.call('workspace_mkdir',{'path':'test'}).startswith('ERROR'))
+        self.assertTrue(self.ws.call('web_links',{'url':'https://example.com'}).startswith('ERROR'))
+        definitions={t['function']['name'] for t in tools_for()}
+        self.assertFalse(set(SEMANTIC)&definitions)
+        self.assertNotIn('workspace_copy',definitions)
+
+    def test_semantic_mutation_requires_observation_and_passes_cancellation(self):
+        self.ws.freefall=True;self.ws.cancel=threading.Event()
+        with patch('jarvis_desktop.semantic',return_value={'verified':False}) as mocked:
+            self.ws.call('desktop_control',{'name':'Save','control_type':'Button','op':'invoke'})
+            self.assertTrue(self.ws.desktop_needs_check)
+            self.assertEqual(self.ws.desktop_revision,1)
+            self.ws.call('desktop_query',{'name':'Saved'})
+            self.assertFalse(self.ws.desktop_needs_check)
+            self.assertIs(mocked.call_args.args[2],self.ws.cancel)
+        self.ws.cancel.set()
+        self.assertIn('stopped',self.ws.call('desktop_wait',{'name':'Saved'}).lower())
+
+    def test_receipts_do_not_treat_window_listing_as_action(self):
+        self.assertTrue(action_gap('switch windows',{'desktop_windows':'{"windows":[]}'},'Done'))
+        self.assertFalse(action_gap('switch windows',{'desktop_windows':'{"operation":"focus","verified":true}'},'Done'))
+        self.assertTrue(action_gap('fill form',{'desktop_fill_fields':'{"complete":false}'},'Done'))
+
+    def test_copy_and_table_preview(self):
+        (self.root/'data.csv').write_text('city,value\nToronto,1\nWaterloo,2\n',encoding='utf8')
+        self.assertIn('Directory exists',self.ws.call('workspace_mkdir',{'path':'reports'}))
+        self.assertIn('verified copy',self.ws.call('workspace_copy',{'source':'data.csv','destination':'reports/data.csv'}))
+        self.assertEqual((self.root/'reports/data.csv').read_bytes(),(self.root/'data.csv').read_bytes())
+        self.assertTrue(self.ws.call('workspace_copy',{'source':'data.csv','destination':'reports/data.csv'}).startswith('ERROR'))
+        self.assertTrue(self.ws.call('workspace_copy',{'source':'data.csv','destination':'../outside.csv'}).startswith('ERROR'))
+        first=json.loads(self.ws.call('table_preview',{'path':'data.csv','limit':1}))
+        self.assertEqual(first['rows'],[['Toronto','1']])
+        second=json.loads(self.ws.call('table_preview',{'path':'data.csv','offset':first['next_offset']}))
+        self.assertEqual(second['rows'],[['Waterloo','2']])
+
+    def test_public_links_and_cache(self):
+        html='<a href="/docs">Documentation</a><a href="javascript:alert(1)">bad</a><a href="https://u:p@example.com/">secret</a>'
+        with patch('jarvis_tools.fetch',return_value=html) as fetch:
+            self.assertIn('Documentation',self.ws.call('web_fetch',{'url':'https://example.com/'}))
+            rows=json.loads(self.ws.call('web_links',{'url':'https://example.com/','query':'doc'}))
+            self.assertEqual(rows['links'],[{'title':'Documentation','url':'https://example.com/docs'}])
+            fetch.assert_called_once()
+
+    def test_general_prompts_route_to_tools(self):
+        for prompt in ('Copy my files','Expand the dropdown','Maximize the window','Fill the form',
+                       'Extract data from the report','Upload the document','Toggle notifications'):
+            with self.subTest(prompt=prompt):self.assertEqual(route(prompt),'agent')
+
+    def test_model_uses_semantic_tools_and_monitors_after_click(self):
+        ws=self.ws;ws.freefall=True
+        stages=[('desktop_query',{'name':'Save'}),('desktop_control',{'name':'Save','control_type':'Button','op':'invoke'}),
+                ('desktop_wait',{'name':'Saved'})]
+        class Model:
+            def __init__(self):self.turn=0
+            def request(self,path,data=None,timeout=300):
+                if path=='/apply-template':return {'prompt':'test'}
+                if path=='/tokenize':return {'tokens':[1]}
+                if self.turn<len(stages):
+                    n,a=stages[self.turn];self.turn+=1
+                    assert n in {t['function']['name'] for t in data['tools']},n
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':str(self.turn),'type':'function',
+                            'function':{'name':n,'arguments':json.dumps(a)}}]},'finish_reason':'tool_calls'}]}
+                return {'choices':[{'message':{'content':'The Save button was activated and Saved appeared.'},'finish_reason':'stop'}]}
+        with patch('jarvis_desktop.semantic',side_effect=[{'controls':[{'name':'Save','type':'Button'}]},
+                   {'operation':'invoke','verified':False},{'found':True,'control':{'name':'Saved'}}]) as mock:
+            result=JarvisAgent(Model(),ws,'Click the Save button',self.state/'task.json',8).run()
+        self.assertEqual(result['status'],'completed_unverified')
+        self.assertEqual([c.args[0] for c in mock.call_args_list],['query','control','wait_for'])
+        self.assertFalse(ws.desktop_needs_check)
+
+
+if __name__=='__main__':unittest.main()

@@ -23,7 +23,7 @@ def capability_report(write,verify,commands,web,servers,desktop=False):
     from jarvis_tool_routing import tool_extensions
     from jarvis_web_search import configured_providers
     ws=SimpleNamespace(allow_write=write,verify_argv=verify,mcp={})
-    definitions=core_tools(ws)+tools_for(commands,web,servers,desktop)+tool_extensions(write)
+    definitions=core_tools(ws)+tools_for(commands,web,servers,desktop,write)+tool_extensions(write)
     tools=[{'name':t['function']['name'],'description':t['function']['description']}
            for t in definitions]
     providers=configured_providers() if web else []

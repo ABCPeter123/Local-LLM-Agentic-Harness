@@ -34,7 +34,7 @@ def broad_test_command(argv):
     return False
 
 
-def tools_for(commands=False, web=False, servers=None, desktop=False):
+def tools_for(commands=False, web=False, servers=None, desktop=False, write=False):
     tools=[spec('system_info','Read basic local system and workspace information.',{},[]),
            spec('find_files','Find files by literal filename. With system read, include_ignored=1 also scans ignored directories. Set versions=1 for version labels.',
                 {'query':'string','path':'string','versions':'integer','limit':'integer','include_ignored':'integer'},['query']),
@@ -74,6 +74,11 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
         for tool in (send,reply):
             tool['function']['parameters']['properties']['attachments']['items']={'type':'string'}
         tools.extend([send,reply])
+    tools.append(spec('table_preview','Read CSV or TSV column names and paged data rows.',{'path':'string','offset':'integer','limit':'integer'},['path']))
+    if write:
+        tools.extend([spec('workspace_mkdir','Create a directory inside the workspace.',{'path':'string'},['path']),
+                      spec('workspace_copy','Copy a workspace file, including binary documents, to a new path without overwrite. Verify the copy.',
+                           {'source':'string','destination':'string'},['source','destination'])])
     if commands:
         tools.extend([spec('list_workspace_tools','List project-local Python tools in .jarvis-tools.json.',{},[]),
                       spec('run_workspace_tool','Run a registered project-local Python tool with a JSON object on stdin.',
@@ -90,15 +95,17 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
                           {'script':'string','cwd':'string','timeout':'integer'},['script']))
     if web:
         tools.extend([spec('web_search','Search public web sources. Recent and news queries require dated results.',{'query':'string'},['query']),
-                      spec('web_fetch','Read text from a public HTTP or HTTPS page.',{'url':'string'},['url'])])
+                      spec('web_fetch','Read text from a public HTTP or HTTPS page.',{'url':'string'},['url']),
+                      spec('web_links','Find actual HTTP(S) links from a public page, optionally filtered by title or URL. Page with offset.',
+                           {'url':'string','query':'string','offset':'integer'},['url'])])
         batch=spec('web_search_many','Search up to four independent public queries in one call.',{'queries':'array'},['queries'])
         batch['function']['parameters']['properties']['queries']['items']={'type':'string'}
         tools.append(batch)
     if desktop:
         tools.extend([
             spec('desktop_inspect','Inspect active Windows window and save a local screenshot. Returns accessible controls and screen coordinates.',{},[]),
-            spec('desktop_action','Control the Windows desktop. Inspect first. Operations are click, move, scroll, type, key, hotkey.',
-                 {'op':'string','x':'integer','y':'integer','text':'string','keys':'array','amount':'integer'},['op'])])
+            spec('desktop_action','Coordinate fallback: click, double_click, right_click, move, drag (end_x,end_y), scroll, type, key, hotkey.',
+                 {'op':'string','x':'integer','y':'integer','end_x':'integer','end_y':'integer','text':'string','keys':'array','amount':'integer'},['op'])])
         tools[-1]['function']['parameters']['properties']['keys']['items']={'type':'string'}
         tools.append(spec('open_url','Open an HTTP or HTTPS URL once. Reuse the current browser tab for later URLs in Freefall.',
                           {'url':'string'},['url']))
@@ -106,8 +113,27 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
                           {'question':'string'},['question']))
         tools.append(spec('browser_tabs','List titles of open browser tabs. To switch, pass the exact title and window returned by a previous listing. Inspect after switching.',
                           {'title':'string','window':'string'},[]))
-        tools.append(spec('desktop_fill_field','Fill one non-password text field by its exact accessible name from desktop_inspect. Reports whether the field value was verified. Never submits a form.',
+        tools.append(spec('desktop_fill_field','Fill one non-password text field by its exact accessible name from desktop_query or desktop_inspect. Reports whether the field value was verified. Never submits a form.',
                           {'name':'string','value':'string'},['name','value']))
+        batch=spec('desktop_fill_fields','Fill up to 12 uniquely named non-password fields on one active page. Verify each. Never submit.',
+                   {'fields':'array'},['fields'])
+        batch['function']['parameters']['properties']['fields']['items']={
+            'type':'object','properties':{'name':{'type':'string'},'value':{'type':'string'}},
+            'required':['name','value'],'additionalProperties':False}
+        tools.append(batch)
+        tools.extend([
+            spec('desktop_query','Fast screenshot-free search of visible accessible controls by partial name or type. Page with offset.',
+                 {'name':'string','control_type':'string','offset':'integer','limit':'integer'},[]),
+            spec('desktop_read_text','Read visible accessible text labels in the active app or web page. Page with next_offset.',
+                 {'offset':'integer','limit':'integer'},[]),
+            spec('desktop_control','Act on a unique exact accessible name and type from desktop_query. Ops: invoke, select, toggle, check, uncheck, expand, collapse, focus. Inspect after.',
+                 {'name':'string','control_type':'string','op':'string'},['name','control_type','op']),
+            spec('desktop_windows','List windows with handles. Supply observed handle and op focus, maximize, minimize, restore.',
+                 {'handle':'integer','offset':'integer','op':'string'},[]),
+            spec('desktop_wait','Wait until an accessible label appears after a UI action. Use name and optional type, seconds 1-30.',
+                 {'name':'string','control_type':'string','seconds':'integer'},['name']),
+            spec('open_target','Open a known installed app, permitted local file or folder. For websites use open_url.',
+                 {'target':'string'},['target'])])
     if servers:
         tools.extend([spec('mcp_list','List MCP tools. Use offset for more results or tool for its input schema.',{'server':'string','tool':'string','offset':'integer'},['server']),
                       spec('mcp_call','Call a configured MCP tool. Arguments must be a JSON object.',
@@ -209,17 +235,19 @@ class JarvisWorkspace(Workspace):
     def _call(self,n,a):
         result=self._dispatch(n,a)
         if getattr(self,'freefall',False) and not str(result).startswith(('ERROR','Repeated','Denied')):
-            if n in ('desktop_action','open_url','desktop_fill_field') or (n=='browser_tabs' and a.get('title')):
+            from jarvis_desktop_tools import is_mutation,OBSERVATIONS
+            if is_mutation(n,a):
                 self.desktop_needs_check=True
                 self.desktop_revision=getattr(self,'desktop_revision',0)+1
-            elif n in ('desktop_inspect','desktop_look') and not str(result).startswith('No visual answer'):
+            elif n in OBSERVATIONS and not str(result).startswith('No visual answer'):
                 self.desktop_needs_check=False
+                self.semantic_observation=digest(str(result).encode('utf8'))
         if n=='read_file':self.source_context.remember(a,result)
         return result
 
     def _dispatch(self,n,a):
         from jarvis_research_guard import WEB_TOOLS
-        if n not in WEB_TOOLS:self.research_guard.non_web()
+        if n not in WEB_TOOLS and n!='web_links':self.research_guard.non_web()
         if self.system_read:
             from jarvis_filesystem import read_path, system_list, search, find, preview
             if n in ('list_files','search'):
@@ -247,6 +275,9 @@ class JarvisWorkspace(Workspace):
                     if p.suffix.lower()!='.py' or not p.is_file() or p.stat().st_size>4_000_000:
                         raise ValueError('Select a Python file under 4 MB')
                     return api_outline(p.read_text(encoding='utf-8-sig'))
+        if n in ('table_preview','workspace_copy','workspace_mkdir'):
+            from jarvis_data_tools import table_preview,copy_file,mkdir
+            return {'table_preview':table_preview,'workspace_copy':copy_file,'workspace_mkdir':mkdir}[n](self,**a)
         if n=='run_project':
             self.rendered_page=None
             if not self.commands:raise ValueError('Command execution is disabled')
@@ -588,8 +619,18 @@ class JarvisWorkspace(Workspace):
             hint=failure_hint(text)
             if code!=0:self.failed_commands[key]=hint or str(code)
             return f'exit={code}\n'+text+('\nRecovery: '+hint if hint else '')
-        if n in WEB_TOOLS:
+        if n in WEB_TOOLS or n=='web_links':
             if not self.web:raise ValueError('Web access is disabled')
+            if n=='web_links':
+                from jarvis_web_links import links
+                from jarvis_research_guard import canonical_url
+                url=canonical_url(a['url'])
+                # Reuse HTML already collected by a previous read or link lookup.
+                if not hasattr(self,'page_html'):self.page_html={}
+                if url not in self.page_html:
+                    if len(self.page_html)>=16:raise ValueError('Use existing pages or start a new research task')
+                    self.page_html[url]=fetch(url)
+                return links(self.page_html[url],url,a.get('query',''),a.get('offset',0))
             if n=='web_search_many':
                 from jarvis_web_search import search
                 return self.research_guard.search_many(a['queries'],lambda query:
@@ -600,7 +641,14 @@ class JarvisWorkspace(Workspace):
                 return self.research_guard.execute(n,query,lambda:json.dumps(search(query,search_links),ensure_ascii=False))
             url=a['url']
             def read_page():
-                text=fetch(url);page=Page();page.feed(text)
+                from jarvis_research_guard import canonical_url
+                key=canonical_url(url)
+                if not hasattr(self,'page_html'):self.page_html={}
+                text=self.page_html.get(key)
+                if text is None:
+                    text=fetch(url)
+                    if len(self.page_html)<16:self.page_html[key]=text
+                page=Page();page.feed(text)
                 return clip(' '.join(''.join(page.text).split()),6000)
             return self.research_guard.execute(n,url,read_page)
         if n=='open_url':
@@ -621,6 +669,29 @@ class JarvisWorkspace(Workspace):
             if result['status']=='incomplete':return 'ERROR: '+result['answer']
             self.opened_urls.add(url)
             return result['answer']
+        from jarvis_desktop_tools import SEMANTIC
+        if n in SEMANTIC:
+            if not self.desktop:raise ValueError('Desktop control is disabled')
+            import jarvis_desktop
+            from jarvis_desktop_tools import is_mutation
+            freefall=getattr(self,'freefall',False)
+            mutating=is_mutation(n,a)
+            # When named UI automation is available, avoid another screenshot just
+            # to detect an identical action against an unchanged observation.
+            signature=getattr(self,'semantic_observation',None)
+            key=(n,json.dumps(a,sort_keys=True),signature)
+            if freefall and mutating and key==getattr(self,'semantic_last_action',None):
+                return 'Repeated semantic action blocked. Inspect the changed UI or choose another action.'
+            receipt=jarvis_desktop.semantic(SEMANTIC[n],a,getattr(self,'cancel',None))
+            result=json.dumps(receipt,ensure_ascii=False)
+            if freefall:
+                if mutating:self.semantic_last_action=key
+                else:self.semantic_observation=digest(result.encode('utf8'))
+            return result
+        if n=='open_target':
+            if not self.desktop:raise ValueError('Desktop control is disabled')
+            from jarvis_desktop_tools import open_target
+            return json.dumps(open_target(self,a['target']),ensure_ascii=False)
         if n=='desktop_fill_field':
             if not self.desktop:raise ValueError('Desktop control is disabled')
             import jarvis_desktop

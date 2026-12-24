@@ -471,7 +471,7 @@ class Agent:
                 if getattr(self,'on_event',None):self.on_event('model_start',{'turn':self.turn+1})
                 self.maybe_escalate();p=self.compact()
                 if getattr(self,'inspect_existing_page',False):
-                    p={**p,'tools':[t for t in p['tools'] if t['function']['name'] in ('desktop_inspect','desktop_look','browser_tabs')]}
+                    p={**p,'tools':[t for t in p['tools'] if t['function']['name'] in ('desktop_inspect','desktop_look','browser_tabs','desktop_query','desktop_read_text','desktop_windows')]}
                     p['messages']=p['messages']+[{'role':'user','content':
                         'Inspect the current browser or page before searching or navigating. '
                         'Call browser_tabs to find the existing target tab, or desktop_inspect to examine the active page.'}]
@@ -534,7 +534,7 @@ class Agent:
                         events=getattr(self,'action_results',{})
                         gap=action_gap(self.task,events,self.answer)
                         if getattr(self.ws,'desktop_needs_check',False):
-                            gap='Inspect the last action using desktop_inspect or desktop_look.'
+                            gap='Inspect the last action using desktop_query, desktop_read_text, desktop_wait, desktop_inspect or desktop_look.'
                         if gap:
                             evidence=(getattr(self.ws,'desktop_revision',0),tuple(sorted(events.items())))
                             if evidence==getattr(self,'last_missing_evidence',None) or any(
@@ -629,8 +629,8 @@ class Agent:
                         if getattr(self,'repeat_guard',False) and n=='read_files' and isinstance(args.get('paths'),list):
                             key_args={**args,'paths':sorted(set(read_identity(self.ws,p)
                                                                 for p in args['paths']))}
-                        revision=(getattr(self.ws,'desktop_revision',0) if n in
-                                  ('desktop_action','desktop_inspect','desktop_look','open_url','browser_tabs','desktop_fill_field') else 0)
+                        from jarvis_desktop_tools import DESKTOP_TOOLS
+                        revision=(getattr(self.ws,'desktop_revision',0) if n in DESKTOP_TOOLS else 0)
                         key=digest(json.dumps([n,key_args,self.ws.epoch,revision],sort_keys=True).encode()); self.seen[key]=self.seen.get(key,0)+1
                         windows=[];call_args=args;omitted=[]
                         if n=='read_file':
@@ -744,7 +744,7 @@ class Agent:
                                 self.blocked_reason='Four file searches returned no usable matches. Specify a filename or directory to continue.'
                         elif self.ws.epoch!=before_epoch:self.discovery_failures=0
                     result=self.observe_tool_result(n,args,result)
-                    if getattr(self,'inspect_existing_page',False) and n in ('desktop_inspect','desktop_look','browser_tabs'):
+                    if getattr(self,'inspect_existing_page',False) and n in ('desktop_inspect','desktop_look','browser_tabs','desktop_query','desktop_read_text','desktop_windows'):
                         if str(result).startswith(('ERROR','Denied','No visual answer')):
                             self.blocked_reason='I could not inspect the current page. '+str(result)[:240]
                         self.inspect_existing_page=False

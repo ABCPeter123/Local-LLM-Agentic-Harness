@@ -9,7 +9,7 @@ _ACTION = re.compile(
     r'launch|start|stop|run|execute|install|send|delete|remove|change|edit|read|'
     r'circle|draw|hover|tap|show|make|'
     r'create|build|save|download|search|browse|research|investigate|play|pause|switch|navigate|'
-    r'write|fix|turn|enable|disable|adjust|set|find|go to|go on|fill(?: in| out)?|complete|submit)\b', re.I)
+    r'write|fix|turn|enable|disable|adjust|set|find|go to|go on|fill(?: in| out)?|complete|submit|copy|organize|focus|toggle|expand|collapse|rename|extract|upload|compare files|maximize|minimize|restore|schedule|reschedule|book|retrieve|export|import|summarize|review|list|check)\b', re.I)
 _SCREEN = re.compile(r'\b(?:screen|screenshot|desktop|display|window|visible|'
                      r'on (?:the |my )?screen|looking at)\b', re.I)
 _VISUAL_QUESTION = re.compile(
@@ -30,7 +30,7 @@ _TOOL_CONTEXT = re.compile(r'\b(?:screen|click|open|move|press|type|window|'
                            r'file|folder|run|execute|install|browser|desktop)\b', re.I)
 _LIVE_DATA = re.compile(r'\b(?:weather|latest|today|right now|current (?:time|date|weather|price|'
                         r'version|news|status)|what(?:\'s| is) the (?:time|date)|time is it|date is it)\b', re.I)
-_LOCAL_DATA = re.compile(r'\b(?:my|this|that)\s+(?:files?|folders?|emails?|calendar|computer|system|cpu|gpu)\b', re.I)
+_LOCAL_DATA = re.compile(r'\b(?:my|this|that)\s+(?:files?|folders?|emails?|calendar|contacts?|drive|messages?|computer|system|cpu|gpu)\b', re.I)
 
 
 def quick_answer(text):

@@ -50,15 +50,15 @@ CODING_SYSTEM=(
 )
 
 TOOL_GROUPS={
-    'source':{'list_files','read_file','read_files','search','locate','project_outline','inspect_api','list_capabilities'},
-    'workspace':{'edit_file','write_file','write_files','verify','set_plan'},
+    'source':{'list_files','read_file','read_files','search','locate','project_outline','inspect_api','list_capabilities','find_files','file_info'},
+    'workspace':{'edit_file','write_file','write_files','verify','set_plan','workspace_copy','workspace_mkdir'},
     'commands':{'run_command','run_powershell','run_project','list_workspace_tools','run_workspace_tool','show_visual'},
-    'web':{'web_search','web_fetch','web_search_many'},
-    'system':{'system_info','runtime_inventory','system_inventory','find_installed'},
+    'web':{'web_search','web_fetch','web_search_many','web_links'},
+    'system':{'system_info','runtime_inventory','system_inventory','find_installed','find_files','file_info'},
     'git':{'git_status','git_history','workspace_diff','find_files','file_info'},
     'accounts':{'email_status','send_email','reply_email','mcp_list','mcp_call','mcp_discover'},
-    'utility':{'calculate','recall','note'},
-    'desktop':{'desktop_inspect','desktop_action','open_url','desktop_look','browser_tabs','desktop_fill_field'},
+    'utility':{'calculate','recall','note','table_preview'},
+    'desktop':{'desktop_inspect','desktop_action','open_url','desktop_look','browser_tabs','desktop_fill_field','desktop_query','desktop_control','desktop_windows','desktop_read_text','desktop_wait','open_target','desktop_fill_fields'},
     'visuals':{'show_visual'},
     'research':{'delegate_research'},
 }
@@ -102,7 +102,7 @@ class JarvisAgent(Agent):
         super().__init__(api,ws,task,checkpoint,steps=steps,ctx=getattr(ws,'context_size',8192),
                          adaptive=True,smart=coding)
         self.require_changes=bool(ws.allow_write and (requests_changes(task) or repair_page))
-        self.tools.extend(tools_for(ws.commands,ws.web,ws.servers,getattr(ws,'desktop',False)))
+        self.tools.extend(tools_for(ws.commands,ws.web,ws.servers,getattr(ws,'desktop',False),ws.allow_write))
         from jarvis_tool_routing import tool_extensions
         extras=tool_extensions(ws.allow_write)
         self.tools.extend(extras[:-1])
@@ -115,7 +115,7 @@ class JarvisAgent(Agent):
         else:
             from jarvis_tool_routing import suggested_groups,select_tools
             groups=suggested_groups(task)
-            if getattr(ws,'freefall',False) and re.search(r'\b(open|play|click|type|navigate|browser|tab|page|go to|go on|fill|form|application)\b',task,re.I):
+            if getattr(ws,'freefall',False) and re.search(r'\b(open|play|click|type|navigate|browser|tab|page|go to|go on|fill|form|application|switch|select|drag|scroll|close|launch|press|focus|window|toggle|expand|collapse)\b',task,re.I):
                 groups=list(dict.fromkeys([*groups,'desktop','web']))
             self.tools=select_tools(self.tools,groups,TOOL_GROUPS)
         self.tools.append(extras[-1])
@@ -246,8 +246,11 @@ class JarvisAgent(Agent):
         return None
 
     def enable_tool_group(self,group):
-        if group!='all' and group not in TOOL_GROUPS:raise ValueError('Unknown tool group')
-        names=set().union(*TOOL_GROUPS.values()) if group=='all' else TOOL_GROUPS[group]
+        available={t['function']['name'] for t in self.available_tools}
+        if group=='all':names=available
+        elif group in TOOL_GROUPS:names=TOOL_GROUPS[group]
+        elif group in available:names={group}
+        else:raise ValueError('Unknown or disabled tool group/name. Use list_capabilities.')
         present={t['function']['name'] for t in self.tools}
         self.tools.extend(t for t in self.available_tools if t['function']['name'] in names-present)
         self.enabled_tool_groups.add(group)
@@ -261,7 +264,7 @@ class JarvisAgent(Agent):
             if 'Context budget exhausted' not in str(exc):raise
         from jarvis_tool_routing import suggested_groups
         groups=suggested_groups(self.task)
-        essential={'enable_tool_group','list_capabilities','read_file','edit_file','write_file','write_files','verify'}
+        essential={'enable_tool_group','list_capabilities','read_file','edit_file','write_file','write_files','verify','desktop_query','desktop_control','desktop_read_text'}
         relevant=set(essential)
         for group in groups:relevant.update(TOOL_GROUPS.get(group,()))
         # Try two reductions at most. Repeated tokenization can cost a network round trip.
@@ -458,12 +461,17 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                 'then continue until every part of the original request is complete. Opening a page or '
                 'describing what the user should do does not complete a requested interaction. '
                 'Use the latest observations to choose and execute the next step, inspect its outcome, '
-                'and repeat. If a real obstacle prevents completion, report what was done and the obstacle. '
+                'and repeat. Discover unfamiliar tools by list_capabilities, then enable_tool_group with the '
+                'exact tool name. For connected services use mcp_list and mcp_call; otherwise use available '
+                'desktop and web tools. For novel local tasks, use authorized scripts via run_project or '
+                'run_command. If a real obstacle prevents completion, report what was done and the obstacle. '
                 'Use open_url for websites and reuse '
-                'the existing browser tab. Use desktop_inspect for controls and desktop_look for visual '
-                'questions when controls are insufficient. When the user refers to an existing page or browser, '
+                'the existing browser tab. Prefer desktop_query and desktop_read_text for fast screenshot-free '
+                'observation, desktop_control for named buttons, menus and selections, and desktop_wait for loading. '
+                'Use desktop_windows to locate and focus existing apps. Use desktop_inspect or desktop_look '
+                'when accessibility is insufficient, then coordinate actions. When the user refers to an existing page or browser, '
                 'use browser_tabs to find the existing tab, switch to its exact title, then inspect it. '
-                'Use desktop_fill_field for uniquely named accessible text fields, and verify their values. '
+                'Use desktop_fill_fields to fill multiple named fields in one call, or desktop_fill_field for one. Verify each value. '
                 'Inspect before opening or searching elsewhere. Use the visible page as evidence, '
                 'do not guess what an acronym means, and ask for clarification if the target is unclear. '
                 'Never repeatedly open tabs. Report only observed results.')
