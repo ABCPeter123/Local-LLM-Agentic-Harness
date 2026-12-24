@@ -17,6 +17,14 @@ def linearize(text):
     phrase=clean_lead(text).strip()
     if not re.match(r'^(?:please\s+)?(?:'+_VERB+r')\b',phrase,re.I):return [text]
     parts=[p.strip(' ,.') for p in _SEPARATOR.split(phrase) if p.strip(' ,.')]
+    # A vague follow-up such as "play around with it" is a goal modifier,
+    # not a separate task that should lose the app context.
+    combined=[]
+    for part in parts:
+        if combined and re.fullmatch(r'(?:please\s+)?(?:play|mess) around with (?:it|that|this)(?:\s+a (?:bit|little))?',part,re.I):
+            combined[-1]+=' and '+part
+        else:combined.append(part)
+    parts=combined
     return parts if len(parts)>1 else [text]
 
 

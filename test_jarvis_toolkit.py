@@ -111,6 +111,26 @@ class SemanticTests(unittest.TestCase):
         with patch('jarvis_desktop_semantic.time.monotonic',side_effect=[0,2]):
             with self.assertRaises(ValueError):wait_for(None,self.foreground,'Missing','Text',1)
 
+    def test_targeted_uia_without_foreground(self):
+        from jarvis_desktop import _semantic
+        ui=Mock()
+        self.window.is_visible=lambda:True
+        ui.Desktop.return_value.window.return_value.wrapper_object.return_value=self.window
+        with patch('jarvis_desktop.libraries',return_value=(Mock(),ui)),              patch('jarvis_desktop.foreground_window',side_effect=ValueError('Windows has no foreground window')) as fg:
+            observed=_semantic('query',{'window_handle':10,'name':'Save'})
+            self.assertEqual(observed['controls'][0]['name'],'Save')
+            receipt=_semantic('control',{'window_handle':10,'name':'Save','control_type':'Button','op':'invoke'})
+            self.assertEqual(receipt['target_handle'],10)
+            self.assertEqual(self.button.invoked,1)
+            fg.assert_not_called()
+
+    def test_physical_input_refuses_wrong_window(self):
+        from jarvis_desktop import _action
+        mouse=Mock()
+        with patch('jarvis_desktop.libraries',return_value=(mouse,Mock())),              patch('jarvis_desktop.foreground_window',return_value=self.window):
+            with self.assertRaises(ValueError):_action('click',x=10,y=10,guard_tabs=True,target_handle=99)
+            mouse.click.assert_not_called()
+
     def test_windows_list_and_verified_focus(self):
         window=Mock(handle=31)
         window.window_text.return_value='Other application';window.is_visible.return_value=True
@@ -160,6 +180,55 @@ class RegistryTests(unittest.TestCase):
             self.assertIs(mocked.call_args.args[2],self.ws.cancel)
         self.ws.cancel.set()
         self.assertIn('stopped',self.ws.call('desktop_wait',{'name':'Saved'}).lower())
+
+    def test_missing_foreground_auto_binds_unique_relevant_browser(self):
+        self.ws.freefall=True;self.ws.task='Open the browser and interact with the map'
+        listing={'windows':[{'handle':11,'title':'Other app'},{'handle':22,'title':'Map - Google Chrome'}],
+                 'foreground_handle':None,'next_offset':None}
+        with patch('jarvis_desktop.semantic',side_effect=[listing,{'controls':[{'name':'Zoom'}]},
+                    {'operation':'invoke','verified':False}]) as mocked:
+            result=json.loads(self.ws.call('desktop_windows',{}))
+            self.assertEqual(result['target_handle'],22)
+            self.ws.call('desktop_query',{'name':'Zoom'})
+            self.ws.call('desktop_control',{'name':'Zoom','control_type':'Button','op':'invoke'})
+            self.assertEqual(mocked.call_args_list[1].args[1]['window_handle'],22)
+            self.assertEqual(mocked.call_args_list[2].args[1]['window_handle'],22)
+
+    def test_target_choice_never_guesses_ambiguous_browser(self):
+        from jarvis_desktop_tools import preferred_window
+        rows=[{'handle':1,'title':'Maps - Google Chrome'},{'handle':2,'title':'Mail - Microsoft Edge'}]
+        self.assertIsNone(preferred_window('Open my browser',rows))
+        self.assertEqual(preferred_window('Open Maps in my browser',rows)['handle'],1)
+
+    def test_window_target_and_tab_selection_bind_future_calls(self):
+        self.ws.freefall=True
+        with patch('jarvis_desktop.semantic',side_effect=[{'handle':42,'operation':'target','verified':True},
+                   {'controls':[]}]) as mocked:
+            self.ws.call('desktop_windows',{'handle':42,'op':'target'})
+            self.ws.call('desktop_query',{})
+            self.assertEqual(mocked.call_args.args[1]['window_handle'],42)
+        with patch('jarvis_desktop.tabs',return_value={'selected':'Map','handle':51,'verified':True}):
+            self.ws.call('browser_tabs',{'title':'Map'})
+        self.assertEqual(self.ws.desktop_target,51)
+        self.assertTrue(action_gap('switch windows',{'desktop_windows':'{"operation":"target","verified":true}'},'Done'))
+
+    def test_screen_failure_does_not_repeat_capture(self):
+        self.ws.freefall=True
+        with patch('jarvis_desktop.snapshot',side_effect=OSError('screen grab failed')) as snap:
+            self.assertIn('semantic',self.ws.call('desktop_look',{'question':'What is visible?'}))
+            self.assertIn('unavailable',self.ws.call('desktop_look',{'question':'Look again'}))
+            self.assertIn('Physical input unavailable',self.ws.call('desktop_action',{'op':'click','x':10,'y':10}))
+            snap.assert_called_once()
+
+    def test_stale_target_recovers_and_unverified_tab_does_not_bind(self):
+        self.ws.freefall=True;self.ws.desktop_target=42
+        with patch('jarvis_desktop.semantic',side_effect=ValueError('Selected window is unavailable. List windows again.')):
+            self.assertIn('unavailable',self.ws.call('desktop_query',{}))
+        self.assertEqual(self.ws.desktop_target,0)
+        self.assertTrue(self.ws.desktop_foreground_missing)
+        with patch('jarvis_desktop.tabs',return_value={'selected':'Map','handle':51,'verified':False}):
+            self.assertIn('not confirmed',self.ws.call('browser_tabs',{'title':'Map'}))
+        self.assertEqual(self.ws.desktop_target,0)
 
     def test_receipts_do_not_treat_window_listing_as_action(self):
         self.assertTrue(action_gap('switch windows',{'desktop_windows':'{"windows":[]}'},'Done'))

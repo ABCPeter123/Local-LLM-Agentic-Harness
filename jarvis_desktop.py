@@ -47,8 +47,19 @@ def foreground_window(ui):
     foreground.restype = wintypes.HWND
     handle = foreground()
     if not handle:
-        raise ValueError('Windows has no foreground window.')
+        raise ValueError('Windows has no foreground window. List desktop_windows and select the intended handle using op target.')
     return ui.Desktop(backend='uia').window(handle=handle).wrapper_object()
+
+
+def target_window(ui,handle):
+    """Resolve an explicitly selected live window, never guess a foreground window."""
+    if type(handle) is not int or handle<=0:raise ValueError('Use a positive observed window handle')
+    try:
+        window=ui.Desktop(backend='uia').window(handle=handle).wrapper_object()
+        if window.handle!=handle or not window.is_visible():raise ValueError('Window not visible')
+    except Exception as exc:
+        raise ValueError('Selected window is unavailable. List windows again.') from exc
+    return window
 
 
 def _tabs(title='', window=''):
@@ -67,10 +78,15 @@ def _tabs(title='', window=''):
         matches=[entry for entry in found if entry[1]==title and (not window or entry[0]==window)]
         if len(matches)!=1:raise ValueError('Tab title is missing or ambiguous. List tabs again.')
         name,label,item,tab=matches[0]
-        item.set_focus()
+        # UIA tab selection may succeed even if the global foreground API
+        # is unavailable. Do not substitute a random browser tab.
+        try:item.set_focus()
+        except Exception:pass
         tab.select()
-        return {'selected':label,'window':name,'verified':False}
-    return {'tabs':[{'window':name,'title':label} for name,label,_,_ in found]}
+        try:verified=bool(tab.is_selected())
+        except Exception:verified=False
+        return {'selected':label,'window':name,'handle':int(item.handle),'verified':verified}
+    return {'tabs':[{'window':name,'title':label,'handle':int(item.handle)} for name,label,item,_ in found]}
 
 
 def _form_field(name, value):
@@ -168,8 +184,20 @@ def tab_creation_control(ui,x,y):
     return False
 
 
-def _action(op, x=None, y=None, text=None, keys=None, amount=None, guard_tabs=False, end_x=None, end_y=None):
+def _action(op, x=None, y=None, text=None, keys=None, amount=None, guard_tabs=False, end_x=None, end_y=None, target_handle=0):
     mouse,ui = libraries()
+    # Semantic targeting is not permission to inject input into another app.
+    # Physical actions must operate on the real foreground window.
+    if guard_tabs:
+        active=foreground_window(ui)
+        if target_handle and active.handle!=target_handle:
+            raise ValueError('Selected window is not foreground. Use semantic tools or focus it first.')
+        if target_handle and op in ('click','move','double_click','right_click','drag'):
+            rect=active.rectangle()
+            points=[(x,y)]+([(end_x,end_y)] if op=='drag' else [])
+            if any(type(px) is not int or type(py) is not int or
+                   not (rect.left<=px<rect.right and rect.top<=py<rect.bottom) for px,py in points):
+                raise ValueError('Coordinates are outside the selected foreground window.')
     # Keep PyAutoGUI's corner fail-safe enabled.
     if op in ('click','move','double_click','right_click','drag'):
         if type(x) is not int or type(y) is not int or not mouse.onScreen(x,y):
@@ -279,7 +307,15 @@ def _semantic(operation,arguments):
     from jarvis_desktop_semantic import query,read_text,control,windows,wait_for,fill_fields
     _,ui=libraries()
     funcs={'query':query,'read_text':read_text,'control':control,'windows':windows,'wait_for':wait_for,'fill_fields':fill_fields}
-    return funcs[operation](ui,foreground_window,**arguments)
+    arguments=dict(arguments)
+    handle=arguments.pop('window_handle',0)
+    resolver=foreground_window
+    if handle:
+        if operation=='windows':raise ValueError('Use handle for desktop_windows')
+        resolver=lambda ui:target_window(ui,handle)
+    result=funcs[operation](ui,resolver,**arguments)
+    if handle and isinstance(result,dict):result['target_handle']=handle
+    return result
 
 
 def inspect(state):

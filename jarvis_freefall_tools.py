@@ -392,7 +392,7 @@ def action_gap(text, events, answer):
         try:
             import json
             receipt=json.loads(events[name])
-            if isinstance(receipt,dict) and receipt.get(field):actions.add(name)
+            if isinstance(receipt,dict) and receipt.get(field) and receipt.get(field)!='target' and receipt.get('verified'):actions.add(name)
         except (ValueError,TypeError):pass
     if 'desktop_fill_fields' in valid and 'desktop_fill_field' not in valid:
         try:
@@ -403,7 +403,13 @@ def action_gap(text, events, answer):
     fill_request=bool(re.search(r'\b(?:fill(?: in| out)?|enter|populate)\b.*\b(?:form|application|page|fields?|details?)\b',phrase,re.I))
     if fill_request:
         # Navigation or clicking an empty input is not evidence that the form was filled.
-        entered=bool(valid&{'desktop_fill_field','desktop_fill_fields'})
+        entered=False
+        for name in valid&{'desktop_fill_field','desktop_fill_fields'}:
+            try:
+                import json
+                receipt=json.loads(events[name])
+                entered=entered or bool(receipt.get('verified') or receipt.get('complete'))
+            except (ValueError,TypeError,AttributeError):pass
         for name,ops in (('desktop_action',{'type','paste'}),('desktop_control',{'select','check','uncheck','toggle'})):
             if name in valid:
                 try:

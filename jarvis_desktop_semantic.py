@@ -15,15 +15,19 @@ def page(rows, offset=0, limit=20, budget=2200):
     return result, end if end<len(rows) else None
 
 
-def _visible(window):
+def _visible(window, name='', control_type='', exact=False):
     """Return only non-password, visible controls, including disabled controls."""
     for child in window.descendants():
         try:
             info=child.element_info
+            # Reject unrelated controls before expensive visibility/geometry COM calls.
+            label=str(info.name or '');kind=str(info.control_type)
+            if control_type and kind.casefold()!=control_type.casefold():continue
+            if name and (label!=name if exact else name.casefold() not in label.casefold()):continue
             if info.element.CurrentIsPassword or not child.is_visible():continue
             rect=child.rectangle()
             if rect.width()<2 or rect.height()<2:continue
-            row={'name':str(info.name or ''), 'type':str(info.control_type),
+            row={'name':label, 'type':kind,
                  'enabled':bool(child.is_enabled()),
                  'x':(rect.left+rect.right)//2,'y':(rect.top+rect.bottom)//2}
             if row['type'] in ('CheckBox','RadioButton','ToggleButton'):
@@ -44,7 +48,7 @@ def query(ui, foreground, name='', control_type='', offset=0, limit=20):
     """Search accessible labels anywhere in the foreground tree; page results."""
     window=foreground(ui)
     rows=[]
-    for _,row in _visible(window):
+    for _,row in _visible(window,name,control_type):
         if not row['name'] and not control_type:continue
         if name.casefold() not in row['name'].casefold():continue
         if control_type and row['type'].casefold()!=control_type.casefold():continue
@@ -76,7 +80,7 @@ def read_text(ui, foreground, offset=0, limit=1800):
 def _one(window, name, control_type):
     if not isinstance(name,str) or not name.strip() or not isinstance(control_type,str) or not control_type:
         raise ValueError('Provide an exact name and control type from desktop_query')
-    matches=[child for child,row in _visible(window) if
+    matches=[child for child,row in _visible(window,name,control_type,exact=True) if
              row['name']==name and row['type']==control_type and row['enabled']]
     if len(matches)!=1:raise ValueError('Control missing or ambiguous. Query again or use inspected coordinates.')
     return matches[0]
@@ -130,10 +134,19 @@ def windows(ui, foreground, handle=0, offset=0, op='focus'):
         matches=[window for window,_ in entries if window.handle==handle]
         if len(matches)!=1:raise ValueError('Window no longer exists. List windows again.')
         target=matches[0]
-        if op not in ('focus','maximize','minimize','restore'):raise ValueError('Unknown window operation')
+        if op not in ('target','focus','maximize','minimize','restore'):raise ValueError('Unknown window operation')
+        if op=='target':
+            return {'window':target.window_text()[:150],'handle':handle,'operation':'target','verified':True,
+                    'note':'Selected explicit window for semantic UI Automation; foreground is not changed.'}
         if op=='focus':
-            target.set_focus()
-            verified=foreground(ui).handle==handle
+            try:
+                target.set_focus()
+                verified=foreground(ui).handle==handle
+            except Exception:
+                verified=False
+            if not verified:
+                return {'window':target.window_text()[:150],'handle':handle,'operation':'target','verified':True,
+                        'focus_verified':False,'note':'Foreground unavailable; use semantic tools on this selected window. No physical input.'}
         else:
             getattr(target,op)()
             verified=(target.is_maximized() if op=='maximize' else target.is_minimized() if op=='minimize'
@@ -142,7 +155,10 @@ def windows(ui, foreground, handle=0, offset=0, op='focus'):
         return {'window':target.window_text()[:150],'handle':handle,'operation':op,'verified':True}
     rows=[{'handle':w.handle,'title':title[:160]} for w,title in entries]
     result,next_offset=page(rows,offset)
-    return {'windows':result,'next_offset':next_offset}
+    try:active=foreground(ui).handle
+    except Exception:active=None
+    return {'windows':result,'next_offset':next_offset,'foreground_handle':active,
+            **({'hint':'No foreground window. Select the intended window by handle with op target; use semantic tools.'} if active is None else {})}
 
 
 def wait_for(ui, foreground, name, control_type='', seconds=8):
@@ -153,7 +169,7 @@ def wait_for(ui, foreground, name, control_type='', seconds=8):
     deadline=time.monotonic()+seconds
     while True:
         window=foreground(ui)
-        for _,row in _visible(window):
+        for _,row in _visible(window,name,control_type):
             if name.casefold() in row['name'].casefold() and (not control_type or row['type']==control_type):
                 row['name']=row['name'][:180]
                 return {'found':True,'window':window.window_text()[:150],'control':row}
@@ -165,7 +181,7 @@ def fill_fields(ui,foreground,fields):
     if not isinstance(fields,list) or not 1<=len(fields)<=12:
         raise ValueError('Provide 1 to 12 fields')
     window=foreground(ui)
-    available=list(_visible(window))
+    available=list(_visible(window,control_type='Edit'))
     matched=[];used=set()
     for item in fields:
         if not isinstance(item,dict) or set(item)!={'name','value'}:

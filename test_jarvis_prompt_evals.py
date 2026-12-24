@@ -81,6 +81,12 @@ class PromptEvals(unittest.TestCase):
         self.assertIsNone(resolve_continuation('yes',[{'request':'Explain gravity','status':'completed','answer':'Gravity attracts objects.'}]))
         self.assertEqual(resolve_continuation('go ahead',[{'request':'Fill the form','status':'incomplete','answer':'Could not inspect.'}]),'Fill the form')
 
+    def test_vague_interaction_remains_attached_to_application(self):
+        from jarvis_freefall_plan import linearize
+        text='yo go on my browser and play around with it'
+        self.assertEqual(linearize(text),[text])
+        self.assertEqual(linearize('open the browser and click the button'),['open the browser','click the button'])
+
     def test_partial_work_is_not_a_finished_action(self):
         self.assertTrue(action_gap('click the search button',{'open_url':'Opened.'},'Done.'))
         self.assertFalse(action_gap('click the search button',{'desktop_action':'{"ok": true}'},'Clicked.'))

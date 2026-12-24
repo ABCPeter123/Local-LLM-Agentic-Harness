@@ -1,5 +1,6 @@
 """Shared desktop tool classification, launch scope and evidence semantics."""
 import os
+import re
 
 SEMANTIC={'desktop_query':'query','desktop_read_text':'read_text','desktop_control':'control',
           'desktop_windows':'windows','desktop_wait':'wait_for','desktop_fill_fields':'fill_fields'}
@@ -9,7 +10,7 @@ DESKTOP_TOOLS=OBSERVATIONS|MUTATIONS|{'browser_tabs','desktop_windows'}
 
 def is_mutation(name,args):
     return (name in MUTATIONS or (name=='browser_tabs' and bool(args.get('title'))) or
-            (name=='desktop_windows' and bool(args.get('handle'))))
+            (name=='desktop_windows' and bool(args.get('handle')) and args.get('op','focus')!='target'))
 
 def open_target(ws,target):
     from jarvis_freefall_tools import open_desktop_target,_APPS,_APP_LOCATIONS
@@ -28,3 +29,23 @@ def open_target(ws,target):
             os.startfile(str(path));kind,name='document',str(path)
         else:raise ValueError('Unsupported file type. Use an authorized app or command.')
     return {'opened':name,'kind':kind,'verified':False,'needs_inspection':True}
+
+
+_BROWSER_TITLE=re.compile(r'(?:Google Chrome|Microsoft Edge|Mozilla Firefox|Brave|Vivaldi|Opera)$',re.I)
+
+def preferred_window(task,rows):
+    """Select only a uniquely relevant observed app, not arbitrary tabs or windows."""
+    phrase=str(task).casefold()
+    visible=[row for row in rows if isinstance(row,dict) and type(row.get('handle')) is int
+             and row['handle']>0 and isinstance(row.get('title'),str)]
+    browser=[row for row in visible if _BROWSER_TITLE.search(row['title'])]
+    browser_requested=bool(re.search(r'\b(?:browser|chrome|edge|firefox|brave|vivaldi|opera|google|website|web page|tab)\b|https?://',phrase))
+    # Prefer a window whose actual page/application title is explicitly named.
+    matches=[]
+    for row in visible:
+        title=_BROWSER_TITLE.sub('',row['title']).strip(' -|').casefold()
+        if len(title)>=4 and title not in ('taskbar','program manager','jarvis floating replies') and title in phrase:
+            matches.append(row)
+    if len(matches)==1:return matches[0]
+    if browser_requested and len(browser)==1:return browser[0]
+    return None

@@ -471,6 +471,16 @@ class Agent:
             while self.turn<self.steps or (policy is not None and policy.reserve_if_failed()):
                 if getattr(self,'on_event',None):self.on_event('model_start',{'turn':self.turn+1})
                 self.maybe_escalate();p=self.compact()
+                if getattr(self,'desktop_goal',False) and getattr(self.ws,'screen_unavailable',False):
+                    p={**p,'tools':[t for t in p['tools'] if t['function']['name'] not in ('desktop_look','desktop_action','desktop_inspect')]}
+                    p['messages']=p['messages']+[{'role':'user','content':
+                        'Screen capture failed; do not keep asking for images. Use named semantic controls in the selected app.'}]
+                if getattr(self,'desktop_goal',False) and getattr(self.ws,'desktop_foreground_missing',False) and not getattr(self.ws,'desktop_target',0):
+                    p={**p,'tools':[t for t in p['tools'] if t['function']['name'] not in
+                         ('desktop_query','desktop_control','desktop_read_text','desktop_fill_field','desktop_fill_fields','desktop_wait','desktop_inspect')]}
+                    p['messages']=p['messages']+[{'role':'user','content':
+                        'No foreground window. List windows, then call desktop_windows with the relevant observed handle and op target. '
+                        'If the target is a browser tab, select its exact title only when relevant.'}]
                 if getattr(self,'desktop_goal',False) and desktop_web_streak>=2:
                     p={**p,'tools':[t for t in p['tools'] if t['function']['name'] not in (*WEB_TOOLS,'web_links')]}
                     p['messages']=p['messages']+[{'role':'user','content':

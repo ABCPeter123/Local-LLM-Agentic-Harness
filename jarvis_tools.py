@@ -122,13 +122,13 @@ def tools_for(commands=False, web=False, servers=None, desktop=False, write=Fals
             'required':['name','value'],'additionalProperties':False}
         tools.append(batch)
         tools.extend([
-            spec('desktop_query','Fast screenshot-free search of visible accessible controls by partial name or type. Page with offset.',
+            spec('desktop_query','Search visible controls by partial name/type in selected window. If no foreground, use desktop_windows op target. Page with offset.',
                  {'name':'string','control_type':'string','offset':'integer','limit':'integer'},[]),
             spec('desktop_read_text','Read visible accessible text labels in the active app or web page. Page with next_offset.',
                  {'offset':'integer','limit':'integer'},[]),
-            spec('desktop_control','Act on a unique exact accessible name and type from desktop_query. Ops: invoke, select, toggle, check, uncheck, expand, collapse, focus. Inspect after.',
+            spec('desktop_control','Act on a unique exact accessible name and type in the selected window from desktop_query. Ops: invoke, select, toggle, check, uncheck, expand, collapse, focus. Inspect after.',
                  {'name':'string','control_type':'string','op':'string'},['name','control_type','op']),
-            spec('desktop_windows','List windows with handles. Supply observed handle and op focus, maximize, minimize, restore.',
+            spec('desktop_windows','List windows with handles. Use op target with the intended handle to bind semantic tools (even without foreground); or focus, maximize, minimize, restore.',
                  {'handle':'integer','offset':'integer','op':'string'},[]),
             spec('desktop_wait','Wait until an accessible label appears after a UI action. Use name and optional type, seconds 1-30.',
                  {'name':'string','control_type':'string','seconds':'integer'},['name']),
@@ -668,6 +668,7 @@ class JarvisWorkspace(Workspace):
             result=shared_browser().run({'url':url,'video':False,'reuse':True},getattr(self,'cancel',None) or threading.Event())
             if result['status']=='incomplete':return 'ERROR: '+result['answer']
             self.opened_urls.add(url)
+            self.desktop_target=0
             return result['answer']
         from jarvis_desktop_tools import SEMANTIC
         if n in SEMANTIC:
@@ -675,6 +676,9 @@ class JarvisWorkspace(Workspace):
             import jarvis_desktop
             from jarvis_desktop_tools import is_mutation
             freefall=getattr(self,'freefall',False)
+            a=dict(a)
+            if freefall and n!='desktop_windows' and getattr(self,'desktop_target',0):
+                a.setdefault('window_handle',self.desktop_target)
             mutating=is_mutation(n,a)
             # When named UI automation is available, avoid another screenshot just
             # to detect an identical action against an unchanged observation.
@@ -682,28 +686,72 @@ class JarvisWorkspace(Workspace):
             key=(n,json.dumps(a,sort_keys=True),signature)
             if freefall and mutating and key==getattr(self,'semantic_last_action',None):
                 return 'Repeated semantic action blocked. Inspect the changed UI or choose another action.'
-            receipt=jarvis_desktop.semantic(SEMANTIC[n],a,getattr(self,'cancel',None))
-            result=json.dumps(receipt,ensure_ascii=False)
+            try:receipt=jarvis_desktop.semantic(SEMANTIC[n],a,getattr(self,'cancel',None))
+            except ValueError as exc:
+                if freefall and 'no foreground window' in str(exc).lower():
+                    self.desktop_foreground_missing=True
+                if freefall and 'selected window is unavailable' in str(exc).lower():
+                    self.desktop_target=0
+                    self.desktop_foreground_missing=True
+                    self.desktop_revision=getattr(self,'desktop_revision',0)+1
+                raise
             if freefall:
+                if n=='desktop_windows' and a.get('handle') and receipt.get('handle')==a['handle']:
+                    old=getattr(self,'desktop_target',0)
+                    self.desktop_target=receipt['handle']
+                    if old!=self.desktop_target and not mutating:
+                        self.desktop_revision=getattr(self,'desktop_revision',0)+1
+                    if receipt.get('operation')=='focus' and receipt.get('verified'):
+                        self.screen_unavailable=False;self.desktop_foreground_missing=False
+                elif n=='desktop_windows' and 'foreground_handle' in receipt:
+                    self.desktop_foreground_missing=receipt['foreground_handle'] is None
+                    if self.desktop_foreground_missing and not getattr(self,'desktop_target',0) and receipt.get('next_offset') is None:
+                        from jarvis_desktop_tools import preferred_window
+                        selected=preferred_window(getattr(self,'task',''),receipt.get('windows',[]))
+                        if selected:
+                            self.desktop_target=selected['handle']
+                            self.desktop_revision=getattr(self,'desktop_revision',0)+1
+                            receipt['target_handle']=selected['handle']
+                            receipt['hint']='Bound semantic tools to '+selected['title']+'. Use desktop_query or desktop_read_text next. No physical input.'
+                result=json.dumps(receipt,ensure_ascii=False)
                 if mutating:self.semantic_last_action=key
                 else:self.semantic_observation=digest(result.encode('utf8'))
+            else:result=json.dumps(receipt,ensure_ascii=False)
             return result
         if n=='open_target':
             if not self.desktop:raise ValueError('Desktop control is disabled')
             from jarvis_desktop_tools import open_target
-            return json.dumps(open_target(self,a['target']),ensure_ascii=False)
+            receipt=open_target(self,a['target'])
+            if getattr(self,'freefall',False):self.desktop_target=0
+            return json.dumps(receipt,ensure_ascii=False)
         if n=='desktop_fill_field':
             if not self.desktop:raise ValueError('Desktop control is disabled')
             import jarvis_desktop
+            if getattr(self,'freefall',False) and getattr(self,'desktop_target',0):
+                receipt=jarvis_desktop.semantic('fill_fields',{'fields':[{'name':a['name'],'value':a['value']}],
+                    'window_handle':self.desktop_target},getattr(self,'cancel',None))
+                return json.dumps(receipt,ensure_ascii=False)
             return json.dumps(jarvis_desktop.form_field(a['name'],a['value']),ensure_ascii=False)
         if n=='browser_tabs':
             if not self.desktop:raise ValueError('Desktop control is disabled')
             import jarvis_desktop
-            return json.dumps(jarvis_desktop.tabs(a.get('title',''),a.get('window','')),ensure_ascii=False)
+            receipt=jarvis_desktop.tabs(a.get('title',''),a.get('window',''))
+            if getattr(self,'freefall',False) and receipt.get('selected'):
+                if not receipt.get('verified'):
+                    receipt['note']='Tab selection not confirmed. List browser tabs again.'
+                elif receipt.get('handle'):
+                    self.desktop_target=receipt['handle']
+                    self.desktop_revision=getattr(self,'desktop_revision',0)+1
+            return json.dumps(receipt,ensure_ascii=False)
         if n=='desktop_look':
             if not self.desktop:raise ValueError('Desktop control is disabled')
             import jarvis_desktop
-            image=jarvis_desktop.snapshot()
+            if getattr(self,'screen_unavailable',False):
+                return 'ERROR: Screen capture unavailable in this session. Select an explicit desktop_windows handle and use desktop_query or desktop_read_text.'
+            try:image=jarvis_desktop.snapshot()
+            except OSError:
+                self.screen_unavailable=True
+                return 'ERROR: Screen capture failed. Select an explicit desktop_windows handle and use semantic tools instead.'
             api=getattr(self,'vision_api',None)
             if api is None:raise ValueError('The shared vision model is unavailable')
             cancel=getattr(self,'cancel',None)
@@ -726,13 +774,20 @@ class JarvisWorkspace(Workspace):
                     return 'Repeated tab or window creation blocked. Use open_url to reuse the browser.'
             if getattr(self,'freefall',False):
                 import hashlib
-                frame=hashlib.sha256(jarvis_desktop.snapshot().encode()).hexdigest()
+                if getattr(self,'screen_unavailable',False):
+                    return 'ERROR: Physical input unavailable without a screen. Use semantic tools on a selected window.'
+                try:frame=hashlib.sha256(jarvis_desktop.snapshot().encode()).hexdigest()
+                except OSError:
+                    self.screen_unavailable=True
+                    return 'ERROR: Screen capture failed; use semantic tools on a selected window.'
                 action=json.dumps(a,sort_keys=True)
                 last_frame,actions=getattr(self,'desktop_frame',(None,set()))
                 if frame!=last_frame:actions=set()
                 if action in actions:
                     return 'Repeated action blocked because the screen did not change. Inspect it and choose another action.'
-            result=jarvis_desktop.action(**a,**({'guard_tabs':True} if getattr(self,'freefall',False) else {}))
+            options={'guard_tabs':True} if getattr(self,'freefall',False) else {}
+            if options and getattr(self,'desktop_target',0):options['target_handle']=self.desktop_target
+            result=jarvis_desktop.action(**a,**options)
             if getattr(self,'freefall',False):
                 actions.add(action);self.desktop_frame=(frame,actions)
                 if isinstance(result,dict):result={**result,'operation':a.get('op')}
