@@ -10,6 +10,23 @@ from jarvis_freefall_tools import action_gap
 
 
 class PromptEvals(unittest.TestCase):
+    def test_application_request_uses_tools_and_never_invents_completion(self):
+        from jarvis_freefall_chat import route
+        text=('can you go to the HRT job application page on my google and  i give you some info '
+              'to help you fill in that page: waterloo, 2nd year student,in CS, workedin CIBC, '
+              '4.0 gpa, lots of project experience')
+        self.assertEqual(route(text),'agent')
+        self.assertTrue(action_gap(text,{},"I've navigated to the page and pre-filled the details."))
+        self.assertTrue(action_gap(text,{'open_url':'Opened.'},"I filled the application."))
+        with tempfile.TemporaryDirectory() as folder:
+            mode=FreefallMode(folder)
+            mode.tool_runner=Mock(return_value={'status':'incomplete','answer':'No action was completed.'})
+            hub=SimpleNamespace(freefall=mode,stop=threading.Event(),progress=Mock())
+            job=SimpleNamespace(id='application',text=text,history=[],cancel=threading.Event())
+            result=mode.run(None,job,hub)
+            self.assertEqual(result['status'],'incomplete')
+            mode.tool_runner.assert_called_once()
+
     def test_mode_switch_and_sequential_actions(self):
         with tempfile.TemporaryDirectory() as folder:
             mode=FreefallMode(folder)

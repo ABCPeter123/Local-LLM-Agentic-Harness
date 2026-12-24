@@ -9,7 +9,7 @@ _ACTION = re.compile(
     r'launch|start|stop|run|execute|install|send|delete|remove|change|edit|read|'
     r'circle|draw|hover|tap|show|make|'
     r'create|build|save|download|search|browse|research|investigate|play|pause|switch|navigate|'
-    r'write|fix|turn|enable|disable|adjust|set|find)\b', re.I)
+    r'write|fix|turn|enable|disable|adjust|set|find|go to|go on|fill(?: in| out)?|complete|submit)\b', re.I)
 _SCREEN = re.compile(r'\b(?:screen|screenshot|desktop|display|window|visible|'
                      r'on (?:the |my )?screen|looking at)\b', re.I)
 _VISUAL_QUESTION = re.compile(

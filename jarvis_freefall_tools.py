@@ -373,13 +373,14 @@ def research(api,job,hub,*,enabled,answer,search=None):
 def action_gap(text, events, answer):
     """Return the missing outcome. Navigation alone cannot satisfy an interaction."""
     phrase=workspace_task(text)
-    match=re.match(r'^(open|launch|navigate|go to|go on|click|type|press|scroll|play|start|send|reply|close|select|drag|pause|switch)\b',phrase,re.I)
+    match=re.match(r'^(open|launch|navigate|go to|go on|click|type|press|scroll|play|start|send|reply|close|select|drag|pause|switch|fill(?: in| out)?|complete|submit)\b',phrase,re.I)
     if not match:return ''
     verb=match[1].lower()
     valid={key for key,value in events.items() if str(value).strip() and not re.match(
         r'^(?:ERROR|Repeated|Denied|exit=(?!0\b)|No visual answer)',str(value),re.I)}
     actions={'desktop_action','run_command','run_powershell','run_project','mcp_call'}
-    if verb in ('open','launch','navigate','go to','go on'):
+    fill_request=bool(re.search(r'\b(?:fill(?: in| out)?|enter|populate)\b.*\b(?:form|application|page|fields?|details?)\b',phrase,re.I))
+    if verb in ('open','launch','navigate','go to','go on') and not fill_request:
         actions.update(('open_url','show_visual'))
     elif verb in ('send','reply'):
         actions={'send_email','reply_email','mcp_call'}

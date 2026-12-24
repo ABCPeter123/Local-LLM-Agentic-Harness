@@ -115,7 +115,7 @@ class JarvisAgent(Agent):
         else:
             from jarvis_tool_routing import suggested_groups,select_tools
             groups=suggested_groups(task)
-            if getattr(ws,'freefall',False) and re.search(r'\b(open|play|click|type|navigate|browser|tab|page)\b',task,re.I):
+            if getattr(ws,'freefall',False) and re.search(r'\b(open|play|click|type|navigate|browser|tab|page|go to|go on|fill|form|application)\b',task,re.I):
                 groups=list(dict.fromkeys([*groups,'desktop','web']))
             self.tools=select_tools(self.tools,groups,TOOL_GROUPS)
         self.tools.append(extras[-1])
