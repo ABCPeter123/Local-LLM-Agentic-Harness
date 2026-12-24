@@ -115,6 +115,11 @@ class JarvisAgent(Agent):
         else:
             from jarvis_tool_routing import suggested_groups,select_tools
             groups=suggested_groups(task)
+            from jarvis_freefall_intent import desktop_intent,demonstration
+            if getattr(ws,'freefall',False) and desktop_intent(task):
+                groups=list(dict.fromkeys([*groups,'desktop']))
+            if getattr(ws,'freefall',False) and demonstration(task):
+                groups=list(dict.fromkeys([*groups,'system','source','utility']))
             if getattr(ws,'freefall',False) and re.search(r'\b(open|play|click|type|navigate|browser|tab|page|go to|go on|fill|form|application|switch|select|drag|scroll|close|launch|press|focus|window|toggle|expand|collapse)\b',task,re.I):
                 groups=list(dict.fromkeys([*groups,'desktop','web']))
             self.tools=select_tools(self.tools,groups,TOOL_GROUPS)
@@ -452,9 +457,12 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
             return {'status':'completed_unverified','answer':answer}
         agent=agent_class(api,ws,task,checkpoint,steps,history)
         if freefall:
-            agent.inspect_existing_page=bool(desktop and re.search(
+            from jarvis_freefall_intent import desktop_intent,demonstration
+            agent.desktop_goal=bool(desktop and desktop_intent(task))
+            agent.freefall_demo=demonstration(task)
+            agent.inspect_existing_page=bool(desktop and (agent.desktop_goal or re.search(
                 r'\b(?:my|the|this|current|already open|open)\s+(?:google|chrome|browser|tab|page|application|website)\b|'
-                r'\bon my (?:google|chrome|browser)\b',task,re.I))
+                r'\bon my (?:google|chrome|browser)\b',task,re.I)))
             agent.prefix[0]['content']+=(' Freefall mode is active in the JARVIS runtime. '
                 'You have the normal JARVIS tools. Use enable_tool_group to access other groups. '
                 'Handle one instruction at a time. Understand the next step, act, inspect the result, '
@@ -474,7 +482,19 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                 'Use desktop_fill_fields to fill multiple named fields in one call, or desktop_fill_field for one. Verify each value. '
                 'Inspect before opening or searching elsewhere. Use the visible page as evidence, '
                 'do not guess what an acronym means, and ask for clarification if the target is unclear. '
-                'Never repeatedly open tabs. Report only observed results.')
+                'Never repeatedly open tabs. Report only observed results. '
+                'Do the work instead of explaining what you could do or asking permission for each ordinary step. '
+                'Final reply: one or two short sentences stating the actual outcome and any blocker, unless detail was requested. '
+                'Do not offer unrelated follow-up tasks.')
+            if demonstration(task):
+                agent.prefix[0]['content']+=(' This is a fresh capability demonstration. Use actual read-only tools: '
+                    'inspect the active window, list open windows or tabs, and demonstrate another enabled local capability. '
+                    'Do not reuse unrelated prior tasks, search for jobs, send anything, submit forms or change files. '
+                    'Report what you actually observed in a short summary.')
+            if agent.desktop_goal:
+                agent.prefix[0]['content']+=(' The user wants laptop control. Inspect existing windows or page first, '
+                    'then use desktop tools to accomplish the goal. Web research is not a substitute for interacting with the laptop. '
+                    'If search results are irrelevant, inspect the actual UI instead of repeatedly reformulating searches.')
             agent.base_prefix=list(agent.prefix)
         if cancel.is_set():raise TaskCancelled('Stopped by user')
         if on_event:agent.on_event=on_event

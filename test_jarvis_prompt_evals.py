@@ -18,6 +18,8 @@ class PromptEvals(unittest.TestCase):
         self.assertEqual(route(text),'agent')
         self.assertTrue(action_gap(text,{},"I've navigated to the page and pre-filled the details."))
         self.assertTrue(action_gap(text,{'open_url':'Opened.'},"I filled the application."))
+        self.assertTrue(action_gap(text,{'browser_tabs':'{"selected":"Application"}','desktop_action':'{"ok":true,"operation":"click"}'},"Done."))
+        self.assertFalse(action_gap(text,{'desktop_fill_field':'{"verified":true}'},'Filled.'))
         with tempfile.TemporaryDirectory() as folder:
             mode=FreefallMode(folder)
             mode.tool_runner=Mock(return_value={'status':'incomplete','answer':'No action was completed.'})
@@ -42,6 +44,42 @@ class PromptEvals(unittest.TestCase):
             self.assertEqual([call[0] for call in calls],['open','task'])
             self.assertIn(result['status'],('completed','completed_unverified','verified'))
             self.assertEqual(mode.control('freefall off'),'Freefall mode is off.')
+
+    def test_logged_demonstration_and_affirmative_do_not_reopen_old_task(self):
+        from jarvis_freefall_intent import resolve_continuation
+        from jarvis_freefall_chat import route
+        demo='demonstrate to me all of your capabilities'
+        history=[{'request':'Fill the HRT job application page on my browser','answer':'Could not verify.','status':'incomplete'},
+                 {'request':demo,'answer':'I can browse. Would you like me to demonstrate?','status':'completed'},
+                 {'request':'yes','answer':"Let's begin by searching for jobs. I will open the browser.",'status':'completed'}]
+        followup='just fucking do it stop asking me part by part'
+        self.assertEqual(route(demo),'agent')
+        self.assertEqual(resolve_continuation(followup,history),demo)
+        self.assertEqual(resolve_continuation('yes',history[:-1]),demo)
+        with tempfile.TemporaryDirectory() as folder:
+            mode=FreefallMode(folder)
+            mode.tool_runner=Mock(return_value={'status':'completed','answer':'Inspected your windows and system.'})
+            hub=SimpleNamespace(freefall=mode,stop=threading.Event(),progress=Mock())
+            job=SimpleNamespace(id='demo',text=followup,history=history,cancel=threading.Event())
+            mode.run(None,job,hub)
+            actual=mode.tool_runner.call_args.args[1]
+            self.assertEqual(actual.text,demo)
+            self.assertEqual(actual.history,[])
+        self.assertTrue(action_gap(demo,{'web_search':'results'},'I can browse.'))
+        self.assertTrue(action_gap(demo,{'desktop_query':'{"controls":[]}'},'I looked.'))
+        self.assertFalse(action_gap(demo,{'desktop_query':'{"controls":[]}','system_info':'CPU info'},'Inspected.'))
+
+    def test_desktop_intent_and_followup_never_treat_research_as_action(self):
+        from jarvis_freefall_intent import desktop_intent,resolve_continuation
+        from jarvis_freefall_chat import route
+        for task in ('Pull up the application page','Click the blue square','Can you fill the form?',
+                     'Bring up the next one','Take me to the browser'):
+            self.assertEqual(route(task),'agent',task)
+            self.assertTrue(desktop_intent(task),task)
+            self.assertTrue(action_gap(task,{'web_search':'results'},'Done.'),task)
+        self.assertIsNone(resolve_continuation('yes',[{'request':'Click submit','status':'verified','answer':'Submitted successfully.'}]))
+        self.assertIsNone(resolve_continuation('yes',[{'request':'Explain gravity','status':'completed','answer':'Gravity attracts objects.'}]))
+        self.assertEqual(resolve_continuation('go ahead',[{'request':'Fill the form','status':'incomplete','answer':'Could not inspect.'}]),'Fill the form')
 
     def test_partial_work_is_not_a_finished_action(self):
         self.assertTrue(action_gap('click the search button',{'open_url':'Opened.'},'Done.'))

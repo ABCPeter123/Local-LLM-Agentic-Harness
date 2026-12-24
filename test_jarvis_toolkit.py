@@ -191,6 +191,33 @@ class RegistryTests(unittest.TestCase):
                        'Extract data from the report','Upload the document','Toggle notifications'):
             with self.subTest(prompt=prompt):self.assertEqual(route(prompt),'agent')
 
+    def test_desktop_request_switches_from_research_to_real_action(self):
+        ws=self.ws;ws.freefall=True
+        stages=[('desktop_query',{'name':'Search'}),('web_search',{'query':'unrelated result one'}),
+                ('web_search',{'query':'unrelated result two'}),('desktop_control',{'name':'Search','control_type':'Button','op':'invoke'}),
+                ('desktop_wait',{'name':'Results'})]
+        class Model:
+            def __init__(self):self.turn=0
+            def request(self,path,data=None,timeout=300):
+                if path=='/apply-template':return {'prompt':'fixture'}
+                if path=='/tokenize':return {'tokens':[1]}
+                if self.turn<len(stages):
+                    names={t['function']['name'] for t in data['tools']}
+                    if self.turn==0:assert 'web_search' not in names
+                    if self.turn==3:assert 'web_search' not in names
+                    n,a=stages[self.turn];self.turn+=1
+                    assert n in names,n
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':str(self.turn),'type':'function',
+                        'function':{'name':n,'arguments':json.dumps(a)}}]},'finish_reason':'tool_calls'}]}
+                return {'choices':[{'message':{'content':'Search activated; results appeared.'},'finish_reason':'stop'}]}
+        agent=JarvisAgent(Model(),ws,'Click the search button in my browser',self.state/'desktop-task.json',10)
+        agent.desktop_goal=True;agent.inspect_existing_page=True
+        with patch('jarvis_desktop.semantic',side_effect=[{'controls':[{'name':'Search','type':'Button'}]},
+                   {'operation':'invoke','verified':False},{'found':True,'control':{'name':'Results'}}]) as mock,              patch('jarvis_web_search.search',return_value={'results':[]}):
+            result=agent.run()
+        self.assertEqual(result['status'],'completed_unverified')
+        self.assertEqual([c.args[0] for c in mock.call_args_list],['query','control','wait_for'])
+
     def test_model_uses_semantic_tools_and_monitors_after_click(self):
         ws=self.ws;ws.freefall=True
         stages=[('desktop_query',{'name':'Save'}),('desktop_control',{'name':'Save','control_type':'Button','op':'invoke'}),

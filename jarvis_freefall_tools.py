@@ -373,9 +373,17 @@ def research(api,job,hub,*,enabled,answer,search=None):
 def action_gap(text, events, answer):
     """Return the missing outcome. Navigation alone cannot satisfy an interaction."""
     phrase=workspace_task(text)
+    from jarvis_freefall_intent import demonstration,desktop_intent
+    if demonstration(phrase):
+        observations={'desktop_inspect','desktop_look','desktop_query','desktop_read_text','desktop_windows','browser_tabs'}
+        good={name for name,value in events.items() if str(value).strip() and not str(value).startswith(('ERROR','Denied','Repeated','No visual answer'))}
+        if not observations&good:return 'Demonstrate a real desktop observation before answering.'
+        if not (good-observations-{'enable_tool_group','list_capabilities'}):
+            return 'Demonstrate another enabled local capability before summarizing.'
+        return ''
     match=re.match(r'^(open|launch|navigate|go to|go on|click|type|press|scroll|play|start|send|reply|close|select|drag|pause|switch|fill(?: in| out)?|complete|submit|focus|toggle|expand|collapse|maximize|minimize|restore|copy|organize|upload|download|schedule|reschedule)\b',phrase,re.I)
-    if not match:return ''
-    verb=match[1].lower()
+    if not match and not desktop_intent(phrase):return ''
+    verb=match[1].lower() if match else 'desktop'
     valid={key for key,value in events.items() if str(value).strip() and not re.match(
         r'^(?:ERROR|Repeated|Denied|exit=(?!0\b)|No visual answer)',str(value),re.I)}
     actions={'desktop_action','desktop_fill_field','desktop_fill_fields','desktop_control','run_command','run_powershell','run_project','mcp_call'}
@@ -393,6 +401,16 @@ def action_gap(text, events, answer):
                 return 'Some fields were not verified. Inspect the form and complete the remaining fields.'
         except (TypeError,ValueError,AttributeError):pass
     fill_request=bool(re.search(r'\b(?:fill(?: in| out)?|enter|populate)\b.*\b(?:form|application|page|fields?|details?)\b',phrase,re.I))
+    if fill_request:
+        # Navigation or clicking an empty input is not evidence that the form was filled.
+        entered=bool(valid&{'desktop_fill_field','desktop_fill_fields'})
+        for name,ops in (('desktop_action',{'type','paste'}),('desktop_control',{'select','check','uncheck','toggle'})):
+            if name in valid:
+                try:
+                    import json
+                    entered=entered or json.loads(events[name]).get('operation') in ops
+                except (ValueError,TypeError,AttributeError):pass
+        if not entered:return 'No form input was recorded. Enter the requested information and verify the fields.'
     if verb in ('open','launch','navigate','go to','go on') and not fill_request:
         actions.update(('open_url','show_visual','open_target'))
     elif verb in ('send','reply'):

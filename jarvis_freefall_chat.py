@@ -46,8 +46,11 @@ def quick_answer(text):
 
 def route(text, history=()):
     """Return chat, screen, or agent. Uncertain actions stay with the agent."""
-    text = re.sub(r'^(?:hey\s+)?jarvis[\s,]+', '', text.strip(), flags=re.I)
-    text = re.sub(r'^(?:please\s+|could you\s+|can you\s+|would you\s+)+', '', text, flags=re.I) or text
+    from jarvis_freefall_conversation import clean_lead
+    from jarvis_freefall_intent import demonstration,continuation,desktop_intent
+    text=clean_lead(text)
+    if demonstration(text) or desktop_intent(text):return 'agent'
+    if history and continuation(text):return 'agent'
     if not text or len(text) > 3000 or '```' in text or 'http://' in text or 'https://' in text:
         return 'agent'
     # Strip question framing for visual detection without losing the original request.
@@ -91,7 +94,7 @@ def answer(api, job, hub, *, screen=False, edge=640, capture=screen_image, evide
     system = ('You are JARVIS. The runtime has Freefall mode ACTIVE. This state is authoritative. '
               'JARVIS routes explicit requests to available web, workspace and desktop tools. '
               'Earlier replies about mode or capabilities may be incorrect. '
-              'Answer naturally and concisely for spoken conversation. '
+              'Answer naturally in one or two short sentences, 35 words maximum unless the user requests detail. Do not offer unrelated follow-up tasks. '
               'Do not claim actions were performed without tool results. '
               'Do not invent permissions or claim Freefall is off.')
     mode=getattr(hub,'freefall',None)
@@ -133,9 +136,10 @@ def answer(api, job, hub, *, screen=False, edge=640, capture=screen_image, evide
 
     delta.cancel=job.cancel
 
+    from jarvis_freefall_intent import detailed
     result = api.stream_chat('/v1/chat/completions', {
         'model': 'local-agent', 'messages': messages, 'temperature': 0, 'seed': 42,
-        'max_tokens': -1, 'cache_prompt': True,
+        'max_tokens': -1 if evidence is not None or detailed(job.text) else 128, 'cache_prompt': True,
         'chat_template_kwargs': {'enable_thinking': False},
     }, timeout=None, on_delta=delta)
     choice = result['choices'][0]

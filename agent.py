@@ -464,17 +464,28 @@ class Agent:
         self.last_error=''
         start=time.monotonic(); nudges=0; action_nudges=0; failed_final=None
         research_rejections=0
+        desktop_web_streak=0
         source_windows={};blocked_reads=0;read_starts={};read_action_hint=False
         policy=VerificationLoop(self,getattr(self,'repair_reserve',0)) if getattr(self,'auto_verify',False) and self.ws.verify_argv and self.ws.allow_write else None
         try:
             while self.turn<self.steps or (policy is not None and policy.reserve_if_failed()):
                 if getattr(self,'on_event',None):self.on_event('model_start',{'turn':self.turn+1})
                 self.maybe_escalate();p=self.compact()
+                if getattr(self,'desktop_goal',False) and desktop_web_streak>=2:
+                    p={**p,'tools':[t for t in p['tools'] if t['function']['name'] not in (*WEB_TOOLS,'web_links')]}
+                    p['messages']=p['messages']+[{'role':'user','content':
+                        'The last web lookups have not advanced the laptop action. Use the actual desktop UI now, '
+                        'inspect the result and continue the task. Do not search again until you have interacted with the UI.'}]
+                if getattr(self,'freefall_demo',False):
+                    safe={'desktop_query','desktop_read_text','desktop_inspect','desktop_look','desktop_windows','browser_tabs',
+                          'system_info','system_inventory','runtime_inventory','list_files','file_info','calculate','list_capabilities'}
+                    p={**p,'tools':[t for t in p['tools'] if t['function']['name'] in safe]}
                 if getattr(self,'inspect_existing_page',False):
                     p={**p,'tools':[t for t in p['tools'] if t['function']['name'] in ('desktop_inspect','desktop_look','browser_tabs','desktop_query','desktop_read_text','desktop_windows')]}
                     p['messages']=p['messages']+[{'role':'user','content':
-                        'Inspect the current browser or page before searching or navigating. '
-                        'Call browser_tabs to find the existing target tab, or desktop_inspect to examine the active page.'}]
+                        ('Try a different observation tool; the previous desktop observation failed. ' if getattr(self,'desktop_observation_retry',False) else '')+
+                        'Inspect the active application or relevant existing browser tab before searching or navigating. '
+                        'Prefer desktop_query or desktop_windows; use browser_tabs for existing tabs or desktop_look if accessibility fails.'}]
                 if read_action_hint and getattr(self,'require_changes',False):
                     p={**p,'tools':[t for t in p['tools'] if t['function']['name'] not in
                         ('read_file','read_files','search','locate','list_files','inspect_api')]}
@@ -493,9 +504,10 @@ class Agent:
                 if guard and guard.exhausted:
                     p={**p,'tools':[t for t in p['tools'] if t['function']['name'] not in WEB_TOOLS]}
                     p['messages']=p['messages']+[{'role':'user','content':
-                        'Web research has reached its limit. Synthesize the evidence already collected, '
-                        'cite available source URLs and dates, and state any gaps. Use other tools only if needed.'}]
-                    synthesis_only=research_rejections>=2 and not getattr(self,'require_changes',False)
+                        ('Web lookups have not established the laptop outcome. Inspect the current UI and perform the required action, or report the concrete blocker.'
+                         if getattr(self,'desktop_goal',False) else
+                         'Web research has reached its limit. Synthesize collected evidence, cite relevant source URLs and dates, and state any gaps.')}]
+                    synthesis_only=research_rejections>=2 and not getattr(self,'require_changes',False) and not getattr(self,'desktop_goal',False)
                     if synthesis_only:
                         p['tools']=[];p['tool_choice']='none'
                 if getattr(self,'final_answer_only',False):
@@ -519,6 +531,10 @@ class Agent:
                 self.tokens+=int(r.get('usage',{}).get('completion_tokens',0)); self.cached+=int(r.get('timings',{}).get('cache_n',0)); self.answer=m.get('content') or ''
                 if not calls:
                     if getattr(self,'inspect_existing_page',False):
+                        if getattr(self,'desktop_goal',False) and not getattr(self,'desktop_first_retry',False):
+                            self.desktop_first_retry=True
+                            self.groups.append([{'role':'user','content':'Use a desktop observation tool now. Do not answer in text yet.'}])
+                            self.save();continue
                         self.blocked_reason='I could not inspect the current page, so I have not completed the requested action.'
                         self.status='incomplete';self.answer=self.blocked_reason;self.save();break
                     self.stalls+=1
@@ -673,6 +689,8 @@ class Agent:
                             if research_rejections>=3 and getattr(self,'require_changes',False):
                                 self.blocked_reason='Web research stopped after repeated blocked requests. The coding task remains incomplete.'
                         elif n not in [t['function']['name'] for t in p['tools']]: raise ValueError('Tool unavailable')
+                        elif getattr(self,'freefall_demo',False) and ((n=='desktop_windows' and args.get('handle')) or
+                                (n=='browser_tabs' and args.get('title'))):raise ValueError('Demonstration lists existing windows and tabs without changing them')
                         if repeat_start in read_starts and getattr(self,'require_changes',False):
                             pass
                         elif guard and guard.exhausted and n in WEB_TOOLS:
@@ -744,10 +762,19 @@ class Agent:
                                 self.blocked_reason='Four file searches returned no usable matches. Specify a filename or directory to continue.'
                         elif self.ws.epoch!=before_epoch:self.discovery_failures=0
                     result=self.observe_tool_result(n,args,result)
+                    if getattr(self,'desktop_goal',False):
+                        from jarvis_desktop_tools import is_mutation
+                        if n in (*WEB_TOOLS,'web_links'):desktop_web_streak+=1
+                        elif is_mutation(n,args) and not str(result).startswith(('ERROR','Repeated','Denied')):
+                            desktop_web_streak=0
                     if getattr(self,'inspect_existing_page',False) and n in ('desktop_inspect','desktop_look','browser_tabs','desktop_query','desktop_read_text','desktop_windows'):
                         if str(result).startswith(('ERROR','Denied','No visual answer')):
-                            self.blocked_reason='I could not inspect the current page. '+str(result)[:240]
-                        self.inspect_existing_page=False
+                            if getattr(self,'desktop_goal',False) and not getattr(self,'desktop_observation_retry',False):
+                                self.desktop_observation_retry=True
+                            else:
+                                self.blocked_reason='I could not inspect the current page. '+str(result)[:240]
+                                self.inspect_existing_page=False
+                        else:self.inspect_existing_page=False
                     if not str(result).startswith(('ERROR','Repeated','No matches','No ranked','(empty)')) and self.seen.get(key,0)==1 and (not self.smart or not str(result).startswith(('No matching notes.','Denied.','Plan recorded:'))):useful=True
                     self.receipts.append(f'{n}: {clip(str(result),350)}'); print(f'[{self.turn}] {n}: {preview(str(result))}',flush=True)
                     if getattr(self,'on_event',None):self.on_event('tool_result',{'name':n,'target':target,'result':clip(str(result),1600)})

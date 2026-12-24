@@ -145,10 +145,19 @@ class FreefallMode:
         from jarvis_freefall_plan import linearize,run_plan
         from jarvis_freefall_browser import browser_request
         from jarvis_freefall_tools import retry_request
-        previous=retry_request(job.text,getattr(job,'history',[]))
+        from jarvis_freefall_intent import resolve_continuation,continuation,demonstration
+        history=getattr(job,'history',[])
+        previous=resolve_continuation(job.text,history) or retry_request(job.text,history)
         if previous:
             import copy
             job=copy.copy(job);job.text=previous
+        elif continuation(job.text) and history:
+            return {'status':'incomplete','answer':'Which action should I continue?'}
+        if demonstration(job.text):
+            # A capability demonstration is a fresh task, not a resumption of a
+            # previous job application or another unrelated conversation.
+            import copy
+            job=copy.copy(job);job.history=[]
         # Preserve the specialized browser handlers for a complete request.
         steps=[job.text] if browser_request(job.text) else linearize(job.text)
         if len(steps)>1:
@@ -178,7 +187,8 @@ class FreefallMode:
         pointer=pointer_request(job.text)
         browser=browser_request(job.text)
         app=app_request(job.text)
-        route_name=tool_request(job.text) or route(job.text,getattr(job,'history',[]))
+        from jarvis_freefall_intent import desktop_intent
+        route_name='agent' if desktop_intent(job.text) else tool_request(job.text) or route(job.text,getattr(job,'history',[]))
         from jarvis_freefall_tasks import trace_event
         trace_event(hub,job,'route',('browser_'+browser['followup'] if browser and browser.get('followup')
                     else 'browser' if browser else 'app' if app else 'pointer' if pointer else route_name))

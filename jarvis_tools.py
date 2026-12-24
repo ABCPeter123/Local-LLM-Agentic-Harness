@@ -735,6 +735,7 @@ class JarvisWorkspace(Workspace):
             result=jarvis_desktop.action(**a,**({'guard_tabs':True} if getattr(self,'freefall',False) else {}))
             if getattr(self,'freefall',False):
                 actions.add(action);self.desktop_frame=(frame,actions)
+                if isinstance(result,dict):result={**result,'operation':a.get('op')}
             return json.dumps(result)
         if n in ('mcp_list','mcp_call'):
             server=a['server']
