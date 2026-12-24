@@ -181,5 +181,29 @@ class AgenticTests(unittest.TestCase):
             self.assertEqual(result['status'],'completed_unverified')
         finally:ws.db.close()
 
+    def test_existing_browser_is_inspected_before_search(self):
+        class Model:
+            def __init__(self):self.turn=0;self.offered=[]
+            def request(self,path,data=None,timeout=300):
+                if path=='/apply-template':return {'prompt':'test'}
+                if path=='/tokenize':return {'tokens':[1]}
+                self.offered.append({t['function']['name'] for t in data['tools']})
+                self.turn+=1
+                if self.turn==1:
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'inspect','type':'function',
+                        'function':{'name':'desktop_inspect','arguments':'{}'}}]},'finish_reason':'tool_calls'}]}
+                return {'choices':[{'message':{'content':'I could not find the requested page.'},'finish_reason':'stop'}]}
+        ws=JarvisWorkspace(self.root,self.state,True,web=True,desktop=True);ws.freefall=True
+        model=Model()
+        try:
+            with patch.object(ws,'_dispatch',return_value='{"window":"Browser","controls":[]}'):
+                agent=JarvisAgent(model,ws,'Inspect my browser page',self.state/'task.json',4)
+                agent.inspect_existing_page=True
+                agent.run()
+            self.assertIn('desktop_inspect',model.offered[0])
+            self.assertNotIn('web_search',model.offered[0])
+            self.assertIn('web_search',model.offered[1])
+        finally:ws.db.close()
+
 
 if __name__=='__main__':unittest.main()

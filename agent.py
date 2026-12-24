@@ -470,6 +470,11 @@ class Agent:
             while self.turn<self.steps or (policy is not None and policy.reserve_if_failed()):
                 if getattr(self,'on_event',None):self.on_event('model_start',{'turn':self.turn+1})
                 self.maybe_escalate();p=self.compact()
+                if getattr(self,'inspect_existing_page',False):
+                    p={**p,'tools':[t for t in p['tools'] if t['function']['name'] in ('desktop_inspect','desktop_look')]}
+                    p['messages']=p['messages']+[{'role':'user','content':
+                        'Inspect the current browser or page before searching or navigating. '
+                        'Call desktop_inspect or desktop_look to identify the actual target.'}]
                 if read_action_hint and getattr(self,'require_changes',False):
                     p={**p,'tools':[t for t in p['tools'] if t['function']['name'] not in
                         ('read_file','read_files','search','locate','list_files','inspect_api')]}
@@ -513,6 +518,9 @@ class Agent:
                 if self.think_turns:self.think_turns-=1
                 self.tokens+=int(r.get('usage',{}).get('completion_tokens',0)); self.cached+=int(r.get('timings',{}).get('cache_n',0)); self.answer=m.get('content') or ''
                 if not calls:
+                    if getattr(self,'inspect_existing_page',False):
+                        self.blocked_reason='I could not inspect the current page, so I have not completed the requested action.'
+                        self.status='incomplete';self.answer=self.blocked_reason;self.save();break
                     self.stalls+=1
                     if c.get('finish_reason')=='length' or not self.answer.strip():
                         if nudges>=(4 if self.adaptive else 2): break
@@ -736,6 +744,10 @@ class Agent:
                                 self.blocked_reason='Four file searches returned no usable matches. Specify a filename or directory to continue.'
                         elif self.ws.epoch!=before_epoch:self.discovery_failures=0
                     result=self.observe_tool_result(n,args,result)
+                    if getattr(self,'inspect_existing_page',False) and n in ('desktop_inspect','desktop_look'):
+                        if str(result).startswith(('ERROR','Denied','No visual answer')):
+                            self.blocked_reason='I could not inspect the current page. '+str(result)[:240]
+                        self.inspect_existing_page=False
                     if not str(result).startswith(('ERROR','Repeated','No matches','No ranked','(empty)')) and self.seen.get(key,0)==1 and (not self.smart or not str(result).startswith(('No matching notes.','Denied.','Plan recorded:'))):useful=True
                     self.receipts.append(f'{n}: {clip(str(result),350)}'); print(f'[{self.turn}] {n}: {preview(str(result))}',flush=True)
                     if getattr(self,'on_event',None):self.on_event('tool_result',{'name':n,'target':target,'result':clip(str(result),1600)})

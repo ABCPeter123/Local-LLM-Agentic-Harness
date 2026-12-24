@@ -449,6 +449,9 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
             return {'status':'completed_unverified','answer':answer}
         agent=agent_class(api,ws,task,checkpoint,steps,history)
         if freefall:
+            agent.inspect_existing_page=bool(desktop and re.search(
+                r'\b(?:my|the|this|current|already open|open)\s+(?:google|chrome|browser|tab|page|application|website)\b|'
+                r'\bon my (?:google|chrome|browser)\b',task,re.I))
             agent.prefix[0]['content']+=(' Freefall mode is active in the JARVIS runtime. '
                 'You have the normal JARVIS tools. Use enable_tool_group to access other groups. '
                 'Handle one instruction at a time. Understand the next step, act, inspect the result, '
@@ -458,7 +461,10 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                 'and repeat. If a real obstacle prevents completion, report what was done and the obstacle. '
                 'Use open_url for websites and reuse '
                 'the existing browser tab. Use desktop_inspect for controls and desktop_look for visual '
-                'questions when controls are insufficient. Never repeatedly open tabs. Report only observed results.')
+                'questions when controls are insufficient. When the user refers to an existing page or browser, '
+                'inspect it before opening or searching elsewhere. Use the visible page as evidence, '
+                'do not guess what an acronym means, and ask for clarification if the target is unclear. '
+                'Never repeatedly open tabs. Report only observed results.')
             agent.base_prefix=list(agent.prefix)
         if cancel.is_set():raise TaskCancelled('Stopped by user')
         if on_event:agent.on_event=on_event
