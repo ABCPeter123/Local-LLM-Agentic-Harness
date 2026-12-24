@@ -133,6 +133,18 @@ class AgenticTests(unittest.TestCase):
                 tabs.assert_any_call('Application','Chrome')
         finally:ws.db.close()
 
+    def test_fill_field_uses_accessible_name_and_requires_inspection(self):
+        ws=JarvisWorkspace(self.root,self.state,True,desktop=True)
+        ws.freefall=True
+        try:
+            with patch('jarvis_desktop.form_field',return_value={'field':'School','verified':True}) as fill:
+                self.assertIn('true',ws.call('desktop_fill_field',{'name':'School','value':'Waterloo'}))
+                fill.assert_called_once_with('School','Waterloo')
+                self.assertTrue(ws.desktop_needs_check)
+            success={'status':'completed_unverified','answer':'Done.'}
+            self.assertEqual(workspace_result(success,{'desktop_fill_field':'{"verified":true}'},'Fill in the form'),success)
+        finally:ws.db.close()
+
     def test_public_search_reports_provider_failure(self):
         from jarvis_tools import search_links
         from jarvis_web_search import search

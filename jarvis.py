@@ -58,7 +58,7 @@ TOOL_GROUPS={
     'git':{'git_status','git_history','workspace_diff','find_files','file_info'},
     'accounts':{'email_status','send_email','reply_email','mcp_list','mcp_call','mcp_discover'},
     'utility':{'calculate','recall','note'},
-    'desktop':{'desktop_inspect','desktop_action','open_url','desktop_look','browser_tabs'},
+    'desktop':{'desktop_inspect','desktop_action','open_url','desktop_look','browser_tabs','desktop_fill_field'},
     'visuals':{'show_visual'},
     'research':{'delegate_research'},
 }
@@ -463,6 +463,7 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                 'the existing browser tab. Use desktop_inspect for controls and desktop_look for visual '
                 'questions when controls are insufficient. When the user refers to an existing page or browser, '
                 'use browser_tabs to find the existing tab, switch to its exact title, then inspect it. '
+                'Use desktop_fill_field for uniquely named accessible text fields, and verify their values. '
                 'Inspect before opening or searching elsewhere. Use the visible page as evidence, '
                 'do not guess what an acronym means, and ask for clarification if the target is unclear. '
                 'Never repeatedly open tabs. Report only observed results.')

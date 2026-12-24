@@ -630,7 +630,7 @@ class Agent:
                             key_args={**args,'paths':sorted(set(read_identity(self.ws,p)
                                                                 for p in args['paths']))}
                         revision=(getattr(self.ws,'desktop_revision',0) if n in
-                                  ('desktop_action','desktop_inspect','desktop_look','open_url') else 0)
+                                  ('desktop_action','desktop_inspect','desktop_look','open_url','browser_tabs','desktop_fill_field') else 0)
                         key=digest(json.dumps([n,key_args,self.ws.epoch,revision],sort_keys=True).encode()); self.seen[key]=self.seen.get(key,0)+1
                         windows=[];call_args=args;omitted=[]
                         if n=='read_file':

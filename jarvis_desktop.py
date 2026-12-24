@@ -73,6 +73,27 @@ def _tabs(title='', window=''):
     return {'tabs':[{'window':name,'title':label} for name,label,_,_ in found]}
 
 
+def _form_field(name, value):
+    """Set one uniquely named accessible text field in the foreground window."""
+    if not isinstance(name,str) or not name.strip() or not isinstance(value,str) or len(value)>4000:
+        raise ValueError('Provide a field name and text value of at most 4000 characters.')
+    _,ui=libraries()
+    window=foreground_window(ui)
+    candidates=[]
+    for child in window.descendants(control_type='Edit'):
+        try:
+            if not child.is_visible() or not child.is_enabled() or child.element_info.element.CurrentIsPassword:continue
+            if str(child.element_info.name or '').strip().casefold()==name.strip().casefold():candidates.append(child)
+        except Exception:continue
+    if len(candidates)!=1:raise ValueError('Field was not found uniquely. Inspect the page and use its exact accessible name.')
+    field=candidates[0]
+    if foreground_window(ui).handle!=window.handle:raise ValueError('The foreground window changed.')
+    field.set_edit_text(value)
+    try:verified=field.get_value()==value
+    except Exception:verified=False
+    return {'field':name,'verified':verified}
+
+
 def _inspect(state):
     mouse, ui = libraries()
     window = foreground_window(ui)
@@ -252,6 +273,10 @@ def tabs(title='',window=''):
     return _worker('tabs',{'title':title,'window':window})
 
 
+def form_field(name,value):
+    return _worker('form_field',{'name':name,'value':value})
+
+
 def snapshot():
     # The JARVIS runtime already has Pillow. Capture in-process to avoid
     # starting the desktop automation environment for every screenshot.
@@ -271,6 +296,7 @@ if __name__=='__main__':
         elif request['operation']=='navigate':result=_navigate(**request['arguments'])
         elif request['operation']=='snapshot':result=_snapshot()
         elif request['operation']=='tabs':result=_tabs(**request['arguments'])
+        elif request['operation']=='form_field':result=_form_field(**request['arguments'])
         else:raise ValueError('Unknown operation')
         print(json.dumps(result,ensure_ascii=True))
     except Exception as exc:

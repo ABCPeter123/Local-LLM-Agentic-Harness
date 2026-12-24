@@ -106,6 +106,8 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
                           {'question':'string'},['question']))
         tools.append(spec('browser_tabs','List titles of open browser tabs. To switch, pass the exact title and window returned by a previous listing. Inspect after switching.',
                           {'title':'string','window':'string'},[]))
+        tools.append(spec('desktop_fill_field','Fill one non-password text field by its exact accessible name from desktop_inspect. Reports whether the field value was verified. Never submits a form.',
+                          {'name':'string','value':'string'},['name','value']))
     if servers:
         tools.extend([spec('mcp_list','List MCP tools. Use offset for more results or tool for its input schema.',{'server':'string','tool':'string','offset':'integer'},['server']),
                       spec('mcp_call','Call a configured MCP tool. Arguments must be a JSON object.',
@@ -207,7 +209,7 @@ class JarvisWorkspace(Workspace):
     def _call(self,n,a):
         result=self._dispatch(n,a)
         if getattr(self,'freefall',False) and not str(result).startswith(('ERROR','Repeated','Denied')):
-            if n in ('desktop_action','open_url') or (n=='browser_tabs' and a.get('title')):
+            if n in ('desktop_action','open_url','desktop_fill_field') or (n=='browser_tabs' and a.get('title')):
                 self.desktop_needs_check=True
                 self.desktop_revision=getattr(self,'desktop_revision',0)+1
             elif n in ('desktop_inspect','desktop_look') and not str(result).startswith('No visual answer'):
@@ -619,6 +621,10 @@ class JarvisWorkspace(Workspace):
             if result['status']=='incomplete':return 'ERROR: '+result['answer']
             self.opened_urls.add(url)
             return result['answer']
+        if n=='desktop_fill_field':
+            if not self.desktop:raise ValueError('Desktop control is disabled')
+            import jarvis_desktop
+            return json.dumps(jarvis_desktop.form_field(a['name'],a['value']),ensure_ascii=False)
         if n=='browser_tabs':
             if not self.desktop:raise ValueError('Desktop control is disabled')
             import jarvis_desktop

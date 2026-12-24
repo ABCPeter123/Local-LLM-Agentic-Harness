@@ -378,7 +378,7 @@ def action_gap(text, events, answer):
     verb=match[1].lower()
     valid={key for key,value in events.items() if str(value).strip() and not re.match(
         r'^(?:ERROR|Repeated|Denied|exit=(?!0\b)|No visual answer)',str(value),re.I)}
-    actions={'desktop_action','run_command','run_powershell','run_project','mcp_call'}
+    actions={'desktop_action','desktop_fill_field','run_command','run_powershell','run_project','mcp_call'}
     fill_request=bool(re.search(r'\b(?:fill(?: in| out)?|enter|populate)\b.*\b(?:form|application|page|fields?|details?)\b',phrase,re.I))
     if verb in ('open','launch','navigate','go to','go on') and not fill_request:
         actions.update(('open_url','show_visual'))

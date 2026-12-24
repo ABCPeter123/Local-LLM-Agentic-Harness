@@ -36,7 +36,7 @@ def suggested_groups(task):
     add('git', r'\b(git|branch|commit|diff|history|changes)\b')
     add('commands', r'\b(command|commands|terminal|powershell|shell|execute|run|tests?|install)\b')
     add('accounts', r'\b(email|emails|mail|gmail|outlook|account|mcp|connector)\b|\b(?:reply|respond)\s+to\s+(?:the\s+)?(?:thread|message)\b')
-    add('desktop', r'\b(screen|desktop|window|click|mouse|keyboard|screenshot)\b')
+    add('desktop', r'\b(screen|desktop|window|click|mouse|keyboard|screenshot|browser|tabs?|form|application|fill)\b')
     add('visuals', r'\b(graph|graphs|chart|charts|dashboard|visualization|visualizations|visualise|visualize|plot|pdf|diagram|display)\b')
     add('research', r'\b(delegate|subagent|sub-agent|agents|parallel research)\b')
     add('utility', r'\b(calculate|compute|math|arithmetic|remember|recall|memory|notes?)\b')
