@@ -104,6 +104,8 @@ def tools_for(commands=False, web=False, servers=None, desktop=False):
                           {'url':'string'},['url']))
         tools.append(spec('desktop_look','Inspect the desktop visually with the shared vision model. Ask a specific question about the current screen.',
                           {'question':'string'},['question']))
+        tools.append(spec('browser_tabs','List titles of open browser tabs. To switch, pass the exact title and window returned by a previous listing. Inspect after switching.',
+                          {'title':'string','window':'string'},[]))
     if servers:
         tools.extend([spec('mcp_list','List MCP tools. Use offset for more results or tool for its input schema.',{'server':'string','tool':'string','offset':'integer'},['server']),
                       spec('mcp_call','Call a configured MCP tool. Arguments must be a JSON object.',
@@ -205,7 +207,7 @@ class JarvisWorkspace(Workspace):
     def _call(self,n,a):
         result=self._dispatch(n,a)
         if getattr(self,'freefall',False) and not str(result).startswith(('ERROR','Repeated','Denied')):
-            if n in ('desktop_action','open_url'):
+            if n in ('desktop_action','open_url') or (n=='browser_tabs' and a.get('title')):
                 self.desktop_needs_check=True
                 self.desktop_revision=getattr(self,'desktop_revision',0)+1
             elif n in ('desktop_inspect','desktop_look') and not str(result).startswith('No visual answer'):
@@ -617,6 +619,10 @@ class JarvisWorkspace(Workspace):
             if result['status']=='incomplete':return 'ERROR: '+result['answer']
             self.opened_urls.add(url)
             return result['answer']
+        if n=='browser_tabs':
+            if not self.desktop:raise ValueError('Desktop control is disabled')
+            import jarvis_desktop
+            return json.dumps(jarvis_desktop.tabs(a.get('title',''),a.get('window','')),ensure_ascii=False)
         if n=='desktop_look':
             if not self.desktop:raise ValueError('Desktop control is disabled')
             import jarvis_desktop

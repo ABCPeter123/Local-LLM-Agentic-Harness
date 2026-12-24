@@ -51,6 +51,28 @@ def foreground_window(ui):
     return ui.Desktop(backend='uia').window(handle=handle).wrapper_object()
 
 
+def _tabs(title='', window=''):
+    """List browser tab titles, or activate one unambiguous exact title."""
+    _,ui=libraries()
+    found=[]
+    for item in ui.Desktop(backend='uia').windows():
+        try:
+            name=str(item.window_text())
+            if not re.search(r'(?:Google Chrome|Microsoft Edge|Mozilla Firefox|Brave|Vivaldi|Opera)$',name,re.I):continue
+            for tab in item.descendants(control_type='TabItem'):
+                label=str(tab.element_info.name or '').strip()
+                if label:found.append((name,label,item,tab))
+        except Exception:continue
+    if title:
+        matches=[entry for entry in found if entry[1]==title and (not window or entry[0]==window)]
+        if len(matches)!=1:raise ValueError('Tab title is missing or ambiguous. List tabs again.')
+        name,label,item,tab=matches[0]
+        item.set_focus()
+        tab.select()
+        return {'selected':label,'window':name,'verified':False}
+    return {'tabs':[{'window':name,'title':label} for name,label,_,_ in found]}
+
+
 def _inspect(state):
     mouse, ui = libraries()
     window = foreground_window(ui)
@@ -226,6 +248,10 @@ def navigate(url, *, lichess_only=False):
     return _worker('navigate',{'url':url,'lichess_only':lichess_only})
 
 
+def tabs(title='',window=''):
+    return _worker('tabs',{'title':title,'window':window})
+
+
 def snapshot():
     # The JARVIS runtime already has Pillow. Capture in-process to avoid
     # starting the desktop automation environment for every screenshot.
@@ -244,6 +270,7 @@ if __name__=='__main__':
         elif request['operation']=='action':result=_action(**request['arguments'])
         elif request['operation']=='navigate':result=_navigate(**request['arguments'])
         elif request['operation']=='snapshot':result=_snapshot()
+        elif request['operation']=='tabs':result=_tabs(**request['arguments'])
         else:raise ValueError('Unknown operation')
         print(json.dumps(result,ensure_ascii=True))
     except Exception as exc:

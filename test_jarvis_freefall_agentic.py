@@ -120,6 +120,19 @@ class AgenticTests(unittest.TestCase):
             self.assertEqual(payload['messages'][1]['content'][0]['image_url']['url'],'data:image/jpeg;base64,abc')
         finally:ws.db.close()
 
+    def test_browser_tabs_list_switch_and_verify(self):
+        ws=JarvisWorkspace(self.root,self.state,True,desktop=True)
+        ws.freefall=True
+        try:
+            with patch('jarvis_desktop.tabs',side_effect=[{'tabs':[{'title':'Application','window':'Chrome'}]},
+                    {'selected':'Application','verified':False}]) as tabs:
+                self.assertIn('Application',ws.call('browser_tabs',{}))
+                self.assertFalse(getattr(ws,'desktop_needs_check',False))
+                self.assertIn('Application',ws.call('browser_tabs',{'title':'Application','window':'Chrome'}))
+                self.assertTrue(ws.desktop_needs_check)
+                tabs.assert_any_call('Application','Chrome')
+        finally:ws.db.close()
+
     def test_public_search_reports_provider_failure(self):
         from jarvis_tools import search_links
         from jarvis_web_search import search

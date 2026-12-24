@@ -471,10 +471,10 @@ class Agent:
                 if getattr(self,'on_event',None):self.on_event('model_start',{'turn':self.turn+1})
                 self.maybe_escalate();p=self.compact()
                 if getattr(self,'inspect_existing_page',False):
-                    p={**p,'tools':[t for t in p['tools'] if t['function']['name'] in ('desktop_inspect','desktop_look')]}
+                    p={**p,'tools':[t for t in p['tools'] if t['function']['name'] in ('desktop_inspect','desktop_look','browser_tabs')]}
                     p['messages']=p['messages']+[{'role':'user','content':
                         'Inspect the current browser or page before searching or navigating. '
-                        'Call desktop_inspect or desktop_look to identify the actual target.'}]
+                        'Call browser_tabs to find the existing target tab, or desktop_inspect to examine the active page.'}]
                 if read_action_hint and getattr(self,'require_changes',False):
                     p={**p,'tools':[t for t in p['tools'] if t['function']['name'] not in
                         ('read_file','read_files','search','locate','list_files','inspect_api')]}
@@ -744,7 +744,7 @@ class Agent:
                                 self.blocked_reason='Four file searches returned no usable matches. Specify a filename or directory to continue.'
                         elif self.ws.epoch!=before_epoch:self.discovery_failures=0
                     result=self.observe_tool_result(n,args,result)
-                    if getattr(self,'inspect_existing_page',False) and n in ('desktop_inspect','desktop_look'):
+                    if getattr(self,'inspect_existing_page',False) and n in ('desktop_inspect','desktop_look','browser_tabs'):
                         if str(result).startswith(('ERROR','Denied','No visual answer')):
                             self.blocked_reason='I could not inspect the current page. '+str(result)[:240]
                         self.inspect_existing_page=False
