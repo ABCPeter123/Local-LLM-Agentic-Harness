@@ -17,6 +17,7 @@ param(
     [string]$Data = "E:\workspace\jarvis-data"
 )
 $ErrorActionPreference = "Stop"
+Write-Host "JARVIS source: $PSScriptRoot"
 if ($K2) {
     if ($Model) { throw "Choose either -K2 or -Model." }
     $Model = Join-Path $Root "models\experiments\IFM--K2-Horizon-3.7B-GGUF\K2-Horizon-4B-Q4_K_M.gguf"

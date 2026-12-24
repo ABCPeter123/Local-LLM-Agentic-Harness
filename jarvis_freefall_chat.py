@@ -135,9 +135,9 @@ def answer(api, job, hub, *, screen=False, edge=640, capture=screen_image, evide
 
     result = api.stream_chat('/v1/chat/completions', {
         'model': 'local-agent', 'messages': messages, 'temperature': 0, 'seed': 42,
-        'max_tokens': 320 if evidence is not None else 192, 'cache_prompt': True,
+        'max_tokens': -1, 'cache_prompt': True,
         'chat_template_kwargs': {'enable_thinking': False},
-    }, timeout=60, on_delta=delta)
+    }, timeout=None, on_delta=delta)
     choice = result['choices'][0]
     text = (choice.get('message', {}).get('content') or '').strip()
     if not text:

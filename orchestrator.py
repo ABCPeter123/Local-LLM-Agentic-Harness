@@ -36,7 +36,10 @@ class CoolingAPI:
             left = self.deadline - self.clock()
             if left <= 0:
                 raise TimeoutError('Task wall-time budget reached during cooling')
-            timeout = min(timeout, max(1, left))
+            if timeout is None:
+                timeout = None if left == float('inf') else max(1, left)
+            else:
+                timeout = min(timeout, max(1, left))
         slot=getattr(self.api,'slot_cache',None)
         if path=='/v1/chat/completions' and isinstance(slot,SlotCache):
             with slot.inference():return self._request(path,data,timeout)
@@ -52,6 +55,7 @@ class CoolingAPI:
                 nonlocal received
                 received=received or count>0
                 callback(count,elapsed,text,metrics)
+            delta.cancel=getattr(callback,'cancel',None)
             try:
                 return self.api.stream_chat(path,data,timeout=timeout,on_delta=delta)
             except urllib.error.HTTPError as exc:

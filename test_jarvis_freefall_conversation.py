@@ -1,5 +1,6 @@
 import contextlib
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -7,14 +8,105 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
+from urllib.request import Request,urlopen
 
 from jarvis_freefall import FreefallMode, control_command
 from jarvis_parakeet import Parakeet
-from jarvis_ui import Hub, NativeVoice,run_engine
+from jarvis_ui import Hub, NativeVoice,LocalServer,handler_for,run_engine
 from jarvis_response_overlay import ResponseOverlay
 
 
 class ConversationTests(unittest.TestCase):
+    def test_http_mode_switch_and_two_followups(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);hub=Hub();hub.freefall=FreefallMode(root)
+            hub.workspace=root;hub.engine='ready'
+            http=LocalServer(('127.0.0.1',0),handler_for(hub,None))
+            server_thread=threading.Thread(target=http.serve_forever,daemon=True)
+            server_thread.start()
+            base='http://127.0.0.1:'+str(http.server_address[1])
+            headers={'X-Jarvis-Token':hub.token,'Content-Type':'application/json'}
+            def post(text):
+                request=Request(base+'/api/task',json.dumps({'text':text}).encode(),headers)
+                with urlopen(request,timeout=5) as response:self.assertEqual(response.status,202)
+            def snapshot():
+                with urlopen(Request(base+'/api/events',headers=headers),timeout=5) as response:
+                    return json.load(response)
+            def wait_answer(expected):
+                deadline=time.monotonic()+5
+                while time.monotonic()<deadline:
+                    state=snapshot()
+                    if any(e['kind']=='answer' and e['data'].get('text')==expected for e in state['events']):
+                        return
+                    time.sleep(.02)
+                self.fail('No answer received for '+expected)
+            args=SimpleNamespace(port=8081,allow_commands=True,allow_web=True,read_only=False,
+                                 budget_min=1,steps=2,rounds=1)
+            @contextlib.contextmanager
+            def server(*args):yield SimpleNamespace(profile={'vision':True})
+            normal=Mock()
+            try:
+                with (patch.object(hub.freefall,'run',side_effect=[
+                        {'status':'completed','answer':'First reply'},
+                        {'status':'completed','answer':'Second reply'}]) as screen,
+                      patch('jarvis_ui.load_recovery')):
+                    worker=threading.Thread(target=run_engine,
+                        args=(hub,args,(root,root,root,{},None),normal,server,None),daemon=True)
+                    worker.start()
+                    try:
+                        post('open freefall')
+                        self.assertTrue(snapshot()['freefall'])
+                        post('First question');wait_answer('First reply')
+                        post('Second question');wait_answer('Second reply')
+                        self.assertTrue(snapshot()['freefall'])
+                        post('close freefall')
+                        self.assertFalse(snapshot()['freefall'])
+                        self.assertEqual(screen.call_count,2)
+                        normal.assert_not_called()
+                    finally:
+                        hub.stop.set();worker.join(5)
+            finally:
+                hub.stop.set();http.shutdown();http.server_close();server_thread.join(5)
+
+    def test_open_and_close_change_real_mode_without_a_model_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hub=Hub();hub.freefall=FreefallMode(tmp)
+            hub.workspace=Path(tmp)/'unchanged'
+            hub.mode_changed=Mock()
+            hub.response_overlay=ResponseOverlay(hub)
+            with patch.object(hub.response_overlay,'_send') as send:
+                hub.response_overlay.process=SimpleNamespace(poll=lambda:None)
+                opened=hub.submit('Hey Jarvis, open freefall','text')
+                self.assertTrue(opened.done.is_set())
+                self.assertEqual(opened.result['answer'],'Freefall mode is on.')
+                self.assertTrue(hub.snapshot(0)['freefall'])
+                self.assertEqual(hub.snapshot(0)['voice_mode'],'conversation')
+                self.assertEqual(hub.snapshot(0)['workspace'],str(Path(tmp)/'unchanged'))
+                self.assertTrue(hub.jobs.empty())
+                self.assertTrue(any(c.args[0].get('kind')=='mode_on' for c in send.call_args_list))
+                closed=hub.submit('close freefall','text')
+                self.assertTrue(closed.done.is_set())
+                self.assertFalse(hub.snapshot(0)['freefall'])
+                self.assertEqual(hub.snapshot(0)['voice_mode'],'wake')
+                self.assertTrue(any(c.args[0].get('kind')=='mode_off' for c in send.call_args_list))
+                self.assertEqual(hub.mode_changed.call_count,2)
+        self.assertIsNone(control_command('open freefall logs'))
+        self.assertIsNone(control_command('explain how to open freefall'))
+
+    def test_open_mode_stops_existing_work_without_waiting_for_model(self):
+        hub=Hub();hub.freefall=FreefallMode('.')
+        running=hub.submit('Work on a file')
+        opened=hub.submit('open freefall')
+        self.assertTrue(opened.done.is_set())
+        self.assertTrue(running.stop_requested)
+        self.assertTrue(hub.freefall.enabled)
+
+    def test_failed_model_cannot_claim_freefall_started(self):
+        hub=Hub();hub.freefall=FreefallMode('.');hub.engine='error'
+        result=hub.submit('open freefall')
+        self.assertIn('model is unavailable',result.result['answer'])
+        self.assertFalse(hub.snapshot(0)['freefall'])
+
     def test_unavailable_mode_never_claims_activation(self):
         hub=Hub()
         self.assertIn('unavailable',hub.freefall_control('uh can you turn on free fall mode please?'))
@@ -44,7 +136,7 @@ class ConversationTests(unittest.TestCase):
                 worker=threading.Thread(target=run_engine,args=(hub,args,prepared,normal,server,None),daemon=True)
                 worker.start()
                 try:
-                    activation=hub.submit('uh can you turn on free fall mode please?','native')
+                    activation=hub.submit('open freefall','native')
                     self.assertTrue(activation.done.wait(5))
                     self.assertTrue(hub.freefall.enabled)
                     self.assertTrue(any(c.args[0].get('kind')=='mode_on' for c in send.call_args_list))
@@ -52,6 +144,11 @@ class ConversationTests(unittest.TestCase):
                     self.assertTrue(question.done.wait(5))
                     self.assertEqual(question.result['answer'],'Screen answer')
                     screen.assert_called_once()
+                    followup=hub.submit('Describe the next window','native')
+                    self.assertTrue(followup.done.wait(5))
+                    self.assertEqual(followup.result['answer'],'Screen answer')
+                    self.assertEqual(screen.call_count,2)
+                    self.assertTrue(hub.snapshot(0)['freefall'])
                     normal.assert_not_called()
                     hub.freefall_control('Could you turn off Freefall mode, please?')
                     self.assertFalse(hub.freefall.enabled)

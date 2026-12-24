@@ -1,0 +1,23 @@
+name: JARVIS verification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  staged-verification:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax and tool registration
+        run: python -B jarvis_ci.py static
+      - name: Coordination and simulated prompts
+        run: python -B jarvis_ci.py prompts
+      - name: Complete regression suite
+        run: python -B jarvis_ci.py full

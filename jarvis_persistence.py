@@ -19,8 +19,9 @@ class TaskRetry(RuntimeError):
 
 
 class TaskAPI:
-    def __init__(self,api,deadline,cancel,cooling_factory=None):
+    def __init__(self,api,deadline,cancel,cooling_factory=None,unlimited=False):
         self.api=(cooling_factory or CoolingAPI)(api,deadline);self.cancel=cancel
+        self.unlimited=unlimited
     @property
     def deadline(self):return self.api.deadline
     @deadline.setter
@@ -38,7 +39,10 @@ class TaskAPI:
         remaining=self.deadline-time.monotonic()
         if remaining<=0:raise TimeoutError('Task wall-time budget reached')
         # Template and tokenization requests must share the inference deadline.
-        result=self.api.request(path,data,timeout=min(timeout,remaining))
+        if self.unlimited and path=='/v1/chat/completions':timeout=None
+        elif timeout is None:timeout=None if remaining==float('inf') else remaining
+        else:timeout=min(timeout,remaining)
+        result=self.api.request(path,data,timeout=timeout)
         if self.cancel.is_set():raise TaskCancelled('Stopped by user')
         return result
 
@@ -115,12 +119,14 @@ def finish_research(agent):
     finally:agent.final_answer_only=False
 
 
-def supervise(agent,api,*,steps,budget,cancel,rounds=3,on_event=None):
-    """Run a task within one wall-time budget and a fixed number of windows."""
+def supervise(agent,api,*,steps,budget,cancel,rounds=3,on_event=None,unlimited=False):
+    """Run task windows, with optional unlimited continuation for Freefall."""
     import time
-    deadline=time.monotonic()+budget;api.deadline=deadline
+    deadline=float('inf') if unlimited else time.monotonic()+budget;api.deadline=deadline
     idle=0;reason='Task reached its execution limit.'
-    for _ in range(max(1,rounds)):
+    window=0
+    while unlimited or window<max(1,rounds):
+        window+=1
         if cancel.is_set() or time.monotonic()>=deadline:break
         before=progress_key(agent)
         agent.steps=agent.turn+steps;agent.status='running'
@@ -152,8 +158,10 @@ def supervise(agent,api,*,steps,budget,cancel,rounds=3,on_event=None):
         if idle>=2:
             result=finish_research(agent)
             if result:return result
-            reason='Task stopped after two windows without new evidence or changes.'
-            break
+            if not unlimited:
+                reason='Task stopped after two windows without new evidence or changes.'
+                break
+            idle=0
         if time.monotonic()>=deadline:break
         agent.status='running';agent.answer=''
         agent.groups.append([{'role':'user','content':

@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -58,9 +59,28 @@ async def run(request):
         return jarvis_system_prompt(original_prompt(*args,**kwargs),autonomous=request.get('autonomous') is True)
     brain_loop.system_prompt=jarvis_prompt
 
+    # The upstream planner uses these values in its turn comparisons and
+    # prompt. Keep its loop running until it finishes or JARVIS stops it.
+    original_context=brain_loop.build_context
+    def jarvis_context(**parts):
+        context=original_context(**parts)
+        old=f"Turn {parts['turn']} of {parts['max_turns']}. Reply with command lines only."
+        new=(f"Turn {parts['turn']}. Continue until the task is complete or the user stops it. "
+             "Reply with command lines only.")
+        return context.replace(old,new)
+    brain_loop.build_context=jarvis_context
+
+    # Local model prefill and generation may take arbitrarily long. Cancellation
+    # still closes the request through the JARVIS model proxy.
+    import httpx
+    from freefall.providers import _http
+    _http.LOCAL_TIMEOUT=httpx.Timeout(connect=10,read=None,write=30,pool=10)
+
     # The upstream local executor delegates opening apps to a separate client.
     # Supply that client after the normal Freefall gate has assessed the action.
     original_execute=Executor.execute
+    browser_used=threading.Event()
+    opened_urls=set()
     async def windows_execute(self,cmd,frame):
         if cmd.verb!='open' or not self.live:
             res=await original_execute(self,cmd,frame)
@@ -73,7 +93,17 @@ async def run(request):
             res.error='Stopped by kill switch';return res
         try:
             from jarvis_freefall_tools import open_desktop_target
-            kind,name=await asyncio.to_thread(open_desktop_target,cmd.args['text'])
+            target=cmd.args['text']
+            if target.lower().startswith(('http://','https://')):
+                if target in opened_urls:raise ValueError('URL already opened. Use the existing tab.')
+                if browser_used.is_set():
+                    import jarvis_desktop
+                    await asyncio.to_thread(jarvis_desktop.navigate,target)
+                    kind,name='url',target
+                else:
+                    kind,name=await asyncio.to_thread(open_desktop_target,target)
+                browser_used.set();opened_urls.add(target)
+            else:kind,name=await asyncio.to_thread(open_desktop_target,target)
             res.opened_kind=kind;res.opened_app=name if kind=='app' else None
             res.injected=True;res.posted_t=self.clock.now()
             emit('executed',action='open')
@@ -111,11 +141,10 @@ async def run(request):
             super().__init__(**kwargs)
             self.said = Replies()
             self.tab_opened = False
-            self.open_failures = 0
 
         async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
             keys={str(k).lower() for k in cmd.args.get('keys', [])} if cmd.verb=='press' else set()
-            new_tab=bool(keys & {'ctrl','control','cmd','command','win','windows'} and 't' in keys)
+            new_tab=bool(keys & {'ctrl','control','cmd','command','win','windows'} and keys & {'t','n'})
             if new_tab and self.tab_opened:
                 if assessment is not None:assessment.cancel()
                 self._not_run(cmd)
@@ -126,13 +155,12 @@ async def run(request):
                 self.confirmed.append(f'{cmd.as_written} (skipped)')
                 self.feedback.append('A new tab is already open. Use the existing tab. '
                                      'Do not repeat the new-tab action.')
-                self.open_failures += 1
-                if self.open_failures>=2:self.killswitch.trigger('Repeated browser open action')
                 emit('step', phase='monitoring', action='Skipped repeated browser action')
                 return
-            if new_tab:self.tab_opened=True
-            if cmd.verb in ('type','press') and not new_tab:
-                self.tab_opened=False
+            if new_tab:
+                self.tab_opened=True;browser_used.set()
+            if cmd.verb=='open' and str(cmd.args.get('text','')).lower().startswith(('http://','https://')):
+                self.tab_opened=True
             active=cmd.verb in ('click','double','move','drag','scroll','press','type','open',
                                 'hold','release','inspect','point')
             if active:emit('step',phase='performing',action=cmd.verb)
@@ -200,9 +228,7 @@ async def run(request):
         pending[ident] = future
         emit("confirm", id=ident, text=describe_command(cmd), reason=verdict.reason)
         try:
-            return await asyncio.wait_for(future, timeout=60)
-        except asyncio.TimeoutError:
-            return False
+            return await future
         finally:
             pending.pop(ident, None)
 
@@ -213,7 +239,7 @@ async def run(request):
     cfg = Config(
         provider=f"openai-compatible:{ALIAS}", decider="local", stt="off",
         data_dir=str(STATE / "brain"), runs_dir=str(STATE / "runs"),
-        app_notes=False, max_tokens=600, max_seconds=90, max_turns=5,
+        app_notes=False, max_tokens=-1, max_seconds=math.inf, max_turns=math.inf,
         max_edge=min(1280,max(512,int(request.get('max_edge',1280)))), fps=2.0, reasoning_effort="none",
         key_envs={"openai-compatible": ["FREEFALL_LOCAL_KEY"]},
     )

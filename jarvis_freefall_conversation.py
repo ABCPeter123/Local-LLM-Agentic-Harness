@@ -2,7 +2,7 @@
 import re
 import time
 
-_COMPUTER=re.compile(r'\b(?:youtube|google|chrome|browser|tab|website|site|video|github|'
+_COMPUTER=re.compile(r'\b(?:youtube|google|chrome|browser|tab|website|site|video|github|lichess|chess|'
     r'mouse|cursor|screen|window|desktop|computer|laptop|file|folder|project|code|app|'
     r'program|terminal|dashboard|task|action|game|calendar|document|page|search|settings|'
     r'volume|music|calculator|button|link|prompt|color|colour|style|layout|design|font|jarvis|freefall)\b|https?://|\.[a-z]{2,}\b',re.I)
@@ -79,7 +79,7 @@ class DirectedSpeech:
         elif kind in ('queue','parallel','replace') and re.match(
                 r'^(?:open|go|run|move|click|make|change|use|do|start|play|write|build|show|find|search|'
                 r'check|read|set|switch|redo)\b',body,re.I):accepted=True
-        elif re.match(r'^(?:open|launch|run|execute|move|click|scroll|press|type|select|'
+        elif re.match(r'^(?:open|go on|go to|navigate to|launch|run|execute|move|click|scroll|press|type|select|'
                       r'find|search|show|read|write|create|build|fix|start|play|pause|'
                       r'close|turn|switch|check|tell me|explain|describe|compare|calculate)\b',phrase,re.I):
             accepted=bool(_COMPUTER.search(phrase) or re.match(

@@ -81,13 +81,14 @@ class FreefallChatTests(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             answer(SimpleNamespace(stream_chat=stream), job, hub)
 
-    def test_voice_defaults_on_and_first_sentence_is_not_repeated(self):
+    def test_voice_defaults_off_and_first_sentence_is_not_repeated(self):
         hub = Hub()
         hub.freefall = FreefallMode('.')
         hub.speech = SimpleNamespace(begin=Mock(return_value=1), reply=Mock())
         hub.response_overlay = SimpleNamespace(publish=Mock())
         self.assertEqual(hub.freefall_control('Freefall on'), 'Freefall mode is on.')
-        self.assertTrue(hub.speak_replies)
+        self.assertFalse(hub.speak_replies)
+        self.assertEqual(hub.freefall_control('Voice on'), 'Voice output is on.')
         job = hub.submit('Explain gravity', 'native')
         hub.progress('freefall_chat_delta', {'text': 'Gravity pulls things together. Objects attract.'})
         hub.speech.reply.assert_called_once_with('Gravity pulls things together.', 1)

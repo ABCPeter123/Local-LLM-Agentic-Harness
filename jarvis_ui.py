@@ -125,7 +125,8 @@ class Hub:
     def snapshot(self,after,compact=False):
         with self.lock:
             return {'mobile_access':bool(getattr(self,'mobile_access',False)),'version':VERSION,'engine':self.engine,'voice':self.voice,'busy':self.busy,'speak_replies':self.speak_replies,'last_id':self.seq,
-                    'freefall':bool(self.freefall and self.freefall.enabled),'mic_muted':self.mic_muted,
+                    'freefall':bool(self.freefall and self.freefall.enabled),'freefall_available':bool(self.freefall),
+                    'mic_muted':self.mic_muted,
                     'freefall_autonomous':bool(self.freefall and getattr(self.freefall,'autonomous',False)),
                     'freefall_control_available':bool(self.freefall and getattr(self.freefall,'allow_control',False)),
                     'chat_id':self.chat_id,'chat_revision':self.chat_revision,
@@ -159,6 +160,18 @@ class Hub:
         if not isinstance(text,str) or not text.strip() or len(text)>12000:
             raise ValueError('Enter a request of up to 12000 characters.')
         text=text.strip()
+        # Handle controls immediately, even while a model task is running.
+        # The voice refresh callback may need the hub lock.
+        if not checkpoint:
+            from jarvis_freefall import control_command
+            if control_command(text):
+                answer=self.freefall_control(text)
+                if answer is not None:
+                    with self.lock:
+                        job=self._task_control_result(text,source,request_id,answer)
+                    if self.response_overlay and source!='phone':
+                        self.response_overlay.publish(answer)
+                    return job
         with self.lock:
             if self.engine=='error':raise ValueError('Model unavailable. Check the terminal and restart Jarvis.')
             if self.freefall and self.freefall.enabled and not checkpoint:
@@ -415,6 +428,8 @@ class Hub:
             if command in ('freefall_on','freefall_off','freefall_status','freefall_clarify'):
                 return 'Freefall is unavailable in this session. Start JARVIS with start_jarvis.ps1.'
             return None
+        if command=='freefall_on' and self.engine=='error':
+            return 'Freefall cannot start while the model is unavailable. Check the JARVIS terminal and restart.'
         if command=='clarify':
             return 'Which should I change? Say Freefall on, Freefall off, voice on, or voice off.'
         if command in ('mic_on','mic_off'):
@@ -433,8 +448,6 @@ class Hub:
                 changed=previous!=self.freefall.enabled
                 if changed:
                     self.voice_mode='conversation' if self.freefall.enabled else 'wake'
-                    if self.voice_preference is None:
-                        self.speak_replies=bool(self.freefall.enabled and self.speech)
                 if (command=='freefall_on' and changed and self.current_job and
                         control_command(self.current_job.text)!='freefall_on'):
                     self.current_job.suppress_overlay=True
@@ -1389,8 +1402,11 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
             events={}
             def progress(kind,data):
                 if kind=='tool_result':events[data.get('name','')]=data.get('result','')
+                if kind in ('tool_start','tool_result'):
+                    from jarvis_freefall_tasks import trace_event
+                    trace_event(view,job,'performing' if kind=='tool_start' else 'monitoring',data.get('name'))
                 view.progress(kind,data)
-            desktop=getattr(args,'allow_desktop',False)
+            desktop=bool(mode.allow_control and not args.read_only)
             acquired=False
             try:
                 if desktop:
@@ -1401,6 +1417,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                     budget=args.budget_min*60,steps=args.steps,rounds=args.rounds,on_event=progress,
                     cancel=job.cancel,resume_checkpoint=job.checkpoint,desktop=desktop,local_root=root,
                     system_read=getattr(args,'allow_system_read',False),freefall=True,
+                    freefall_browser_opened=getattr(job,'browser_opened',False),
                     external_approval=lambda server,tool,arguments:hub.approve_freefall(server,tool,arguments,job.cancel))
                 return workspace_result(result,events,job.text)
             except TaskRetry as exc:

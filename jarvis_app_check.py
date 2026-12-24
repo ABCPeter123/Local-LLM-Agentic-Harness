@@ -121,6 +121,11 @@ def check_plan(cases):
     return cases
 
 
+def browser_unavailable(error):
+    return str(error).startswith(('Node.js is required', 'Browser checks could not start',
+                                  'Browser checks failed to start'))
+
+
 def run_checks(html, cases, *, document_path='/index.html', assets=None, timeout=32):
     node = shutil.which('node')
     if not node:
@@ -133,7 +138,10 @@ def run_checks(html, cases, *, document_path='/index.html', assets=None, timeout
                                 errors='replace', timeout=timeout,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
         if not result.returncode:
-            return json.loads(result.stdout)
+            report=json.loads(result.stdout)
+            if str(report.get('error','')).startswith('browserType.launch:'):
+                return {'error':'Browser checks could not start. Check Chrome or Edge and the JARVIS web dependencies.'}
+            return report
         return {'error': 'Browser checks could not start. Install the JARVIS web dependencies and Chrome or Edge.'}
     except subprocess.TimeoutExpired:
         return {'error': 'Browser checks exceeded their time limit.'}

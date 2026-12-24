@@ -32,6 +32,14 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
           res.writeHead(200,{'Content-Type':'application/json'});res.end('{"ok":true}');
         });return;
       }
+      if(url.pathname==='/api/task'){
+        let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{
+          const text=JSON.parse(body).text.toLowerCase();
+          if(text==='freefall on'||text==='open freefall')freefall=true;
+          if(text==='freefall off'||text==='close freefall')freefall=false;
+          res.writeHead(202,{'Content-Type':'application/json'});res.end('{"ok":true}');
+        });return;
+      }
       req.resume();
       if(url.pathname==='/api/stop'){busy=false;task_paused=true;}
       if(url.pathname==='/api/tasks/resume'){queued_tasks=[];task_paused=false;}
@@ -42,7 +50,7 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
       res.writeHead(online?200:503,{'Content-Type':'application/json'});
       res.end(JSON.stringify(online?{engine:'ready',voice:'off',events:[],last_id:0,
         freefall,freefall_autonomous:autonomous,freefall_control_available:true,busy,stage,metrics,last_decode,
-        queued_tasks,background_tasks,task_paused,mobile_access:false}:{error:'Disconnected'}));return;
+        queued_tasks,background_tasks,task_paused,mobile_access:false,workspace:'E:/unchanged'}:{error:'Disconnected'}));return;
     }
     const file=files[url.pathname];
     if(!file){res.writeHead(404);res.end();return;}
@@ -64,8 +72,24 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
     await page.goto('http://127.0.0.1:'+server.address().port);
     await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='normal');
     assert.equal(await page.locator('.command-dock').count(),1);
-    freefall=true;
+    await page.getByRole('button',{name:'Toggle current chat'}).click();
+    const chat=page.locator('.orbit-window[aria-label="Current chat"]');
+    const head=chat.locator('.orbit-window-head');
+    const headBox=await head.boundingBox();
+    await page.mouse.move(headBox.x+80,headBox.y+15);
+    await page.mouse.down();
+    await page.mouse.move(headBox.x-20,headBox.y+65,{steps:8});
+    await page.mouse.up();
+    const position=await chat.boundingBox();
+    const toggle=page.getByRole('button',{name:'Freefall mode'});
+    assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+    await toggle.click();
     await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='freefall');
+    assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+    assert.ok(actions.includes('/api/task'));
+    const switchedPosition=await chat.boundingBox();
+    assert.equal(switchedPosition.x,position.x);
+    assert.equal(switchedPosition.y,position.y);
     await page.waitForFunction(()=>window.freefallAnimations.length>0);
     assert.equal(await page.locator('.freefall-workspace').count(),1);
     await page.getByRole('button',{name:'Control · Supervised'}).click();
@@ -76,6 +100,7 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
     assert.equal(actions.filter(x=>x==='/api/freefall/control-mode').length,2);
     assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement)
       .getPropertyValue('--jarvis-accent').trim()),'#68aaff');
+    assert.match(await page.locator('.orb-workspace').evaluate(el=>getComputedStyle(el).backgroundImage),/16, 44, 82/);
     await page.waitForFunction(()=>{
       const rgb=getComputedStyle(document.querySelector('.dock-input')).backgroundColor.match(/[\d.]+/g).map(Number);
       return rgb[2]>rgb[0];
@@ -96,6 +121,12 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
     assert.ok(actions.includes('/api/tasks/cancel'));
     busy=false;last_decode={value:33.2,estimated:true};
     await page.getByText('Last ~33.2 t/s').waitFor({timeout:10000});
+    await toggle.click();
+    await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='normal');
+    assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+    await page.getByRole('textbox',{name:'Message Jarvis'}).fill('open freefall');
+    await page.getByRole('button',{name:'Send message'}).click();
+    await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='freefall');
     if(process.env.JARVIS_THEME_SCREENSHOTS)await page.screenshot({path:path.join(process.env.JARVIS_THEME_SCREENSHOTS,'freefall.png')});
     online=false;
     await page.locator('.offline-workspace').waitFor({timeout:10000});

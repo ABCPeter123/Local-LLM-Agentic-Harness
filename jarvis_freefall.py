@@ -31,12 +31,14 @@ def control_command(text):
                   "turn freefall on", "turn freefall mode on", "switch on freefall", "switch on freefall mode",
                   "enable freefall", "enable freefall mode", "activate freefall", "activate freefall mode",
                   "start freefall", "start freefall mode", "run freefall", "run freefall mode",
-                  "launch freefall", "enter freefall", "switch to freefall", "switch to freefall mode"}:
+                  "launch freefall", "launch freefall mode", "open freefall", "open freefall mode",
+                  "open the freefall mode", "enter freefall", "switch to freefall", "switch to freefall mode"}:
         return "freefall_on"
     if phrase in {"freefall off", "freefall mode off", "turn off freefall", "turn off freefall mode",
                   "turn freefall off", "turn freefall mode off", "switch off freefall", "switch off freefall mode",
                   "disable freefall", "disable freefall mode", "deactivate freefall mode",
-                  "stop freefall", "stop freefall mode", "exit freefall", "exit freefall mode",
+                  "stop freefall", "stop freefall mode", "close freefall", "close freefall mode",
+                  "exit freefall", "exit freefall mode",
                   "switch back to jarvis", "return to jarvis", "normal jarvis mode"}:
         return "freefall_off"
     if phrase in {"is freefall on", "is freefall mode on", "is freefall active", "freefall status",
@@ -108,9 +110,9 @@ class FreefallMode:
         self.enabled = False
         self.lock = threading.RLock()
         from jarvis_freefall_tasks import DesktopAccess
-        from jarvis_freefall_browser import BrowserLauncher
+        from jarvis_freefall_browser import shared_browser
         self.desktop=DesktopAccess()
-        self.browser=BrowserLauncher()
+        self.browser=shared_browser()
 
     def set_autonomous(self,enabled):
         if type(enabled) is not bool:raise ValueError('Invalid control mode')
@@ -140,12 +142,29 @@ class FreefallMode:
         return command
 
     def run(self, api, job, hub):
+        from jarvis_freefall_plan import linearize,run_plan
+        from jarvis_freefall_browser import browser_request
+        from jarvis_freefall_tools import retry_request
+        previous=retry_request(job.text,getattr(job,'history',[]))
+        if previous:
+            import copy
+            job=copy.copy(job);job.text=previous
+        # Preserve the specialized browser handlers for a complete request.
+        steps=[job.text] if browser_request(job.text) else linearize(job.text)
+        if len(steps)>1:
+            return run_plan(self,api,job,hub,steps,self._run_single)
+        return self._run_single(api,job,hub)
+
+    def _run_single(self, api, job, hub):
         from jarvis_inference import SharedModelAPI
         from jarvis_freefall_chat import route
         from jarvis_freefall_pointer import pointer_request
         from jarvis_freefall_browser import browser_request
         from jarvis_freefall_tools import (tool_request,capability_question,capability_answer,retry_request,
                                            app_request,mode_correction)
+        from jarvis_freefall_conversation import clean_lead
+        phrase=clean_lead(job.text)
+        history=getattr(job,'history',[]) or []
         if isinstance(api,SharedModelAPI) and not getattr(api,'profile',{}).get('vision'):
             raise RuntimeError('Freefall requires the shared Qwen 4B vision server.')
         previous=retry_request(job.text,getattr(job,'history',[]))
@@ -160,9 +179,12 @@ class FreefallMode:
         browser=browser_request(job.text)
         app=app_request(job.text)
         route_name=tool_request(job.text) or route(job.text,getattr(job,'history',[]))
-        needs_desktop=bool(pointer or browser or app or route_name in ('screen','agent'))
+        from jarvis_freefall_tasks import trace_event
+        trace_event(hub,job,'route',('browser_'+browser['followup'] if browser and browser.get('followup')
+                    else 'browser' if browser else 'app' if app else 'pointer' if pointer else route_name))
+        needs_desktop=bool(pointer or browser or app or (route_name=='agent' and not self.tool_runner))
         if needs_desktop:
-            if not self.allow_control and (pointer or browser or app or route_name=='agent'):
+            if not self.allow_control:
                 return {'status':'incomplete','answer':'Desktop control is disabled in read-only mode.'}
             if self.desktop.lock.locked() and hasattr(hub,'progress'):
                 hub.progress('phase',{'name':'Waiting for the desktop'})
@@ -175,7 +197,22 @@ class FreefallMode:
                 return launch_app(app,job.cancel,self.popen)
             if browser:
                 if hasattr(hub,'progress'):hub.progress('phase',{'name':'Opening the browser'})
-                return self.browser.run(browser,job.cancel)
+                if getattr(job,'browser_opened',False):
+                    result=self.browser.navigate(browser,job.cancel)
+                else:result=self.browser.run({**browser,'reuse':True},job.cancel)
+                if browser.get('followup')=='chess_bot' and result.get('status')=='completed_unverified':
+                    if job.cancel.wait(1) or hub.stop.is_set():raise InterruptedError('Stopped')
+                    import copy
+                    job=copy.copy(job)
+                    job.text=('Start a game against the built-in computer on the open Chess.com page. '
+                              'Play the game to completion. Use the existing tab and never enter a human game. '
+                              'Report the result shown on the board.')
+                    job.browser_opened=True
+                    if hasattr(hub,'progress'):hub.progress('phase',{'name':'Playing against the chess bot'})
+                    if self.tool_runner:
+                        self.desktop.release();needs_desktop=False
+                    return self._run_routed(api,job,hub,None,'agent')
+                return result
             return self._run_routed(api,job,hub,pointer,route_name)
         finally:
             if needs_desktop:self.desktop.release()
@@ -187,10 +224,12 @@ class FreefallMode:
             return self._run(api,job,hub,pointer=pointer)
         quick=quick_answer(job.text)
         if quick is not None:return quick
-        if route_name=='research':
+        if route_name=='research' and not self.tool_runner:
             from jarvis_freefall_tools import research
             return research(api,job,hub,enabled=self.tool_options.get('web',False),answer=answer)
-        if route_name=='workspace':
+        if route_name=='research' and not self.tool_options.get('web',False):
+            return {'status':'incomplete','answer':'Web search is disabled in this session.'}
+        if route_name=='workspace' or (route_name in ('agent','research') and self.tool_runner):
             if not self.tool_runner:
                 return {'status':'incomplete','answer':'Workspace tools are unavailable in this session.'}
             from jarvis_freefall_conversation import clean_lead
@@ -273,10 +312,6 @@ class FreefallMode:
                             send({"kind":"cancel"})
                         elif time.monotonic() - cancelled_at > 1:
                             break
-                    if time.monotonic()-started>150:
-                        error='Freefall screen planning timed out. Try a smaller request.'
-                        send({'kind':'cancel'})
-                        break
                     try: row = rows.get(timeout=.1)
                     except queue.Empty: continue
                     if row is None:break
@@ -310,7 +345,7 @@ class FreefallMode:
                     elif kind == "outcome":outcome = str(row.get("status", ""))
                     elif kind == "confirm":
                         allowed = hub.approve_freefall("Freefall", "screen action",
-                            {"action":row.get("text", ""), "reason":row.get("reason", "")}, job.cancel, timeout=55)
+                            {"action":row.get("text", ""), "reason":row.get("reason", "")}, job.cancel)
                         send({"kind":"confirm", "id":row.get("id"), "approved":allowed})
                     elif kind == "finished":finished=True;break
             finally:
@@ -324,6 +359,8 @@ class FreefallMode:
                 proc.stdin.close()
                 proc.stdout.close()
         answer = "\n\n".join(replies).strip() or summary
+        from jarvis_freefall_tasks import trace_event
+        trace_event(hub,job,'planner_outcome',outcome or 'no_outcome')
         # The planner can repeat a denial as its final answer after calling done.
         if denied and (not executed or re.fullmatch(r'(?:hold\s+)?denied[.!]?',answer,re.I)):outcome='denied'
         if execution_error and outcome=='done':outcome='failed';error=execution_error
@@ -341,13 +378,27 @@ class FreefallMode:
         if job.cancel.is_set() or cancelled_at is not None:
             return {"status":"interrupted", "answer":"Freefall stopped."}
         if (not pointer and outcome=='done' and not executed and re.match(
-                r'^(?:open|launch|click|double.?click|move|drag|type|press|scroll|close|navigate|switch)\b',
+                r'^(?:open|launch|start|click|double.?click|move|drag|type|press|scroll|close|navigate|switch)\b',
                 clean_lead(job.text),re.I)):
             return {'status':'incomplete','answer':'No desktop action was executed. '+(error or denied or
                     'Try naming the app, page or target more clearly.')}
         if outcome not in ('done','asked') and (error or denied):
             answer=error or 'Freefall could not complete the action. '+denied
+        elif outcome not in ('done','asked'):
+            reason={
+                'timeout':'Freefall reached the screen-planning time limit before finishing.',
+                'max_turns':'Freefall reached the screen-planning step limit before finishing.',
+                'stuck':'Freefall could not make further progress on the screen.',
+                'unverified':'Freefall could not verify that the action completed.',
+                'stopped':'Freefall stopped before finishing.',
+                'error':'The Freefall screen planner failed before finishing.',
+                'failed':'The Freefall screen planner failed before finishing.',
+            }.get(outcome,'The Freefall worker exited without reporting a result.')
+            answer=reason+(' '+answer if answer else '')
         if not answer:
-            return {"status":"incomplete", "answer":error or "Freefall ended without a response. Check its log."}
+            if outcome=='done' and executed:
+                return {'status':'completed','answer':'Done.'}
+            return {'status':'incomplete','answer':
+                    'Freefall finished without providing an answer.'}
         status = "completed" if outcome in ("done", "asked") else "incomplete"
         return {"status":status, "answer":answer}

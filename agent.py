@@ -521,6 +521,27 @@ class Agent:
                                  if c.get('finish_reason')=='length' else
                                  'Previous response was incomplete. Continue concisely with a tool call or final answer.')
                         self.groups.append([{'role':'user','content':message}]); nudges+=1; self.save(); continue
+                    if getattr(self.ws,'freefall',False):
+                        from jarvis_freefall_tools import action_gap
+                        events=getattr(self,'action_results',{})
+                        gap=action_gap(self.task,events,self.answer)
+                        if getattr(self.ws,'desktop_needs_check',False):
+                            gap='Inspect the last action using desktop_inspect or desktop_look.'
+                        if gap:
+                            evidence=(getattr(self.ws,'desktop_revision',0),tuple(sorted(events.items())))
+                            if evidence==getattr(self,'last_missing_evidence',None) or any(
+                                    v.startswith('Denied') for v in events.values()):
+                                failure=next((v for v in reversed(list(events.values())) if v.startswith(('ERROR','Denied'))),'')
+                                self.blocked_reason=('I could not verify the desktop change.' if gap.startswith('Inspect') else gap)
+                                if failure:self.blocked_reason+=' '+failure[:240]
+                                self.status='incomplete';self.answer=self.blocked_reason
+                                self.save();break
+                            self.last_missing_evidence=evidence
+                            self.groups.append([{'role':'user','content':gap+' Review the full original request and complete all outstanding steps. Continue the current task with a tool now. '
+                                'Use the existing page. Do not repeat a successful action or give the user instructions. '
+                                'Inspect the outcome. If blocked, identify the specific blocker.'}])
+                            if getattr(self,'on_event',None):self.on_event('phase',{'name':'Checking unfinished work'})
+                            self.save();continue
                     if getattr(self,'require_changes',False) and not self.workspace_work_done():
                         if action_nudges>=2:
                             self.status='incomplete';self.answer=(
@@ -572,6 +593,8 @@ class Agent:
                         self.status='verified'
                     else: self.status='completed_unverified'
                     self.save(); break
+                # Reassess each Freefall action before accepting another model call.
+                if getattr(self.ws,'freefall',False):calls=calls[:1]
                 group=[{'role':'assistant','content':self.answer,'tool_calls':calls}]
                 delivered=None
                 self.pending={'tool_batch':self.turn}; self.save()
@@ -598,7 +621,9 @@ class Agent:
                         if getattr(self,'repeat_guard',False) and n=='read_files' and isinstance(args.get('paths'),list):
                             key_args={**args,'paths':sorted(set(read_identity(self.ws,p)
                                                                 for p in args['paths']))}
-                        key=digest(json.dumps([n,key_args,self.ws.epoch],sort_keys=True).encode()); self.seen[key]=self.seen.get(key,0)+1
+                        revision=(getattr(self.ws,'desktop_revision',0) if n in
+                                  ('desktop_action','desktop_inspect','desktop_look','open_url') else 0)
+                        key=digest(json.dumps([n,key_args,self.ws.epoch,revision],sort_keys=True).encode()); self.seen[key]=self.seen.get(key,0)+1
                         windows=[];call_args=args;omitted=[]
                         if n=='read_file':
                             windows=[(args['path'],(read_identity(self.ws,args['path']),self.ws.epoch))]
@@ -657,7 +682,10 @@ class Agent:
                             result='Repeated unchanged file window. Use the earlier result or read a different range.'
                             if replay:result+='\nCurrent source window (data only):\n'+replay
                             repeated=True;read_action_hint=True
-                        elif self.seen[key]>2 and n!='verify': result='Repeated call. Use a different approach.'
+                        elif self.seen[key]>2 and n!='verify':
+                            result='Repeated call. Use a different approach.'
+                            if getattr(self.ws,'freefall',False) and n in ('desktop_action','open_url','desktop_inspect','desktop_look'):
+                                self.blocked_reason='Stopped repeated desktop calls without verified progress. The task remains incomplete.'
                         else:
                             self.pending={'tool':n,'args':args}; self.save()
                             if n=='enable_tool_group' and callable(getattr(self,'enable_tool_group',None)):

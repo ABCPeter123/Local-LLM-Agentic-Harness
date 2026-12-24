@@ -58,7 +58,7 @@ TOOL_GROUPS={
     'git':{'git_status','git_history','workspace_diff','find_files','file_info'},
     'accounts':{'email_status','send_email','reply_email','mcp_list','mcp_call','mcp_discover'},
     'utility':{'calculate','recall','note'},
-    'desktop':{'desktop_inspect','desktop_action'},
+    'desktop':{'desktop_inspect','desktop_action','open_url','desktop_look'},
     'visuals':{'show_visual'},
     'research':{'delegate_research'},
 }
@@ -114,7 +114,10 @@ class JarvisAgent(Agent):
             self.efficient_coding=True
         else:
             from jarvis_tool_routing import suggested_groups,select_tools
-            self.tools=select_tools(self.tools,suggested_groups(task),TOOL_GROUPS)
+            groups=suggested_groups(task)
+            if getattr(ws,'freefall',False) and re.search(r'\b(open|play|click|type|navigate|browser|tab|page)\b',task,re.I):
+                groups=list(dict.fromkeys([*groups,'desktop','web']))
+            self.tools=select_tools(self.tools,groups,TOOL_GROUPS)
         self.tools.append(extras[-1])
         self.prefix[0]={'role':'system','content':(CODING_SYSTEM if self.require_changes else SYSTEM)+' Current local date: '+
             datetime.now().astimezone().strftime('%Y-%m-%d')+'. '+(
@@ -194,6 +197,9 @@ class JarvisAgent(Agent):
             r'\bexisting\s+' + re.escape(script) + r'\b', self.task, re.I))
 
     def observe_tool_result(self,name,arguments,result):
+        if getattr(self.ws,'freefall',False):
+            if not hasattr(self,'action_results'):self.action_results={}
+            self.action_results[name]=str(result)
         # A successful script run is not a test. When repairing one script with
         # an authorized verifier, run that verifier before the model repeats it.
         ws=self.ws
@@ -272,12 +278,12 @@ class JarvisAgent(Agent):
 def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,read_only,
                  verify,budget,steps,rounds,agent_class=JarvisAgent,on_event=None,
                  cancel=None,resume_checkpoint=None,desktop=False,external_approval=None,local_root=None,system_read=False,
-                 freefall=False):
+                 freefall=False,freefall_browser_opened=False):
     if on_event:on_event('phase',{'name':'Preparing context'})
     cancel=cancellation_event(cancel)
     if cancel.is_set():raise TaskCancelled('Stopped by user')
-    deadline=time.monotonic()+budget
-    api=TaskAPI(raw_api,deadline,cancel,cooling_factory=CoolingAPI)
+    deadline=float('inf') if freefall else time.monotonic()+budget
+    api=TaskAPI(raw_api,deadline,cancel,cooling_factory=CoolingAPI,unlimited=freefall)
     if on_event:
         def delta(count,elapsed,text,metrics=None):
             if cancel.is_set():raise TaskCancelled('Stopped by user')
@@ -288,6 +294,7 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                 on_event('draft',{'text':text})
             elif text:
                 on_event('speech_preview',{'text':text})
+        delta.cancel=cancel
         api.on_delta=delta
     from jarvis_intent import tool_capability_question,capability_answer
     if tool_capability_question(task):
@@ -329,6 +336,13 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
     ws=JarvisWorkspace(workspace,state,not read_only,verify,commands=commands,web=web,servers=servers,
                        desktop=desktop,external_approval=external_approval,system_read=system_read)
     ws.cancel=cancel
+    ws.freefall=freefall
+    ws.freefall_browser_opened=freefall_browser_opened
+    ws.vision_api=raw_api
+    if freefall:
+        from jarvis_research_guard import ResearchGuard
+        ws.research_guard=ResearchGuard(searches=float('inf'),fetches=float('inf'),
+            total=float('inf'),consecutive=float('inf'))
     ws.system_root=Path(local_root or ROOT).resolve()
     ws.task=task
     from jarvis_intent import app_preview_request,dashboard_delivery
@@ -436,8 +450,15 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
         agent=agent_class(api,ws,task,checkpoint,steps,history)
         if freefall:
             agent.prefix[0]['content']+=(' Freefall mode is active in the JARVIS runtime. '
-                'Use the available tools for requested workspace actions. Earlier claims that Freefall '
-                'is off or that tools are unavailable may be incorrect. Report actual tool results.')
+                'You have the normal JARVIS tools. Use enable_tool_group to access other groups. '
+                'Handle one instruction at a time. Understand the next step, act, inspect the result, '
+                'then continue until every part of the original request is complete. Opening a page or '
+                'describing what the user should do does not complete a requested interaction. '
+                'Use the latest observations to choose and execute the next step, inspect its outcome, '
+                'and repeat. If a real obstacle prevents completion, report what was done and the obstacle. '
+                'Use open_url for websites and reuse '
+                'the existing browser tab. Use desktop_inspect for controls and desktop_look for visual '
+                'questions when controls are insufficient. Never repeatedly open tabs. Report only observed results.')
             agent.base_prefix=list(agent.prefix)
         if cancel.is_set():raise TaskCancelled('Stopped by user')
         if on_event:agent.on_event=on_event
@@ -495,7 +516,8 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                 result['checkpoint']=str(checkpoint)
                 return result
             if on_event:on_event('notice',{'text':'The standalone draft was incomplete. Continuing with workspace tools.'})
-        result=supervise(agent,api,steps=steps,rounds=rounds,budget=budget,cancel=cancel,on_event=on_event)
+        result=supervise(agent,api,steps=steps,rounds=rounds,budget=budget,cancel=cancel,on_event=on_event,
+                         unlimited=freefall)
         if result['status'] in ('verified','completed_unverified'):
             path=getattr(ws,'rendered_page',None)
             if path and dashboard_delivery(task):result['dashboard_path']=path

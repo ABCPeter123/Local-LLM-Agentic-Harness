@@ -105,7 +105,8 @@ def _stream_chat(port, key, path, data, timeout=300, on_delta=None):
                          completed_speed_metrics(n,elapsed,result.get('timings')))
             return result
         for raw in response:
-            if time.monotonic()-started>timeout:raise TimeoutError('Model request exceeded its time budget')
+            if timeout is not None and time.monotonic()-started>timeout:
+                raise TimeoutError('Model request exceeded its time budget')
             line=raw.decode('utf8','replace').strip()
             if not line.startswith('data:'):continue
             body=line[5:].strip()

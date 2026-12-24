@@ -12,6 +12,12 @@ from types import SimpleNamespace
 @contextmanager
 def shared_freefall_model(api,cancel):
     key=secrets.token_urlsafe(24)
+    closing=threading.Event()
+
+    class Cancellation:
+        def is_set(self):return cancel.is_set() or closing.is_set()
+
+    stopped=Cancellation()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
@@ -42,13 +48,13 @@ def shared_freefall_model(api,cancel):
             sent=False
             try:
                 # Release the model between planning turns so another task can run.
-                with api.external_inference(cancel=cancel):
-                    conn=http.client.HTTPConnection('127.0.0.1',api.port,timeout=300)
+                with api.external_inference(cancel=stopped):
+                    conn=http.client.HTTPConnection('127.0.0.1',api.port,timeout=10)
                     done=threading.Event()
                     upstream=[None]
                     def watch():
                         while not done.wait(.1):
-                            if cancel.is_set():
+                            if stopped.is_set():
                                 sock=upstream[0] or conn.sock
                                 if sock:
                                     try:sock.shutdown(socket.SHUT_RDWR)
@@ -56,14 +62,17 @@ def shared_freefall_model(api,cancel):
                                 return
                     threading.Thread(target=watch,daemon=True).start()
                     try:
+                        conn.connect()
+                        if stopped.is_set():raise InterruptedError('Stopped')
+                        conn.sock.settimeout(None)
+                        upstream[0]=conn.sock
                         conn.request('POST','/v1/chat/completions',body,headers={
                             'Authorization':'Bearer '+api.key,'Content-Type':'application/json'})
-                        upstream[0]=conn.sock
                         response=conn.getresponse()
                         self.send_response(response.status)
                         self.send_header('Content-Type',response.getheader('Content-Type','application/json'))
                         self.send_header('Connection','close');self.end_headers();sent=True
-                        while not cancel.is_set():
+                        while not stopped.is_set():
                             chunk=response.read1(16384)
                             if not chunk:break
                             self.wfile.write(chunk);self.wfile.flush()
@@ -84,4 +93,5 @@ def shared_freefall_model(api,cancel):
     thread.start()
     try:yield SimpleNamespace(port=server.server_port,key=key,profile=api.profile)
     finally:
+        closing.set()
         server.shutdown();server.server_close();thread.join(timeout=1)

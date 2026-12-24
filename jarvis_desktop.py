@@ -2,20 +2,38 @@
 import json
 import os
 from pathlib import Path
+import re
 import time
 import ctypes
 import subprocess
 import sys
+import tempfile
+import types
 
 KEYS = {'enter','tab','esc','escape','backspace','delete','space','up','down','left','right',
         'home','end','pageup','pagedown','ctrl','shift','alt','win','f1','f2','f3','f4',
         'f5','f6','f7','f8','f9','f10','f11','f12',*'abcdefghijklmnopqrstuvwxyz0123456789'}
 
 
+def configure_comtypes_cache():
+    """Keep generated Windows automation modules in JARVIS's writable data folder."""
+    if 'comtypes.client' in sys.modules:return
+    folder=Path(os.environ.get('JARVIS_DATA_DIR') or tempfile.gettempdir())/'cache'/'desktop-comtypes'
+    folder.mkdir(parents=True,exist_ok=True)
+    import comtypes
+    package=sys.modules.get('comtypes.gen')
+    if package is None:
+        package=types.ModuleType('comtypes.gen');package.__path__=[str(folder)]
+        package.__package__='comtypes.gen'
+        sys.modules['comtypes.gen']=package;comtypes.gen=package
+    else:package.__path__=[str(folder),*package.__path__]
+
+
 def libraries():
     if os.name != 'nt':
         raise ValueError('Desktop control currently requires Windows')
     try:
+        configure_comtypes_cache()
         import pyautogui
         import pywinauto
         return pyautogui, pywinauto
@@ -23,9 +41,19 @@ def libraries():
         raise ValueError('Install desktop support with python install_jarvis_desktop.py') from None
 
 
+def foreground_window(ui):
+    from ctypes import wintypes
+    foreground = ctypes.WinDLL('user32').GetForegroundWindow
+    foreground.restype = wintypes.HWND
+    handle = foreground()
+    if not handle:
+        raise ValueError('Windows has no foreground window.')
+    return ui.Desktop(backend='uia').window(handle=handle).wrapper_object()
+
+
 def _inspect(state):
     mouse, ui = libraries()
-    window = ui.Desktop(backend='uia').active()
+    window = foreground_window(ui)
     if not window:
         raise ValueError('No active desktop window')
     rect = window.rectangle()
@@ -84,13 +112,28 @@ def type_unicode(text,mouse):
             if send(len(events),arr,ctypes.sizeof(Input))!=len(events):
                 raise OSError('Windows rejected keyboard input. Check the active window permissions.')
 
-def _action(op, x=None, y=None, text=None, keys=None, amount=None):
-    mouse,_ = libraries()
+def tab_creation_control(ui,x,y):
+    """Identify controls that create another tab or window."""
+    try:
+        element=ui.Desktop(backend='uia').from_point(x,y)
+        for _ in range(4):
+            name=str(element.element_info.name or '')
+            if re.search(r'\b(?:new|open(?: a)?) (?:tab|window)\b',name,re.I):return True
+            element=element.parent()
+            if element is None:break
+    except Exception:pass
+    return False
+
+
+def _action(op, x=None, y=None, text=None, keys=None, amount=None, guard_tabs=False):
+    mouse,ui = libraries()
     # Keep PyAutoGUI's corner fail-safe enabled.
     if op in ('click','move'):
         if type(x) is not int or type(y) is not int or not mouse.onScreen(x,y):
             raise ValueError('Use on-screen integer coordinates')
         if op == 'click':
+            if guard_tabs and tab_creation_control(ui,x,y):
+                raise ValueError('New browser tabs are blocked in Freefall. Use open_url to reuse the current tab.')
             mouse.click(x,y)
         else:
             mouse.moveTo(x,y,duration=.15)
@@ -115,15 +158,59 @@ def _action(op, x=None, y=None, text=None, keys=None, amount=None):
     return {'ok':True}
 
 
+def _navigate(url, lichess_only=False):
+    """Navigate only when the foreground window belongs to a browser."""
+    from ctypes import wintypes as w
+    from jarvis_freefall_browser import navigation_url
+    url=navigation_url(url)
+    mouse,ui=libraries()
+    window=foreground_window(ui)
+    if not window:raise ValueError('No active browser window')
+    if lichess_only and 'lichess' not in window.window_text().lower():
+        raise ValueError('The Lichess tab is no longer active.')
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    kernel.OpenProcess.argtypes=[w.DWORD,w.BOOL,w.DWORD];kernel.OpenProcess.restype=w.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes=[w.HANDLE,w.DWORD,w.LPWSTR,ctypes.POINTER(w.DWORD)]
+    kernel.QueryFullProcessImageNameW.restype=w.BOOL
+    kernel.CloseHandle.argtypes=[w.HANDLE];kernel.CloseHandle.restype=w.BOOL
+    handle=kernel.OpenProcess(0x1000,False,window.process_id())
+    if not handle:raise ValueError('Cannot identify the active window')
+    try:
+        buffer=ctypes.create_unicode_buffer(32768);size=w.DWORD(len(buffer))
+        if not kernel.QueryFullProcessImageNameW(handle,0,buffer,ctypes.byref(size)):
+            raise ValueError('Cannot identify the active window')
+    finally:kernel.CloseHandle(handle)
+    if Path(buffer.value).name.lower() not in {
+            'chrome.exe','msedge.exe','firefox.exe','brave.exe','vivaldi.exe','opera.exe'}:
+        raise ValueError('The active window is not a supported browser. Inspect the desktop first.')
+    if foreground_window(ui).handle != window.handle:
+        raise ValueError('The foreground window changed during navigation.')
+    mouse.hotkey('ctrl','l');type_unicode(url,mouse);mouse.press('enter')
+    return {'ok':True,'verified':False}
+
+
+def _snapshot():
+    import base64
+    import io
+    from PIL import Image
+    mouse,_=libraries()
+    image=mouse.screenshot().convert('RGB')
+    image.thumbnail((768,768),Image.Resampling.LANCZOS)
+    data=io.BytesIO();image.save(data,'JPEG',quality=85)
+    return {'image':'data:image/jpeg;base64,'+base64.b64encode(data.getvalue()).decode('ascii')}
+
+
 def _worker(operation, arguments):
     from jarvis_tool_runtime import tool_python
     runtime=tool_python()
     if not runtime.is_file():
         raise ValueError('Install desktop support with python install_jarvis_desktop.py')
-    result=subprocess.run([str(runtime),str(Path(__file__).resolve()),'--worker'],
+    result=subprocess.run([str(runtime),'-B',str(Path(__file__).resolve()),'--worker'],
         input=json.dumps({'operation':operation,'arguments':arguments}),capture_output=True,
         text=True,encoding='utf8',timeout=45)
-    if result.returncode:raise ValueError(result.stderr.strip()[:300] or 'Desktop worker failed')
+    if result.returncode:
+        lines=result.stderr.strip().splitlines()
+        raise ValueError(lines[-1][:300] if lines else 'Desktop worker failed')
     return json.loads(result.stdout)
 
 
@@ -135,12 +222,28 @@ def action(**arguments):
     return _worker('action',arguments)
 
 
+def navigate(url, *, lichess_only=False):
+    return _worker('navigate',{'url':url,'lichess_only':lichess_only})
+
+
+def snapshot():
+    # The JARVIS runtime already has Pillow. Capture in-process to avoid
+    # starting the desktop automation environment for every screenshot.
+    try:
+        from jarvis_freefall_chat import screen_image
+        return screen_image(640)
+    except ImportError:
+        return _worker('snapshot',{})['image']
+
+
 if __name__=='__main__':
     try:
         if sys.argv[1:]!=['--worker']:raise ValueError('Expected --worker')
         request=json.load(sys.stdin)
         if request['operation']=='inspect':result=_inspect(**request['arguments'])
         elif request['operation']=='action':result=_action(**request['arguments'])
+        elif request['operation']=='navigate':result=_navigate(**request['arguments'])
+        elif request['operation']=='snapshot':result=_snapshot()
         else:raise ValueError('Unknown operation')
         print(json.dumps(result,ensure_ascii=True))
     except Exception as exc:

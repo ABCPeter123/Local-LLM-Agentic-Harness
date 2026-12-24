@@ -1,0 +1,51 @@
+"""Run explicit instructions in order and record their observed results."""
+import copy
+import re
+
+from jarvis_freefall_conversation import clean_lead
+from jarvis_freefall_tasks import trace_event
+
+_VERB = (r'open|go to|go on|navigate to|launch|play|search|research|look up|find|read|'
+         r'check|inspect|click|type|press|scroll|run|execute|test|create|write|'
+         r'edit|fix|save|send|reply|close|switch|select|move|download')
+_SEPARATOR = re.compile(
+    r'\s+(?:and then|after that|then|also|and)\s+(?=(?:please\s+)?(?:'+_VERB+r')\b)', re.I)
+
+
+def linearize(text):
+    """Split explicit action clauses while leaving ordinary conjunctions intact."""
+    phrase=clean_lead(text).strip()
+    if not re.match(r'^(?:please\s+)?(?:'+_VERB+r')\b',phrase,re.I):return [text]
+    parts=[p.strip(' ,.') for p in _SEPARATOR.split(phrase) if p.strip(' ,.')]
+    return parts if len(parts)>1 else [text]
+
+
+def run_plan(mode,api,job,hub,steps,run_step):
+    """Run one step at a time and stop if a step reports failure."""
+    results=[]
+    history=list(getattr(job,'history',[]) or [])
+    browser_opened=False
+    for index,step in enumerate(steps,1):
+        if job.cancel.is_set() or hub.stop.is_set():raise InterruptedError('Stopped')
+        label=f'{index}/{len(steps)}'
+        for phase in ('understanding','acknowledged','performing'):
+            trace_event(hub,job,phase,label)
+            if hasattr(hub,'progress'):
+                hub.progress('phase',{'name':{'understanding':'Understanding','acknowledged':'Ready for',
+                    'performing':'Performing'}[phase]+' step '+label})
+        current=copy.copy(job)
+        current.text=step
+        current.history=list(history)
+        current.browser_opened=browser_opened
+        result=run_step(api,current,hub)
+        trace_event(hub,job,'monitoring',label)
+        if hasattr(hub,'progress'):hub.progress('phase',{'name':'Checking step '+label})
+        answer=str(result.get('answer','')).strip()
+        results.append(answer)
+        if result.get('status') not in ('completed','verified','completed_unverified'):
+            return {**result,'answer':'\n'.join(x for x in results if x)}
+        from jarvis_freefall_browser import browser_request
+        if browser_request(step):browser_opened=True
+        history.append({'request':step,'answer':answer,'status':result.get('status')})
+        trace_event(hub,job,'step_completed',label)
+    return {**result,'answer':'\n'.join(x for x in results if x)}

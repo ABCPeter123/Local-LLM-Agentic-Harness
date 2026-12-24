@@ -1,6 +1,9 @@
 .orb-workspace{position:fixed;inset:0;overflow:hidden;background:
   radial-gradient(ellipse at 50% 45%,#301608 0%,#170e09 29%,#0d0a08 58%,#080706 100%);color:#f6e5d5}
 
+.orb-workspace.freefall-workspace{background:
+  radial-gradient(ellipse at 50% 45%,#102c52 0%,#0c1c34 29%,#080f1e 58%,#050a14 100%);color:#d5e7ff}
+
 .freefall-workspace::before{content:"";position:absolute;inset:0;z-index:100;
   pointer-events:none;background:radial-gradient(ellipse at center,transparent 20%,#428aff55 48%,transparent 68%);
   animation:freefall-sweep .85s ease-out both}

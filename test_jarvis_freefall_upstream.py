@@ -42,6 +42,96 @@ def fixture_worker():
 
 @unittest.skipUnless(os.environ.get('JARVIS_TEST_FREEFALL_UPSTREAM')=='1','Optional upstream smoke test')
 class UpstreamSmokeTest(unittest.TestCase):
+    def test_consecutive_planner_requests_share_model_without_stale_state(self):
+        from jarvis_freefall import FreefallMode
+        from jarvis_inference import SharedModelAPI
+        seen=[]
+        class Model(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                answer='First response.' if len(seen)==1 else 'Second response.'
+                command='answer "'+answer+'"\ndone "'+answer+'"\n'
+                event=json.dumps({'choices':[{'delta':{'content':command},'finish_reason':None}]})
+                data=('data: '+event+'\n\ndata: [DONE]\n\n').encode()
+                self.send_response(200);self.send_header('Content-Type','text/event-stream')
+                self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+            def log_message(self,*args):pass
+        server=ThreadingHTTPServer(('127.0.0.1',0),Model)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                def synthetic_worker(args,**kwargs):
+                    return subprocess.Popen([args[0],'-B','-u',str(Path(__file__).resolve()),'--worker'],**kwargs)
+                mode=FreefallMode(tmp,popen=synthetic_worker)
+                mode.browser=SimpleNamespace(run=lambda *args:{'status':'completed_unverified','answer':'Opened.'})
+                hub=SimpleNamespace(stop=threading.Event(),freefall=mode,progress=lambda *args:None)
+                api=SharedModelAPI(SimpleNamespace(port=server.server_port,key='test',profile={'vision':True}))
+                def job(ident,text,history=()):
+                    return SimpleNamespace(id=ident,text=text,cancel=threading.Event(),history=history)
+                self.assertEqual(mode.run(api,job('one','open chess.com'),hub)['answer'],'Opened.')
+                first=mode.run(api,job('two','Play a practice game'),hub)
+                second=mode.run(api,job('three','Play another practice game',
+                    [{'request':'Play a practice game','answer':first['answer']}]),hub)
+                self.assertEqual(first['answer'],'First response.')
+                self.assertEqual(second['answer'],'Second response.')
+                self.assertEqual(second['status'],'completed')
+                self.assertEqual(len(seen),2)
+                self.assertIn('First response.',json.dumps(seen[1]['messages']))
+                with api.inference(1):pass
+        finally:
+            server.shutdown();server.server_close();thread.join(timeout=2)
+
+    def test_planner_continues_past_five_turns(self):
+        self.check_unlimited_planner('wait 0\n')
+
+    def test_planner_stops_repeated_unchanged_actions(self):
+        # Dry-run mode never posts the synthetic key press.
+        self.check_unlimited_planner('press a\n',expect_stuck=True)
+
+    def check_unlimited_planner(self, repeated_command,expect_stuck=False):
+        seen=[]
+        class Model(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                seen.append(body)
+                command=repeated_command if len(seen)<=7 else 'answer "Finished."\ndone "Finished."\n'
+                event=json.dumps({'choices':[{'delta':{'content':command},'finish_reason':None}]})
+                data=('data: '+event+'\n\ndata: [DONE]\n\n').encode()
+                self.send_response(200);self.send_header('Content-Type','text/event-stream')
+                self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+            def log_message(self,*args):pass
+        server=ThreadingHTTPServer(('127.0.0.1',0),Model)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                env={**os.environ,'JARVIS_FREEFALL_STATE':tmp}
+                proc=subprocess.Popen([sys.executable,'-B','-u',str(Path(__file__).resolve()),'--worker'],
+                    stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf8',env=env)
+                events=[]
+                def collect():
+                    for line in proc.stdout:
+                        if line.startswith('{'):events.append(json.loads(line))
+                reader=threading.Thread(target=collect,daemon=True);reader.start()
+                try:
+                    proc.stdin.write(json.dumps({'port':server.server_port,'api_key':'test','live':False,
+                        'text':'Check the synthetic screen.','history':[]})+'\n');proc.stdin.flush()
+                    proc.wait(timeout=90);reader.join(timeout=3)
+                finally:
+                    if proc.poll() is None:proc.kill();proc.wait()
+                    proc.stdin.close();proc.stdout.close()
+                stderr=proc.stderr.read();proc.stderr.close()
+                if expect_stuck:
+                    self.assertTrue(any(e.get('kind')=='outcome' and e.get('status')=='stuck' for e in events),events)
+                    self.assertLess(len(seen),8,events)
+                else:
+                    self.assertEqual(proc.returncode,0,(events,stderr))
+                    self.assertGreaterEqual(len(seen),8,events)
+                    self.assertTrue(any(e.get('kind')=='outcome' and e.get('status')=='done' for e in events),events)
+                self.assertTrue(all(r['max_tokens']==-1 for r in seen))
+                self.assertNotIn('of inf',json.dumps(seen[0]['messages']))
+        finally:
+            server.shutdown();server.server_close();thread.join(timeout=2)
+
     def test_synthetic_screen_and_local_model(self):
         self.check_synthetic_screen(live=False)
 

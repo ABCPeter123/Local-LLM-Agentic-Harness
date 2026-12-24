@@ -40,6 +40,22 @@ class ExecutionTests(unittest.TestCase):
         self.assertTrue(result.startswith('exit=1'),result)
         self.assertEqual(self.events,[])
 
+    def test_static_preview_when_browser_cannot_start(self):
+        (self.root/'report.html').write_text('<h1>Report</h1>',encoding='utf8')
+        unavailable=({'error':'Browser checks could not start. Check Chrome.'},False,set())
+        with patch('jarvis_browser_workspace.check_page',return_value=unavailable):
+            result=self.ws.call('show_visual',{'kind':'document','title':'Report','path':'report.html'})
+            self.assertIn('preview only',result)
+            self.assertEqual(self.events[0][0],'visual')
+            self.assertFalse(self.ws.opened_page['behavioral'])
+            self.ws.task='Build an interactive browser app'
+            self.assertIn('Browser check failed',self.ws.call('show_visual',
+                {'kind':'document','title':'Report','path':'report.html'}))
+        failed=({'cases':[{'passed':False,'error':'Broken page'}]},False,set())
+        with patch('jarvis_browser_workspace.check_page',return_value=failed):
+            self.assertIn('Broken page',self.ws.call('show_visual',
+                {'kind':'document','title':'Report','path':'report.html'}))
+
     def test_execution_requires_permission_and_workspace_path(self):
         self.ws.commands=False
         self.assertIn('disabled',self.ws.call('run_project',{'path':'a.py'}))

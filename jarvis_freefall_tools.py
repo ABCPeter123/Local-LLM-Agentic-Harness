@@ -87,7 +87,8 @@ def mode_correction(text):
 def retry_request(text,history):
     phrase=clean_lead(text).strip(' .!?')
     correction=mode_correction(text)
-    retry=bool(re.fullmatch(r'(?:try again|do it|go ahead|run it|execute it)',phrase,re.I))
+    retry=bool(re.fullmatch(r'(?:try again|do it|go ahead|run it|execute it|'
+                            r'retry (?:the |my )?(?:last|previous) (?:prompt|task|request))',phrase,re.I))
     if not (correction or retry) or not history:return None
     previous=history[-1]
     request=str(previous.get('request',''))
@@ -99,6 +100,12 @@ def retry_request(text,history):
     # an explicit retry and still goes through its normal tool approvals.
     if (failed or refused) and (kind=='research' or (retry and kind=='workspace')):
         return request
+    if failed and retry and request:
+        from jarvis_freefall_chat import route
+        from jarvis_freefall_browser import browser_request
+        from jarvis_freefall_pointer import pointer_request
+        if browser_request(request) or pointer_request(request) or route(request)=='agent':
+            return request
     return None
 
 
@@ -241,7 +248,7 @@ def rewrite_query(api,query,job,hub):
         'messages':[{'role':'system','content':'Rewrite the request as a short web search query. '
             'Correct spelling, preserve its topic and numbers, and do not infer a location. '
             'Output only the search terms. Do not answer the request.'},
-            {'role':'user','content':query}]},timeout=30,on_delta=delta)
+            {'role':'user','content':query}]},timeout=None,on_delta=delta)
     raw=(result['choices'][0].get('message',{}).get('content') or '').splitlines()
     if not raw:return None
     words=search_terms(raw[0][:150])[:8];original=search_terms(query)
@@ -363,9 +370,37 @@ def research(api,job,hub,*,enabled,answer,search=None):
     return {**result,'answer':(body+'\n\n' if body else '')+'Sources\n'+sources}
 
 
+def action_gap(text, events, answer):
+    """Return the missing outcome. Navigation alone cannot satisfy an interaction."""
+    phrase=workspace_task(text)
+    match=re.match(r'^(open|launch|navigate|go to|go on|click|type|press|scroll|play|start|send|reply|close|select|drag|pause|switch)\b',phrase,re.I)
+    if not match:return ''
+    verb=match[1].lower()
+    valid={key for key,value in events.items() if str(value).strip() and not re.match(
+        r'^(?:ERROR|Repeated|Denied|exit=(?!0\b)|No visual answer)',str(value),re.I)}
+    actions={'desktop_action','run_command','run_powershell','run_project','mcp_call'}
+    if verb in ('open','launch','navigate','go to','go on'):
+        actions.update(('open_url','show_visual'))
+    elif verb in ('send','reply'):
+        actions={'send_email','reply_email','mcp_call'}
+    if not actions.intersection(valid):
+        return 'I did not execute the requested '+verb+' action.'
+    if re.search(r'(?im)(?:\byou (?:need to|should|can now|must|can proceed)|\bplease (?:click|press|select)|'
+                 r'^\s*(?:1[.)]|-)\s*(?:click|press|select)|\bto complete (?:the|this) task)',answer):
+        return 'The response describes steps that still need to be performed.'
+    return ''
+
+
 def workspace_result(result,events,text):
     """An execution request cannot succeed without a recorded execution tool result."""
     phrase=clean_lead(text)
+    if (re.match(r'^(?:research|investigate|look up|search (?:the (?:web|internet)|online|for)|browse (?:the web|online))\b',phrase,re.I)
+            and result.get('status') in ('verified','completed_unverified','completed')
+            and not any(name in events for name in ('web_search','web_search_many','web_fetch','delegate_research'))):
+        return {'status':'incomplete','answer':'No web tool ran. The research could not be verified.'}
+    if result.get('status') in ('verified','completed_unverified','completed') and not result.get('preview_path'):
+        gap=action_gap(text,events,result.get('answer',''))
+        if gap:return {**result,'status':'incomplete','answer':gap}
     if re.match(r'^(?:go (?:ahead )?and\s+)?(?:run|execute|test)\b',phrase,re.I):
         names={'run_project','run_command','run_powershell'}
         if re.match(r'^(?:go (?:ahead )?and\s+)?test\b',phrase,re.I):names.add('verify')

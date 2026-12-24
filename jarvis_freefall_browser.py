@@ -13,27 +13,47 @@ import webbrowser
 from jarvis_freefall_conversation import clean_lead
 
 SITES={'youtube':'https://www.youtube.com/','google':'https://www.google.com/',
-       'chess':'https://www.chess.com/','github':'https://github.com/'}
+       'chess':'https://www.chess.com/','github':'https://github.com/',
+       'lichess':'https://lichess.org/'}
+
+CHESS_COMPUTER_URL='https://www.chess.com/play/computer'
+
+
+def chess_computer_request(phrase):
+    """Recognize requests to play Chess.com against its computer opponent."""
+    target=r'(?:chess(?:\.com)?|(?:a|the) chess game|(?:a|the) game of chess)'
+    opponent=r'\s+(?:with|against)\s+(?:(?:a|the)\s+)?(?:bot|computer|ai)'
+    if (re.fullmatch(r'(?:open|go to|navigate to|launch)\s+'+target+
+            r'(?:\s+and\s+play(?:\s+(?:a|the)\s+game)?)?'+opponent+
+            r'(?:\s+and\s+play(?:\s+with\s+it)?)?',phrase)
+            or re.fullmatch(r'(?:play|start)\s+(?:(?:a|the)\s+game of\s+)?chess'+opponent,phrase)):
+        return {'url':CHESS_COMPUTER_URL,'video':False,'followup':'chess_bot'}
+    return None
 
 
 def browser_request(text):
     phrase=clean_lead(text).lower().strip(' .!?')
     phrase=re.sub(r'\b(?:uh|um|just|please)\b[ ,]*','',phrase)
     phrase=' '.join(phrase.split())
-    chrome=bool(re.search(r'\b(?:in|using|on) (?:google(?: chrome)?|chrome)\b|'
+    phrase=re.sub(r'^go on\s+', 'open ', phrase)
+    chrome=bool(re.search(r'\b(?:in|using|on) (?:google(?: chrome)?|gogole|chrome)\b|'
                           r'^(?:open|launch) (?:google )?chrome\b',phrase))
     phrase=re.sub(r'^(?:open|launch) (?:google )?chrome (?:and|then) (?:go to|open) ', 'open ',phrase)
-    phrase=re.sub(r'\s+in (?:google chrome|chrome)$','',phrase)
+    phrase=re.sub(r'\s+(?:in|using|on) (?:google chrome|google|gogole|chrome)$','',phrase)
+    chess=chess_computer_request(phrase)
+    if chess:
+        if chrome:chess['browser']='chrome'
+        return chess
     def request(url,video=False):
         return {'url':url,'video':video,**({'browser':'chrome'} if chrome else {})}
     if re.search(r'\b(?:not|never|don.t|except|delete|send|install|download)\b',phrase):return None
     match=re.fullmatch(r'(?:open|go to|navigate to|launch)\s+'
         r'(?:(?:a |the )?new (?:chrome |google |browser )?tab (?:in (?:chrome|google) )?and (?:go to|open)\s+)?'
-        r'(?:(?:my|the)\s+)?(?:www\.)?(youtube(?:\.com)?|google(?:\.com)?|chess(?:\.com)?|github(?:\.com)?)'
+        r'(?:(?:my|the)\s+)?(?:www\.)?(youtube(?:\.com)?|google(?:\.com)?|chess(?:\.com)?|github(?:\.com)?|lichess(?:\.org)?)'
         r'(?:\s+and\s+(?:click (?:on )?(?:any|a|the first) video(?: and (?:start watching|play)(?: it)?)?|'
         r'(?:start watching|watch|play) (?:any|a|the first) video(?: and (?:watch|play)(?: it)?)?))?',phrase)
     if match:
-        site=match[1].removesuffix('.com')
+        site=match[1].removesuffix('.com').removesuffix('.org')
         return request(SITES[site],site=='youtube' and ' video' in phrase)
     original=clean_lead(text).strip().rstrip(' .!?')
     original=re.sub(r'^(?:open|launch) (?:google )?chrome (?:and|then) (?:go to|open) ',
@@ -41,7 +61,7 @@ def browser_request(text):
     original=re.sub(r'^(?:open|go to|navigate to|launch) (?:a |the )?new '
                     r'(?:chrome |google |browser )?tab (?:in (?:chrome|google) )?and (?:go to|open) ',
                     'open ',original,flags=re.I)
-    original=re.sub(r'\s+in (?:google chrome|chrome)$','',original,flags=re.I)
+    original=re.sub(r'\s+(?:in|using|on) (?:google chrome|google|gogole|chrome)$','',original,flags=re.I)
     match=re.fullmatch(r'(?:open|go to|navigate to|launch)\s+(https?://[^\s]+|(?:www\.)?[a-z0-9-]+\.[a-z]{2,}(?:/[^\s]*)?)',original,re.I)
     if match:
         url=match[1] if '://' in match[1] else 'https://'+match[1]
@@ -77,11 +97,38 @@ class BrowserLauncher:
     def __init__(self,open_url=webbrowser.open,video_url=youtube_video_url,clock=time.monotonic,
                  open_chrome=open_in_chrome):
         self.open_url=open_url;self.video_url=video_url;self.clock=clock;self.open_chrome=open_chrome
-        self.lock=threading.Lock();self.recent={}
+        self.lock=threading.Lock();self.recent={};self.session_open=False
+
+    def find_video(self,cancel):
+        result=queue.Queue(maxsize=1)
+        def lookup():
+            try:result.put(self.video_url())
+            except Exception:result.put(None)
+        threading.Thread(target=lookup,daemon=True).start()
+        while not cancel.is_set():
+            try:return result.get(timeout=.05)
+            except queue.Empty:continue
+        return None
+
+    def navigate(self,request,cancel):
+        """Reuse the foreground browser instead of creating another tab."""
+        url=self.find_video(cancel) if request['video'] else request['url']
+        if cancel.is_set():return {'status':'cancelled','answer':'Stopped.'}
+        if not url:return {'status':'incomplete','answer':'I could not select a video.'}
+        try:
+            import jarvis_desktop
+            jarvis_desktop.navigate(navigation_url(url))
+        except (OSError,ValueError,RuntimeError) as exc:
+            return {'status':'incomplete','answer':'Could not reuse the browser tab. '+str(exc)}
+        return {'status':'completed_unverified','answer':'Requested navigation in the existing browser tab.'}
 
     def run(self,request,cancel):
         url=request['url'];fallback=False
-        key=(url,bool(request['video']),request.get('browser'))
+        if request.get('reuse'):
+            with self.lock:reuse=self.session_open
+            if reuse:return self.navigate(request,cancel)
+        parsed=urllib.parse.urlsplit(url)
+        key=(parsed.scheme.lower(),parsed.netloc.lower(),parsed.path or '/',parsed.query,bool(request['video']))
         with self.lock:
             now=self.clock()
             self.recent={k:t for k,t in self.recent.items() if now-t<30}
@@ -89,15 +136,8 @@ class BrowserLauncher:
             if key in self.recent:
                 return {'status':'completed_unverified','answer':'That page was already opened recently.'}
         if request['video']:
-            result=queue.Queue(maxsize=1)
-            def lookup():
-                try:result.put(self.video_url())
-                except Exception:result.put(None)
-            threading.Thread(target=lookup,daemon=True).start()
-            while not cancel.is_set():
-                try:video=result.get(timeout=.05);break
-                except queue.Empty:continue
-            else:return {'status':'cancelled','answer':'Stopped.'}
+            video=self.find_video(cancel)
+            if cancel.is_set():return {'status':'cancelled','answer':'Stopped.'}
             if video:url=video
             else:fallback=True
         with self.lock:
@@ -114,7 +154,25 @@ class BrowserLauncher:
             except (OSError,webbrowser.Error):opened=False
             if not opened:return {'status':'incomplete','answer':'The browser could not be opened.'}
             self.recent[key]=now
+            if request.get('reuse'):self.session_open=True
         if fallback:return {'status':'incomplete','answer':'YouTube was opened, but I could not select a video.'}
         answer='Opened '+('a YouTube video' if request['video'] else 'the page')+' in your browser.'
         if chrome_unavailable:answer+=' Chrome was unavailable, so I used the default browser.'
         return {'status':'completed_unverified','answer':answer}
+
+
+_shared_browser=BrowserLauncher()
+
+
+def shared_browser():
+    return _shared_browser
+
+
+def navigation_url(value):
+    """Validate a browser destination without executing a shell command."""
+    if not isinstance(value,str) or len(value)>2048 or any(c.isspace() or ord(c)<32 for c in value):
+        raise ValueError('Invalid browser URL')
+    parsed=urllib.parse.urlsplit(value)
+    if parsed.scheme.lower() not in ('http','https') or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError('Use an HTTP or HTTPS URL without credentials')
+    return value

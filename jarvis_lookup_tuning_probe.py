@@ -22,7 +22,7 @@ CORPUS_FILES = (
     'jarvis-web/floating.jsx', 'jarvis-web/live_dashboard.jsx',
     'jarvis-web/conversations.css', 'jarvis-web/window_layout.js',
     'jarvis_speed_log.py', 'project_cases.py', 'jarvis_voice_activity.py',
-    'jarvis_audio_utils.py', 'jarvis_visuals.py', 'index.html',
+    'jarvis_audio_utils.py', 'jarvis_visuals.py', 'jarvis_ui.html',
 )
 WORKLOADS = {
     'web_app': ('Create a compact standalone HTML tip splitter with bill amount, tip percent, '
@@ -41,8 +41,8 @@ EDIT_CASES = {
     'window_layout': ('jarvis-web/window_layout.js', '.slice(0,200)', '.slice(0,100)'),
     'speed_log': ('jarvis_speed_log.py', 'profile=profile or {}',
                   'profile={} if profile is None else profile'),
-    'learning_page': ('index.html', '<title>SLOP - Simple Learning Object Platform</title>',
-                      '<title>Learning Studio</title>'),
+    'command_center_page': ('jarvis_ui.html', '<title>J.A.R.V.I.S. V__JARVIS_VERSION__ | Command Center</title>',
+                            '<title>JARVIS Command Center</title>'),
 }
 DEFAULT = {'--spec-ngram-mod-n-match':24, '--spec-ngram-mod-n-min':48, '--spec-ngram-mod-n-max':64}
 SHORT = {'--spec-ngram-mod-n-match':16, '--spec-ngram-mod-n-min':16, '--spec-ngram-mod-n-max':48}

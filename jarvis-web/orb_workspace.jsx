@@ -291,7 +291,7 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
   const chatOpen=open.includes('chat');
   const toggleChat=()=>chatOpen?close('chat'):show('chat');
   const modeSwitch=!state.mobile_access&&((/\b(?:free\s*fall|freeful)\b/i.test(text)&&
-    /\b(?:on|off|enable|disable|activate|deactivate|start|stop|run|launch|enter|exit|switch)\b/i.test(text))||
+    /\b(?:on|off|enable|disable|activate|deactivate|start|stop|run|launch|open|close|enter|exit|switch)\b/i.test(text))||
     /\b(?:switch back to|return to|normal)\s+jarvis\b/i.test(text));
   const canSend=(!state.busy||state.freefall||state.stopping||modeSwitch)&&!state.pending_prompt;
   function send(){if(canSend&&text.trim()){submit(text.trim());setText('');show('chat');}}
@@ -322,8 +322,12 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
     {(phone?(chatOpen?['chat']:[]):mobile?open.slice(-1):open).map((id,index)=>available.has(id)&&<FloatingPanel key={(state.workspace||'')+':'+id} item={available.get(id)} index={index}
       scope={state.workspace} focus={show} close={close} report={report} mobile={mobile}/>)}
     <div className="command-dock">
-      {state.freefall&&!state.mobile_access&&<div className="freefall-task-controls">
-        <button type="button" onClick={()=>show('freefall-control')}>Control · {state.freefall_autonomous?'Autonomous':'Supervised'}</button>
+      {!state.mobile_access&&state.freefall_available!==false&&<div className="freefall-task-controls">
+        <button type="button" className="freefall-mode-toggle" aria-label="Freefall mode"
+          aria-pressed={!!state.freefall} onClick={()=>submit(state.freefall?'Freefall off':'Freefall on')}>
+          Freefall {state.freefall?'on':'off'}
+        </button>
+        {state.freefall&&<button type="button" onClick={()=>show('freefall-control')}>Control · {state.freefall_autonomous?'Autonomous':'Supervised'}</button>}
       </div>}
       {state.freefall&&(state.busy||state.background_tasks?.length>0||state.queued_tasks?.length>0)&&
         <div className="freefall-task-controls" aria-label="Freefall tasks">
