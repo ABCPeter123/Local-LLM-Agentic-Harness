@@ -43,6 +43,19 @@ class BrowserWorkspaceTests(unittest.TestCase):
         _,_,assets,_=page_bundle(self.root,self.page)
         self.assertIn('/app/my%20script.js',assets)
 
+    @unittest.skipUnless(os.name=='nt','Windows path aliases are Windows-only')
+    def test_safe_file_accepts_short_and_long_workspace_paths(self):
+        import ctypes
+        get_short=ctypes.windll.kernel32.GetShortPathNameW
+        get_short.argtypes=[ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_uint]
+        get_short.restype=ctypes.c_uint
+        buffer=ctypes.create_unicode_buffer(32768)
+        size=get_short(str(self.page),buffer,len(buffer))
+        if not size or size>=len(buffer):self.skipTest('Windows short path unavailable')
+        short_page=Path(buffer.value)
+        if short_page==self.page.resolve():self.skipTest('No short path alias for this temp folder')
+        self.assertEqual(safe_file(self.root.resolve(),short_page),self.page.resolve())
+
     def test_manifest_is_required_for_behavioral_evidence(self):
         with patch('jarvis_browser_workspace.run_checks',return_value={'cases':[{'passed':True}]}):
             report,behavioral,_=check_page(self.root,self.page)

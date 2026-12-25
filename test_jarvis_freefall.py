@@ -113,8 +113,9 @@ class FreefallTests(unittest.TestCase):
                                    performance='auto',thermal='manual'):
                     pass
                 command=spawn.call_args.args[0]
-                self.assertEqual(Path(command[command.index('-m')+1]),root/engine.MODEL)
-                self.assertEqual(Path(vision_command[vision_command.index('--mmproj')+1]),root/engine.VISION_PROJECTOR)
+                self.assertEqual(Path(command[command.index('-m')+1]).resolve(),(root/engine.MODEL).resolve())
+                self.assertEqual(Path(vision_command[vision_command.index('--mmproj')+1]).resolve(),
+                                 (root/engine.VISION_PROJECTOR).resolve())
                 self.assertEqual(vision_command[vision_command.index('--gpu-layers')+1],'99')
                 self.assertEqual(vision_command[vision_command.index('--cache-ram')+1],'2048')
                 self.assertEqual(vision_command[vision_command.index('--spec-type')+1],'draft-mtp,ngram-mod')

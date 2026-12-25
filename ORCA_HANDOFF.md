@@ -115,10 +115,17 @@ Validation completed for this handoff on 2026-12-25 with Python 3.13.9:
 
 - `static`: passed; parsed project Python and checked 43 tool definitions.
 - `prompts`: passed; 98 coordination tests and 47 simulated-prompt tests.
-- `full`: passed; 496 Python regression tests (15 skipped) and 7 browser
-  checks. Total run time was about 64 seconds.
+- `full`: passed after the Windows path fix; 497 Python regression tests (15
+  skipped) and 7 browser checks. Total run time was about 60 seconds.
 - Live model, microphone, real desktop actions, and live web access were not
   exercised by these CI checks.
+
+GitHub Actions exposed a Windows 8.3 path alias issue that the local run did
+not hit initially. Browser asset containment and the focused test loader now
+canonicalize long and short path spellings. Symlink and reparse-point checks
+still inspect the original path. A Windows-only short-path regression test
+covers this. The full local suite passed after that fix; check the new GitHub
+Actions run before reporting the pushed change as fully green.
 
 Start the integrated app from this checkout:
 

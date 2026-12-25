@@ -29,17 +29,31 @@ class References(HTMLParser):
 
 
 def safe_file(root, path):
-    root=Path(root).resolve();path=Path(path)
-    if not path.is_absolute():path=root/path
+    root=Path(root).resolve();requested=Path(path)
+    if not requested.is_absolute():requested=root/requested
+    # Canonicalize both sides before containment checks. On Windows, callers
+    # can mix an 8.3 path (for example RUNNER~1) with its long path spelling.
+    path=requested.resolve(strict=False)
+    if not path.is_relative_to(root):raise ValueError('Asset is outside the workspace')
+    path=path.resolve(strict=True)
     if not path.is_relative_to(root):raise ValueError('Asset is outside the workspace')
     rel=path.relative_to(root)
     if any(p=='..' or p.lower() in SKIP or SECRET.search(p) or reserved_path(p) for p in rel.parts):
         raise ValueError('Asset path is not allowed')
-    if any(p.is_symlink() or (p.exists() and getattr(p.lstat(),'st_file_attributes',0)&0x400)
-           for p in (path,*path.parents) if p!=root and p.is_relative_to(root)):
-        raise ValueError('Linked assets are not supported')
-    path=path.resolve(strict=True)
-    if not path.is_relative_to(root) or not path.is_file():raise ValueError('Invalid asset path')
+    # Inspect the original spelling too, since resolve() follows links and
+    # would hide a symlink or junction that points back inside the workspace.
+    current=requested
+    while True:
+        try:
+            info=current.lstat()
+            if current.is_symlink() or getattr(info,'st_file_attributes',0)&0x400:
+                raise ValueError('Linked assets are not supported')
+        except FileNotFoundError:
+            pass
+        if current.resolve(strict=False)==root:break
+        if current.parent==current:break
+        current=current.parent
+    if not path.is_file():raise ValueError('Invalid asset path')
     return path
 
 

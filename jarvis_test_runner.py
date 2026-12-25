@@ -15,12 +15,12 @@ class WorkspaceSourceLoader(importlib.machinery.SourceFileLoader):
 
 class WorkspaceFinder:
     def __init__(self, root):
-        self.prefix = os.path.normcase(os.path.abspath(root)).rstrip(os.sep) + os.sep
+        self.prefix = os.path.normcase(str(Path(root).resolve())).rstrip(os.sep) + os.sep
 
     def find_spec(self, fullname, path=None, target=None):
         spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
         if spec and spec.origin and isinstance(spec.loader, importlib.machinery.SourceFileLoader):
-            origin = os.path.normcase(os.path.abspath(spec.origin))
+            origin = os.path.normcase(str(Path(spec.origin).resolve()))
             if origin.startswith(self.prefix):
                 spec.loader = WorkspaceSourceLoader(fullname, spec.origin)
         return spec
