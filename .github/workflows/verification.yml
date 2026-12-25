@@ -15,6 +15,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Install browser test dependencies
+        run: npm ci --prefix jarvis-web
       - name: Syntax and tool registration
         run: python -B jarvis_ci.py static
       - name: Coordination and simulated prompts

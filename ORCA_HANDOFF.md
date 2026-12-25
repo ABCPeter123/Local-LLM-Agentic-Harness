@@ -124,8 +124,11 @@ GitHub Actions exposed a Windows 8.3 path alias issue that the local run did
 not hit initially. Browser asset containment and the focused test loader now
 canonicalize long and short path spellings. Symlink and reparse-point checks
 still inspect the original path. A Windows-only short-path regression test
-covers this. The full local suite passed after that fix; check the new GitHub
-Actions run before reporting the pushed change as fully green.
+covers this. The full local suite passed after that fix. GitHub Actions also
+showed that its browser test dependency was missing on clean runners, so the
+workflow now installs the locked `jarvis-web` dependencies with
+`npm ci --prefix jarvis-web`. Check the run for the latest commit before
+reporting pushed changes as fully green.
 
 Start the integrated app from this checkout:
 
