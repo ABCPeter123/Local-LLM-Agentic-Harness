@@ -121,9 +121,19 @@ def _form_field(name, value):
     return {'field':name,'verified':verified}
 
 
-def _inspect(state):
+def _inspect(state, target_handle=0, guard_self=False):
     mouse, ui = libraries()
     window = foreground_window(ui)
+    if guard_self:
+        from jarvis_desktop_tools import is_jarvis_window
+        if target_handle and window.handle!=target_handle:
+            target=target_window(ui,target_handle)
+            try:target.set_focus()
+            except Exception:pass
+            window=foreground_window(ui)
+            if window.handle!=target_handle:raise ValueError('Could not focus the selected window. Use semantic tools on that window.')
+        if is_jarvis_window(window.window_text()):
+            raise ValueError('JARVIS is foreground. Select the intended app or browser tab before inspecting.')
     if not window:
         raise ValueError('No active desktop window')
     rect = window.rectangle()
@@ -201,6 +211,9 @@ def _action(op, x=None, y=None, text=None, keys=None, amount=None, guard_tabs=Fa
     # Physical actions must operate on the real foreground window.
     if guard_tabs:
         active=foreground_window(ui)
+        from jarvis_desktop_tools import is_jarvis_window
+        if is_jarvis_window(active.window_text()):
+            raise ValueError('JARVIS is foreground. Select the intended app before sending input.')
         if target_handle and active.handle!=target_handle:
             raise ValueError('Selected window is not foreground. Use semantic tools or focus it first.')
         if target_handle and op in ('click','move','double_click','right_click','drag'):
@@ -251,10 +264,25 @@ def _navigate(url, lichess_only=False, target_handle=0):
     from jarvis_freefall_browser import navigation_url
     url=navigation_url(url)
     mouse,ui=libraries()
+    from jarvis_desktop_tools import is_jarvis_window,_BROWSER_TITLE
+    try:active=foreground_window(ui)
+    except ValueError:active=None
+    if not target_handle and (active is None or is_jarvis_window(active.window_text())):
+        candidates=[]
+        for candidate in ui.Desktop(backend='uia').windows():
+            try:
+                title=candidate.window_text()
+                if candidate.is_visible() and _BROWSER_TITLE.search(title):candidates.append(candidate)
+            except Exception:continue
+        if len(candidates)==1:target_handle=int(candidates[0].handle)
     if target_handle:
         target=target_window(ui,target_handle)
-        try:active=foreground_window(ui)
-        except ValueError:active=None
+        if is_jarvis_window(target.window_text()):
+            # Preserve the command center. A single new tab provides a usable
+            # navigation target when JARVIS owns the selected browser tab.
+            import webbrowser
+            if not webbrowser.open(url,new=2):raise ValueError('Could not open a browser tab.')
+            return {'ok':True,'verified':False,'new_tab':True}
         if active is None or active.handle!=target_handle:
             try:target.set_focus()
             except Exception:pass
@@ -262,6 +290,10 @@ def _navigate(url, lichess_only=False, target_handle=0):
         if window.handle!=target_handle:raise ValueError('Selected browser is not foreground. Focus the intended browser before navigating.')
     else:window=foreground_window(ui)
     if not window:raise ValueError('No active browser window')
+    if is_jarvis_window(window.window_text()):
+        import webbrowser
+        if not webbrowser.open(url,new=2):raise ValueError('Could not open a browser tab.')
+        return {'ok':True,'verified':False,'new_tab':True}
     if lichess_only and 'lichess' not in window.window_text().lower():
         raise ValueError('The Lichess tab is no longer active.')
     kernel=ctypes.WinDLL('kernel32',use_last_error=True)
@@ -339,6 +371,13 @@ def _semantic(operation,arguments):
     arguments=dict(arguments)
     handle=arguments.pop('window_handle',0)
     resolver=foreground_window
+    if not handle and operation!='windows':
+        from jarvis_desktop_tools import is_jarvis_window
+        def resolver(ui):
+            window=foreground_window(ui)
+            if is_jarvis_window(window.window_text()):
+                raise ValueError('JARVIS is foreground. List windows or browser tabs and select the intended app, or open the requested URL.')
+            return window
     if handle:
         if operation=='windows':raise ValueError('Use handle for desktop_windows')
         resolver=lambda ui:target_window(ui,handle)
@@ -347,8 +386,8 @@ def _semantic(operation,arguments):
     return result
 
 
-def inspect(state):
-    return _worker('inspect',{'state':str(state)})
+def inspect(state, *, target_handle=0, guard_self=False):
+    return _worker('inspect',{'state':str(state),'target_handle':target_handle,'guard_self':guard_self})
 
 
 def action(**arguments):

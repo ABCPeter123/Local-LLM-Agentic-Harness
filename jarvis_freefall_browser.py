@@ -117,10 +117,13 @@ class BrowserLauncher:
         if not url:return {'status':'incomplete','answer':'I could not select a video.'}
         try:
             import jarvis_desktop
-            jarvis_desktop.navigate(navigation_url(url))
+            navigation=jarvis_desktop.navigate(navigation_url(url))
         except (OSError,ValueError,RuntimeError) as exc:
             return {'status':'incomplete','answer':'Could not reuse the browser tab. '+str(exc)}
-        return {'status':'completed_unverified','answer':'Requested navigation in the existing browser tab.'}
+        message=('Opened a browser tab to preserve the JARVIS command center.'
+                 if isinstance(navigation,dict) and navigation.get('new_tab')
+                 else 'Requested navigation in the existing browser tab.')
+        return {'status':'completed_unverified','answer':message}
 
     def run(self,request,cancel):
         url=request['url'];fallback=False

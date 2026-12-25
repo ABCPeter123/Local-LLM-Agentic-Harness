@@ -15,7 +15,7 @@ const tools={
   run_powershell:'Run PowerShell',verify:'Verify result',mcp_call:'Connected tool'
 };
 const groups={
-  All:()=>true,
+  All:e=>!['state','model_first_token','speech_preview'].includes(e.kind),
   Actions:e=>['tool_start','tool_result','subagent_tool'].includes(e.kind),
   Model:e=>['model_start','model_metrics','subagent_model','progress_update'].includes(e.kind),
   System:e=>!['tool_start','tool_result','subagent_tool','model_start','model_metrics','subagent_model'].includes(e.kind)
@@ -24,10 +24,29 @@ function timeLabel(value){
   if(typeof value!=='number')return '--:--:--';
   return new Date(value*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 }
+function resultSummary(value){
+  if(!value)return 'Finished';
+  const raw=String(value);
+  if(/^ERROR/i.test(raw))return raw.replace(/^ERROR:\s*(?:ValueError:\s*)+/i,'Error: ');
+  try{
+    const data=JSON.parse(raw);
+    if(data.window&&Array.isArray(data.controls)){
+      const labels=data.controls.map(c=>c.name).filter(Boolean).slice(0,8);
+      return `${data.window}: ${labels.length?labels.join(' · '):'No matching controls'}`;
+    }
+    if(data.window&&data.text)return `${data.window}: ${data.text}`;
+    if(Array.isArray(data.windows))return `Found ${data.windows.length} windows: `+data.windows.map(w=>w.title).filter(Boolean).slice(0,5).join(' · ');
+    if(Array.isArray(data.tabs))return `Found ${data.tabs.length} tabs: `+data.tabs.map(t=>t.title).filter(Boolean).slice(0,5).join(' · ');
+    if(data.selected)return `Selected ${data.selected}${data.verified?' (confirmed)':''}`;
+    if(data.operation)return `${data.operation.replaceAll('_',' ')}${data.control?`: ${data.control}`:''}${data.verified?' (confirmed)':''}`;
+    if(data.ok)return data.verified?'Completed and confirmed':'Action sent, checking result';
+  }catch(_){/* Plain tool output. */}
+  return raw.replace(/```(?:json)?/g,'').trim();
+}
 function eventText(event){
   const d=event.data||{};
   if(event.kind==='tool_start')return [tools[d.name]||d.name||'Tool action',d.target].filter(Boolean).join(' · ');
-  if(event.kind==='tool_result')return [tools[d.name]||d.name||'Tool action',d.result].filter(Boolean).join(' · ');
+  if(event.kind==='tool_result')return resultSummary(d.result);
   if(event.kind==='model_metrics'){
     const values=[];
     if(typeof d.tokens==='number')values.push(`${d.tokens} tokens`);
@@ -65,12 +84,12 @@ export function DeveloperPanel({state,act,api}){
         if(result.items?.length)setEvents(old=>[...old,...result.items].slice(-240));
         if(typeof result.last_id==='number')cursor.current=result.last_id;
         setSettings(result.settings||null);setError('');
-        if(follow.current&&list.current)list.current.scrollTop=list.current.scrollHeight;
       }catch(e){if(active)setError(e.message);}
       if(active)timer=setTimeout(poll,1000);
     }
     poll();return()=>{active=false;clearTimeout(timer);};
   },[api]);
+  useEffect(()=>{if(follow.current&&list.current)list.current.scrollTop=list.current.scrollHeight;},[events,filter,search]);
   const visible=useMemo(()=>events.filter(e=>groups[filter](e)&&
     (!search||`${names[e.kind]||e.kind} ${eventText(e)} ${eventDetail(e)}`.toLowerCase().includes(search.toLowerCase()))),
     [events,filter,search]);
@@ -83,8 +102,8 @@ export function DeveloperPanel({state,act,api}){
       <div className="dev-status"><i className={state.freefall?'freefall':''}/><span><small>MODE</small><b>{state.freefall?'Freefall':'JARVIS'}</b></span></div>
     </div>
 
-    <section className="dev-section">
-      <div className="dev-section-head"><div><span className="dev-eyebrow">RUNTIME CONTROLS</span><h2>Settings</h2></div></div>
+    <details className="dev-section dev-settings-section">
+      <summary className="dev-section-head"><div><span className="dev-eyebrow">RUNTIME CONTROLS</span><h2>Settings</h2></div><span>Show controls</span></summary>
       <div className="dev-settings">
         <label className="dev-setting"><span><b>Voice replies</b><small>Let JARVIS speak its responses.</small></span>
           <input type="checkbox" checked={!!state.speak_replies} onChange={e=>act('/api/speech',{enabled:e.target.checked})}/></label>
@@ -103,7 +122,7 @@ export function DeveloperPanel({state,act,api}){
         <div><small>CONTEXT</small><b>{launch['--ctx-size']?`${launch['--ctx-size']} tokens`:'--'}</b></div>
         <p>Model launch settings come from the active inference profile. Change those in the profile and restart JARVIS.</p>
       </div>
-    </section>
+    </details>
 
     <section className="dev-section dev-log-section">
       <div className="dev-section-head"><div><span className="dev-eyebrow">LIVE EVENT STREAM</span><h2>Logs <span>{visible.length}</span></h2></div>
@@ -114,10 +133,13 @@ export function DeveloperPanel({state,act,api}){
       </div>
       <div className="dev-log-list" ref={list} onScroll={e=>{const el=e.currentTarget;follow.current=el.scrollHeight-el.scrollTop-el.clientHeight<50;}}>
         {!visible.length&&!error&&<div className="dev-empty">{events.length?'No events match this filter.':'Waiting for JARVIS activity.'}</div>}
-        {visible.map(event=><details className={'dev-log-row '+event.kind.replace(/[^a-z_]/g,'')} key={event.id}>
-          <summary><time>{timeLabel(event.time)}</time><span className="dev-log-type">{names[event.kind]||event.kind.replaceAll('_',' ')}</span><span className="dev-log-message">{eventText(event)}</span><span className="dev-log-id">#{event.id}</span></summary>
-          {eventDetail(event)&&<pre>{eventDetail(event)}</pre>}
-        </details>)}
+        {visible.map(event=><article className={'dev-log-card '+event.kind.replace(/[^a-z_]/g,'')+(/^ERROR/i.test(String(event.data?.result||''))?' failed':'')} key={event.id}>
+          <div className="dev-log-meta"><span className="dev-log-type">{names[event.kind]||event.kind.replaceAll('_',' ')}</span>
+            {event.data?.name&&<span className="dev-log-tool">{tools[event.data.name]||event.data.name.replaceAll('_',' ')}</span>}
+            <time>{timeLabel(event.time)}</time></div>
+          <p className="dev-log-message">{eventText(event)}</p>
+          {eventDetail(event)&&<details className="dev-raw"><summary>Technical details</summary><pre>{eventDetail(event)}</pre></details>}
+        </article>)}
       </div>
       {error&&<p className="dev-error" role="status">Log connection: {error}</p>}
     </section>

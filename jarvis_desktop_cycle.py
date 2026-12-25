@@ -48,7 +48,12 @@ def initial_observation(agent):
     info=_object(listing)
     if not listing:return
     evidence=['desktop_windows: '+listing]
-    if info.get('foreground_handle') or getattr(agent.ws,'desktop_target',0):
+    from jarvis_desktop_tools import is_jarvis_window
+    foreground=next((row for row in info.get('windows',[]) if row.get('handle')==info.get('foreground_handle')),None)
+    foreground_is_jarvis=bool(foreground and is_jarvis_window(foreground.get('title')))
+    if foreground_is_jarvis and not getattr(agent.ws,'desktop_target',0):
+        evidence.append('JARVIS is in the foreground. Use browser_tabs to select the requested existing tab, or open_url to navigate to the requested site. Do not interact with the JARVIS window.')
+    if (info.get('foreground_handle') and not foreground_is_jarvis) or getattr(agent.ws,'desktop_target',0):
         query=_query(agent)
         view=_object(query)
         if query:evidence.append('desktop_query: '+(compact_view(view) if view else query))

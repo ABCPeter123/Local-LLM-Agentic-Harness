@@ -663,8 +663,10 @@ class JarvisWorkspace(Workspace):
             if getattr(self,'freefall_browser_opened',False) or self.opened_urls:
                 import jarvis_desktop
                 options={'target_handle':self.desktop_target} if getattr(self,'desktop_target',0) else {}
-                jarvis_desktop.navigate(url,**options)
+                navigation=jarvis_desktop.navigate(url,**options)
                 self.opened_urls.add(url)
+                if isinstance(navigation,dict) and navigation.get('new_tab'):
+                    return 'Opened a browser tab to preserve the JARVIS command center. Inspect it to verify.'
                 return 'Requested navigation in the existing browser tab. Inspect it to verify.'
             result=shared_browser().run({'url':url,'video':False,'reuse':True},getattr(self,'cancel',None) or threading.Event())
             if result['status']=='incomplete':return 'ERROR: '+result['answer']
@@ -707,13 +709,17 @@ class JarvisWorkspace(Workspace):
                 elif n=='desktop_windows' and 'foreground_handle' in receipt:
                     self.desktop_foreground_missing=receipt['foreground_handle'] is None
                     if not getattr(self,'desktop_target',0) and receipt.get('next_offset') is None:
-                        from jarvis_desktop_tools import preferred_window
+                        from jarvis_desktop_tools import preferred_window,is_jarvis_window
                         selected=preferred_window(getattr(self,'task',''),receipt.get('windows',[]))
                         if selected:
                             self.desktop_target=selected['handle']
                             self.desktop_revision=getattr(self,'desktop_revision',0)+1
                             receipt['target_handle']=selected['handle']
                             receipt['hint']='Bound semantic tools to '+selected['title']+'. Use desktop_query or desktop_read_text next. No physical input.'
+                        elif any(row.get('handle')==receipt['foreground_handle'] and is_jarvis_window(row.get('title'))
+                                 for row in receipt.get('windows',[])):
+                            self.desktop_foreground_missing=True
+                            receipt['hint']='JARVIS is foreground. Select the intended app or existing browser tab, or open the requested URL.'
                 result=json.dumps(receipt,ensure_ascii=False)
                 if mutating:self.semantic_last_action=key
                 else:self.semantic_observation=digest(result.encode('utf8'))
@@ -768,7 +774,9 @@ class JarvisWorkspace(Workspace):
         if n in ('desktop_inspect','desktop_action'):
             if not self.desktop:raise ValueError('Desktop control is disabled')
             import jarvis_desktop
-            if n=='desktop_inspect':return json.dumps(jarvis_desktop.inspect(self.state),ensure_ascii=False)
+            if n=='desktop_inspect':
+                options={'guard_self':True,'target_handle':getattr(self,'desktop_target',0)} if getattr(self,'freefall',False) else {}
+                return json.dumps(jarvis_desktop.inspect(self.state,**options),ensure_ascii=False)
             if getattr(self,'freefall',False) and a.get('op') in ('key','hotkey'):
                 a={**a,'keys':jarvis_desktop.normalize_keys(a.get('keys'))}
                 keys=set(a['keys'])

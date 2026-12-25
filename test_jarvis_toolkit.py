@@ -226,6 +226,35 @@ class RegistryTests(unittest.TestCase):
         self.assertIsNone(preferred_window('Open my browser',rows))
         self.assertEqual(preferred_window('Open Maps in my browser',rows)['handle'],1)
 
+    def test_jarvis_windows_are_never_implicitly_selected(self):
+        from jarvis_desktop_tools import preferred_window,is_jarvis_window
+        rows=[{'handle':1,'title':'JARVIS floating replies'},
+              {'handle':2,'title':'J.A.R.V.I.S. V31 | Command Center - Google Chrome'}]
+        self.assertTrue(all(is_jarvis_window(row['title']) for row in rows))
+        self.assertIsNone(preferred_window('open google maps in my browser',rows))
+        rows.append({'handle':3,'title':'Maps - Google Chrome'})
+        self.assertEqual(preferred_window('open google maps in my browser',rows)['handle'],3)
+
+    def test_dashboard_navigation_opens_a_tab_without_overwriting_jarvis(self):
+        from jarvis_desktop import _navigate
+        dashboard=Mock(handle=22);dashboard.window_text.return_value='J.A.R.V.I.S. V31 | Command Center - Google Chrome'
+        mouse=Mock()
+        with patch('jarvis_desktop.libraries',return_value=(mouse,Mock())), \
+             patch('jarvis_desktop.foreground_window',return_value=dashboard), \
+             patch('jarvis_desktop.target_window',return_value=dashboard), \
+             patch('webbrowser.open',return_value=True) as opened:
+            result=_navigate('https://example.com/',target_handle=22)
+        self.assertTrue(result['new_tab'])
+        opened.assert_called_once_with('https://example.com/',new=2)
+        mouse.hotkey.assert_not_called()
+
+    def test_foreground_jarvis_overlay_is_not_used_for_semantic_queries(self):
+        from jarvis_desktop import _semantic
+        overlay=Mock();overlay.window_text.return_value='JARVIS floating replies'
+        with patch('jarvis_desktop.libraries',return_value=(Mock(),Mock())), \
+             patch('jarvis_desktop.foreground_window',return_value=overlay):
+            with self.assertRaisesRegex(ValueError,'JARVIS is foreground'):_semantic('query',{})
+
     def test_window_target_and_tab_selection_bind_future_calls(self):
         self.ws.freefall=True
         with patch('jarvis_desktop.semantic',side_effect=[{'handle':42,'operation':'target','verified':True},

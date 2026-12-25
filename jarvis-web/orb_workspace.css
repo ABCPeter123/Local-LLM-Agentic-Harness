@@ -259,6 +259,24 @@
   color:#c8b49d;background:#100d0a;font:10px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .dev-empty{padding:30px 12px;text-align:center;color:#947b64;font-size:11px}
 .dev-error{margin:0;color:#ffb0a5;font-size:10px}
+.dev-settings-section>summary{cursor:pointer;list-style:none}
+.dev-settings-section>summary::-webkit-details-marker{display:none}
+.dev-settings-section>summary>span{font-size:11px;color:var(--jarvis-accent,#ffad65)}
+.dev-settings-section[open]>summary{margin-bottom:9px}
+.dev-log-list{gap:7px;max-height:45vh}
+.dev-log-card{padding:10px 11px;border:1px solid #65432d88;border-left:3px solid var(--jarvis-accent,#ffad65);
+  border-radius:8px;background:#241910}
+.dev-log-card.failed{border-left-color:#ff716d;background:#30191a}
+.dev-log-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dev-log-meta time{margin-left:auto;color:#b99a7c;font:10px var(--mono)}
+.dev-log-card .dev-log-type{color:var(--jarvis-accent,#ffad65);font-size:10px;font-weight:700}
+.dev-log-tool{color:#c8ae93;font-size:10px}
+.dev-log-card .dev-log-message{display:block;margin:6px 0 0;overflow:visible;white-space:pre-wrap;
+  overflow-wrap:anywhere;color:#f1dfcd;font-size:12px;line-height:1.5}
+.dev-raw{margin-top:7px;color:#b39171;font-size:10px}
+.dev-raw summary{cursor:pointer}
+.dev-raw pre{max-height:180px;overflow:auto;margin:6px 0 0;padding:8px;border:1px solid #493522;border-radius:7px;
+  color:#d5c2ad;background:#100d0a;font:10px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:600px){.dev-overview{grid-template-columns:1fr}.dev-settings{grid-template-columns:1fr}
   .dev-profile{grid-template-columns:1fr 1fr}.dev-profile>div:first-child{grid-column:1/-1}
   .dev-log-row summary{grid-template-columns:55px 88px minmax(0,1fr)}.dev-log-id{display:none}}

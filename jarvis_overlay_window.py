@@ -17,6 +17,7 @@ def window(state_path):
     root.attributes('-topmost',True)
     key='#010203'
     transparent=False
+    hwnd=None
     if os.name=='nt':
         try:
             root.attributes('-transparentcolor',key)
@@ -199,10 +200,8 @@ def window(state_path):
         canvas.create_text(width-20,19,text='×',font=('Segoe UI',16),fill='#e3edf7',tags='close')
         canvas.create_line(pad,35,width-pad,35,fill=accent,width=1)
         prompt_y=40+visible_height+7
-        canvas.create_window(pad,prompt_y,anchor='nw',window=prompt,
-                             width=width-2*pad-64,height=32)
-        canvas.create_window(width-pad-56,prompt_y,anchor='nw',window=prompt_button,
-                             width=56,height=32)
+        prompt.place(x=pad,y=prompt_y,width=width-2*pad-64,height=32)
+        prompt_button.place(x=width-pad-56,y=prompt_y,width=56,height=32)
         if content_height>visible_height:
             canvas.create_text(width-pad,height-pad,text='Scroll for more',anchor='e',
                                font=('Segoe UI',9),fill=accent)
@@ -214,9 +213,16 @@ def window(state_path):
         else:x,y=sw-width-32,sh-height-90
         x=max(0,min(sw-width,x));y=max(0,min(sh-height,y))
         root.geometry(f'{width}x{height}+{x}+{y}')
-        root.deiconify()
-        root.attributes('-topmost',True)
-        root.lift()
+        if not root.winfo_viewable():
+            previous=None
+            if os.name=='nt':
+                try:previous=ctypes.windll.user32.GetForegroundWindow()
+                except (AttributeError,OSError):pass
+            root.deiconify()
+            root.attributes('-topmost',True)
+            if previous and previous!=hwnd:
+                try:ctypes.windll.user32.SetForegroundWindow(previous)
+                except (AttributeError,OSError,NameError):pass
 
     def mode_animation(ident,step=0):
         nonlocal activating,queued_response

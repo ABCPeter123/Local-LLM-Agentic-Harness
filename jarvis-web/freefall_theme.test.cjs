@@ -52,6 +52,11 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
         freefall,freefall_autonomous:autonomous,freefall_control_available:true,busy,stage,metrics,last_decode,
         queued_tasks,background_tasks,task_paused,mobile_access:false,workspace:'E:/unchanged'}:{error:'Disconnected'}));return;
     }
+    if(url.pathname==='/api/dev/logs'){
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({items:[{id:1,kind:'tool_result',time:1798174259,
+        data:{name:'desktop_control',result:'ERROR: ValueError: Control missing or ambiguous.'}}],last_id:1,settings:{}}));return;
+    }
     const file=files[url.pathname];
     if(!file){res.writeHead(404);res.end();return;}
     res.writeHead(200,{'Content-Type':file[1]});
@@ -72,6 +77,13 @@ test('normal, Freefall, disconnected and reconnected views',async()=>{
     await page.goto('http://127.0.0.1:'+server.address().port);
     await page.waitForFunction(()=>document.documentElement.dataset.jarvisMode==='normal');
     assert.equal(await page.locator('.command-dock').count(),1);
+    await page.getByRole('button',{name:'Show windows'}).click();
+    await page.getByRole('button',{name:'Developer console'}).click();
+    const dev=page.locator('.orbit-window[aria-label="Developer console"]');
+    await dev.locator('.dev-log-card .dev-log-message').getByText('Error: Control missing or ambiguous.',{exact:true}).waitFor({timeout:10000});
+    assert.equal(await dev.locator('.dev-log-card.failed').count(),1);
+    assert.equal(await dev.locator('.dev-raw[open]').count(),0);
+    await dev.getByRole('button',{name:'Close Developer console'}).click();
     await page.getByRole('button',{name:'Toggle current chat'}).click();
     const chat=page.locator('.orbit-window[aria-label="Current chat"]');
     const head=chat.locator('.orbit-window-head');
