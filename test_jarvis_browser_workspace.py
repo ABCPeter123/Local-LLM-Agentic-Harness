@@ -32,7 +32,7 @@ class BrowserWorkspaceTests(unittest.TestCase):
         html,url,assets,files=page_bundle(self.root,self.page)
         self.assertEqual(url,'/app/index.html')
         self.assertEqual(set(assets),{'/app/main.js','/app/part.js','/app/style.css'})
-        self.assertIn(self.folder/'part.js',files)
+        self.assertIn((self.folder/'part.js').resolve(),files)
         import time
         self.assertEqual(pages_for_changes(self.root,['app/part.js'],time.monotonic()+5),[self.page])
         with self.assertRaises(ValueError):safe_file(self.root,self.root/'..'/'outside.js')
@@ -65,7 +65,7 @@ class BrowserWorkspaceTests(unittest.TestCase):
                 ['Click', [['click','#go'],['text','#result','ready']]]]),encoding='utf8')
             _,behavioral,files=check_page(self.root,self.page)
             self.assertTrue(behavioral)
-            self.assertIn(self.page.with_suffix('.browser.json'),files)
+            self.assertIn(self.page.with_suffix('.browser.json').resolve(),files)
 
     def test_references_and_followup_are_unambiguous(self):
         history=[{'answer':'Open app/index.html in your browser.'},{'answer':'Done.'}]
