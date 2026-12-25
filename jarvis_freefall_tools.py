@@ -418,7 +418,12 @@ def action_gap(text, events, answer):
                 except (ValueError,TypeError,AttributeError):pass
         if not entered:return 'No form input was recorded. Enter the requested information and verify the fields.'
     if verb in ('open','launch','navigate','go to','go on') and not fill_request:
-        actions.update(('open_url','show_visual','open_target'))
+        interaction=bool(re.search(r'\b(?:and(?: then)?|then|after that)\s+(?:(?:like|please|just)\s+)*'
+            r'(?:click|play|type|enter|scroll|select|fill|submit|drag|toggle|expand|collapse|press|interact|explore|mess around)\b',phrase,re.I))
+        if interaction:
+            actions.discard('desktop_windows');actions.discard('browser_tabs')
+            if not actions.intersection(valid):return 'Navigation alone is incomplete. Perform the requested interaction in the opened app and inspect its result.'
+        else:actions.update(('open_url','show_visual','open_target'))
     elif verb in ('send','reply'):
         actions={'send_email','reply_email','mcp_call'}
     elif verb=='copy':

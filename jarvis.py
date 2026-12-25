@@ -204,7 +204,8 @@ class JarvisAgent(Agent):
     def observe_tool_result(self,name,arguments,result):
         if getattr(self.ws,'freefall',False):
             if not hasattr(self,'action_results'):self.action_results={}
-            self.action_results[name]=str(result)
+            from jarvis_desktop_tools import record_evidence
+            record_evidence(self.action_results,name,result)
         # A successful script run is not a test. When repairing one script with
         # an authorized verifier, run that verifier before the model repeats it.
         ws=self.ws
@@ -459,6 +460,7 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
         if freefall:
             from jarvis_freefall_intent import desktop_intent,demonstration
             agent.desktop_goal=bool(desktop and desktop_intent(task))
+            agent.desktop_cycle=agent.desktop_goal
             agent.freefall_demo=demonstration(task)
             agent.inspect_existing_page=bool(desktop and (agent.desktop_goal or re.search(
                 r'\b(?:my|the|this|current|already open|open)\s+(?:google|chrome|browser|tab|page|application|website)\b|'
@@ -496,6 +498,7 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
             if agent.desktop_goal:
                 agent.prefix[0]['content']+=(' The user wants laptop control. Inspect existing windows or page first, '
                     'then use desktop tools to accomplish the goal. Web research is not a substitute for interacting with the laptop. '
+                    'Read automatic desktop observations and use them directly instead of asking for the same view again. '
                     'If search results are irrelevant, inspect the actual UI instead of repeatedly reformulating searches.')
             agent.base_prefix=list(agent.prefix)
         if cancel.is_set():raise TaskCancelled('Stopped by user')

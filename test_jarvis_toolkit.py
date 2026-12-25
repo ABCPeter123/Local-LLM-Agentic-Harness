@@ -309,5 +309,74 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in mock.call_args_list],['query','control','wait_for'])
         self.assertFalse(ws.desktop_needs_check)
 
+    def test_automatic_desktop_cycle_needs_only_action_and_final_model_turns(self):
+        ws=self.ws;ws.freefall=True;ws.task='Click Save in my browser'
+        class Model:
+            def __init__(self):self.turns=0
+            def request(self,path,data=None,timeout=300):
+                if path=='/apply-template':return {'prompt':'fixture'}
+                if path=='/tokenize':return {'tokens':[1]}
+                self.turns+=1
+                context=json.dumps(data['messages'])
+                if self.turns==1:
+                    assert 'Initial desktop observations' in context and 'Save' in context
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'1','type':'function',
+                        'function':{'name':'desktop_control','arguments':json.dumps({'name':'Save','control_type':'Button','op':'invoke'})}}]},'finish_reason':'tool_calls'}]}
+                assert 'Automatic post-action desktop observations' in context and 'Saved' in context
+                return {'choices':[{'message':{'content':'Saved.'},'finish_reason':'stop'}]}
+        model=Model();agent=JarvisAgent(model,ws,ws.task,self.state/'automatic.json',8)
+        agent.desktop_goal=True;agent.desktop_cycle=True;agent.inspect_existing_page=True
+        with patch('jarvis_desktop.semantic',side_effect=[
+            {'windows':[{'handle':22,'title':'Page - Google Chrome'}],'foreground_handle':None,'next_offset':None},
+            {'controls':[{'name':'Save','type':'Button'}]},
+            {'operation':'invoke','verified':False},
+            {'controls':[{'name':'Saved','type':'Text'}]}]) as mock:
+            result=agent.run()
+        self.assertEqual(result['status'],'completed_unverified')
+        self.assertEqual(model.turns,2)
+        self.assertEqual([call.args[0] for call in mock.call_args_list],['windows','query','control','query'])
+        self.assertEqual(mock.call_args_list[-1].args[1]['window_handle'],22)
+        self.assertFalse(ws.desktop_needs_check)
+
+    def test_automatic_empty_observation_is_not_completion(self):
+        from jarvis_desktop_cycle import after_action
+        ws=self.ws;ws.freefall=True;ws.desktop_needs_check=True
+        agent=JarvisAgent(None,ws,'Click Save in my browser',self.state/'empty.json',8)
+        with patch('jarvis_desktop.semantic',return_value={'controls':[]}):
+            result=after_action(agent,'desktop_control',{'op':'invoke'},'{"operation":"invoke"}')
+        self.assertIn('Automatic post-action',result['content'])
+        self.assertTrue(ws.desktop_needs_check)
+
+    def test_unchanged_automatic_observation_requires_specific_verification(self):
+        from jarvis_desktop_cycle import after_action
+        ws=self.ws;ws.freefall=True;ws.desktop_needs_check=True
+        agent=JarvisAgent(None,ws,'Click Save in my browser',self.state/'unchanged.json',8)
+        agent.desktop_cycle_view={'controls':[{'name':'Save','type':'Button'}]}
+        with patch('jarvis_desktop.semantic',return_value=agent.desktop_cycle_view):
+            result=after_action(agent,'desktop_control',{'op':'invoke'},'{"operation":"invoke","verified":false}')
+        self.assertIn('unchanged',result['content'])
+        self.assertTrue(ws.desktop_needs_check)
+
+    def test_named_target_is_preferred_over_unrelated_foreground(self):
+        self.ws.freefall=True;self.ws.task='Click Save in my browser'
+        listing={'windows':[{'handle':11,'title':'JARVIS'},{'handle':22,'title':'Page - Google Chrome'}],
+                 'foreground_handle':11,'next_offset':None}
+        with patch('jarvis_desktop.semantic',return_value=listing):
+            result=json.loads(self.ws.call('desktop_windows',{}))
+        self.assertEqual(result['target_handle'],22)
+        self.assertEqual(result['foreground_handle'],11)
+
+    def test_browser_reuse_passes_selected_window_to_navigation(self):
+        ws=self.ws;ws.freefall=True;ws.freefall_browser_opened=True;ws.desktop_target=22
+        with patch('jarvis_desktop.navigate',return_value={'ok':True}) as navigate:
+            self.assertIn('existing browser tab',ws.call('open_url',{'url':'https://example.com/'}))
+        navigate.assert_called_once_with('https://example.com/',target_handle=22)
+
+    def test_window_inventory_does_not_erase_verified_action(self):
+        from jarvis_desktop_tools import record_evidence
+        events={'desktop_windows':'{"operation":"focus","verified":true}'}
+        record_evidence(events,'desktop_windows','{"windows":[]}')
+        self.assertFalse(action_gap('switch windows',events,'Switched.'))
+
 
 if __name__=='__main__':unittest.main()

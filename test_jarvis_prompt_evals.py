@@ -91,5 +91,25 @@ class PromptEvals(unittest.TestCase):
         self.assertTrue(action_gap('click the search button',{'open_url':'Opened.'},'Done.'))
         self.assertFalse(action_gap('click the search button',{'desktop_action':'{"ok": true}'},'Clicked.'))
 
+    def test_spoken_fillers_and_quoted_content_do_not_break_plan(self):
+        from jarvis_freefall_plan import linearize
+        self.assertEqual(linearize('yo go on my google and like go on google maps and play around with it'),
+                         ['go on my google','go on google maps and play around with it'])
+        self.assertEqual(linearize('Type "open and close the window" and then press enter'),
+                         ['Type "open and close the window"','press enter'])
+        self.assertTrue(action_gap('Open the browser and play around with it',{'open_url':'Opened.'},'Done.'))
+        self.assertTrue(action_gap('Open the app and click Save',{'desktop_windows':'{"operation":"focus","verified":true}'},'Done.'))
+
+    def test_verified_last_step_cannot_erase_unverified_earlier_step(self):
+        from jarvis_freefall_plan import run_plan
+        with tempfile.TemporaryDirectory() as folder:
+            mode=FreefallMode(folder)
+            hub=SimpleNamespace(freefall=mode,stop=threading.Event(),progress=Mock())
+            job=SimpleNamespace(id='plan',text='Open and click',history=[],cancel=threading.Event())
+            runner=Mock(side_effect=[{'status':'completed_unverified','answer':'Opened.'},
+                                     {'status':'verified','answer':'Clicked.'}])
+            self.assertEqual(run_plan(mode,None,job,hub,['Open the browser','Click Save'],runner)['status'],
+                             'completed_unverified')
+
 
 if __name__=='__main__':unittest.main()

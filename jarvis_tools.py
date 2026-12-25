@@ -662,7 +662,8 @@ class JarvisWorkspace(Workspace):
             if url in self.opened_urls:return 'Repeated URL blocked. Inspect the existing tab.'
             if getattr(self,'freefall_browser_opened',False) or self.opened_urls:
                 import jarvis_desktop
-                jarvis_desktop.navigate(url)
+                options={'target_handle':self.desktop_target} if getattr(self,'desktop_target',0) else {}
+                jarvis_desktop.navigate(url,**options)
                 self.opened_urls.add(url)
                 return 'Requested navigation in the existing browser tab. Inspect it to verify.'
             result=shared_browser().run({'url':url,'video':False,'reuse':True},getattr(self,'cancel',None) or threading.Event())
@@ -705,7 +706,7 @@ class JarvisWorkspace(Workspace):
                         self.screen_unavailable=False;self.desktop_foreground_missing=False
                 elif n=='desktop_windows' and 'foreground_handle' in receipt:
                     self.desktop_foreground_missing=receipt['foreground_handle'] is None
-                    if self.desktop_foreground_missing and not getattr(self,'desktop_target',0) and receipt.get('next_offset') is None:
+                    if not getattr(self,'desktop_target',0) and receipt.get('next_offset') is None:
                         from jarvis_desktop_tools import preferred_window
                         selected=preferred_window(getattr(self,'task',''),receipt.get('windows',[]))
                         if selected:

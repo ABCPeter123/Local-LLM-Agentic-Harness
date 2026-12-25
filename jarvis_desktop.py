@@ -235,13 +235,22 @@ def _action(op, x=None, y=None, text=None, keys=None, amount=None, guard_tabs=Fa
     return {'ok':True}
 
 
-def _navigate(url, lichess_only=False):
+def _navigate(url, lichess_only=False, target_handle=0):
     """Navigate only when the foreground window belongs to a browser."""
     from ctypes import wintypes as w
     from jarvis_freefall_browser import navigation_url
     url=navigation_url(url)
     mouse,ui=libraries()
-    window=foreground_window(ui)
+    if target_handle:
+        target=target_window(ui,target_handle)
+        try:active=foreground_window(ui)
+        except ValueError:active=None
+        if active is None or active.handle!=target_handle:
+            try:target.set_focus()
+            except Exception:pass
+        window=foreground_window(ui)
+        if window.handle!=target_handle:raise ValueError('Selected browser is not foreground. Focus the intended browser before navigating.')
+    else:window=foreground_window(ui)
     if not window:raise ValueError('No active browser window')
     if lichess_only and 'lichess' not in window.window_text().lower():
         raise ValueError('The Lichess tab is no longer active.')
@@ -326,8 +335,8 @@ def action(**arguments):
     return _worker('action',arguments)
 
 
-def navigate(url, *, lichess_only=False):
-    return _worker('navigate',{'url':url,'lichess_only':lichess_only})
+def navigate(url, *, lichess_only=False,target_handle=0):
+    return _worker('navigate',{'url':url,'lichess_only':lichess_only,'target_handle':target_handle})
 
 
 def tabs(title='',window=''):

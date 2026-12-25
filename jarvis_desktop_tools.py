@@ -1,6 +1,7 @@
 """Shared desktop tool classification, launch scope and evidence semantics."""
 import os
 import re
+import json
 
 SEMANTIC={'desktop_query':'query','desktop_read_text':'read_text','desktop_control':'control',
           'desktop_windows':'windows','desktop_wait':'wait_for','desktop_fill_fields':'fill_fields'}
@@ -11,6 +12,18 @@ DESKTOP_TOOLS=OBSERVATIONS|MUTATIONS|{'browser_tabs','desktop_windows'}
 def is_mutation(name,args):
     return (name in MUTATIONS or (name=='browser_tabs' and bool(args.get('title'))) or
             (name=='desktop_windows' and bool(args.get('handle')) and args.get('op','focus')!='target'))
+
+
+def record_evidence(events,name,result):
+    """An inventory observation must not erase an earlier confirmed window/tab action."""
+    if name in ('desktop_windows','browser_tabs') and name in events:
+        try:
+            previous=json.loads(events[name]);current=json.loads(result)
+            if (isinstance(previous,dict) and previous.get('verified') and
+                    isinstance(current,dict) and ('windows' in current or 'tabs' in current)):
+                return
+        except (ValueError,TypeError):pass
+    events[name]=str(result)
 
 def open_target(ws,target):
     from jarvis_freefall_tools import open_desktop_target,_APPS,_APP_LOCATIONS

@@ -468,6 +468,9 @@ class Agent:
         source_windows={};blocked_reads=0;read_starts={};read_action_hint=False
         policy=VerificationLoop(self,getattr(self,'repair_reserve',0)) if getattr(self,'auto_verify',False) and self.ws.verify_argv and self.ws.allow_write else None
         try:
+            if getattr(self,'desktop_cycle',False) and self.turn==0:
+                from jarvis_desktop_cycle import initial_observation
+                initial_observation(self)
             while self.turn<self.steps or (policy is not None and policy.reserve_if_failed()):
                 if getattr(self,'on_event',None):self.on_event('model_start',{'turn':self.turn+1})
                 self.maybe_escalate();p=self.compact()
@@ -631,6 +634,7 @@ class Agent:
                 if getattr(self.ws,'freefall',False):calls=calls[:1]
                 group=[{'role':'assistant','content':self.answer,'tool_calls':calls}]
                 delivered=None
+                post_action=None
                 self.pending={'tool_batch':self.turn}; self.save()
                 for i,call in enumerate(calls):
                     key='';args={};self.tool_calls+=1;fn=call.get('function',{}); n=fn.get('name',''); raw=fn.get('arguments','{}')
@@ -794,6 +798,9 @@ class Agent:
                     if delivered:
                         group[0]['tool_calls']=calls[:i+1]
                         break
+                    if getattr(self,'desktop_cycle',False):
+                        from jarvis_desktop_cycle import after_action
+                        post_action=after_action(self,n,args,result)
                     # Store successful receipts after each call. A crash before saving is marked pending.
                     self.save()
                 self.stalls=0 if useful or self.ws.epoch!=before_epoch else self.stalls+1
@@ -801,6 +808,7 @@ class Agent:
                     self.repeat_streak=(getattr(self,'repeat_streak',0)+1 if repeated and not useful
                                         and self.ws.epoch==before_epoch else 0)
                 self.groups.append(group); self.pending=None
+                if post_action:self.groups.append([post_action])
                 if delivered:
                     self.status='completed_unverified';self.answer=delivered;self.save();break
                 if (getattr(self,'efficient_coding',False) and self.ws.epoch==before_epoch

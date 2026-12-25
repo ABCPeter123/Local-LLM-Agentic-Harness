@@ -1401,7 +1401,9 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                 return run_script(script,workspace,state,job,view)
             events={}
             def progress(kind,data):
-                if kind=='tool_result':events[data.get('name','')]=data.get('result','')
+                if kind=='tool_result':
+                    from jarvis_desktop_tools import record_evidence
+                    record_evidence(events,data.get('name',''),data.get('result',''))
                 if kind in ('tool_start','tool_result'):
                     from jarvis_freefall_tasks import trace_event
                     trace_event(view,job,'performing' if kind=='tool_start' else 'monitoring',data.get('name'))
