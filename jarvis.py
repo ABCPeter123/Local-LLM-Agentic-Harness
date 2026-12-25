@@ -557,8 +557,11 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                 result['checkpoint']=str(checkpoint)
                 return result
             if on_event:on_event('notice',{'text':'The standalone draft was incomplete. Continuing with workspace tools.'})
-        result=supervise(agent,api,steps=steps,rounds=rounds,budget=budget,cancel=cancel,on_event=on_event,
-                         unlimited=freefall)
+        from contextlib import nullcontext
+        from jarvis_desktop import task_session
+        with task_session(cancel) if freefall and desktop else nullcontext():
+            result=supervise(agent,api,steps=steps,rounds=rounds,budget=budget,cancel=cancel,on_event=on_event,
+                             unlimited=freefall)
         if result['status'] in ('verified','completed_unverified'):
             path=getattr(ws,'rendered_page',None)
             if path and dashboard_delivery(task):result['dashboard_path']=path

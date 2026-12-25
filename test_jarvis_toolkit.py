@@ -2,6 +2,8 @@
 import json
 import tempfile
 import threading
+import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -61,6 +63,30 @@ class SemanticTests(unittest.TestCase):
         text=read_text(None,self.foreground)['text']
         self.assertIn('Account ready',text)
         self.assertNotIn('PRIVATE',text);self.assertNotIn('SECRET',text)
+
+    def test_browser_content_scope_ignores_toolbar(self):
+        doc=Control('Page','Document');doc.descendants=lambda:[Control('Results','Text'),Control('Search','Button')]
+        doc.rectangle=lambda:SimpleNamespace(width=lambda:1000,height=lambda:800)
+        browser=Window([Control('Reload'),doc]);browser.window_text=lambda:'Search - Google Chrome'
+        browser.descendants=lambda control_type=None:[doc] if control_type=='Document' else browser.children
+        fg=lambda ui:browser
+        self.assertEqual([r['name'] for r in query(None,fg,scope='content')['controls']],['Results','Search'])
+        self.assertIn('Reload',[r['name'] for r in query(None,fg)['controls']])
+        self.assertNotIn('Reload',read_text(None,fg)['text'])
+
+    def test_query_pagination_stops_inspecting_after_page(self):
+        controls=[Control(str(i)) for i in range(20)]
+        for item in controls:item.is_visible=Mock(return_value=True)
+        result=query(None,lambda ui:Window(controls),limit=3)
+        self.assertEqual(result['next_offset'],3)
+        self.assertEqual(sum(c.is_visible.call_count for c in controls),4)
+
+    def test_key_aliases_and_tab_guard_normalization(self):
+        from jarvis_desktop import normalize_keys
+        self.assertEqual(normalize_keys(['Return']),['enter'])
+        self.assertEqual(normalize_keys('Control+L'),['ctrl','l'])
+        self.assertEqual(normalize_keys(['ArrowDown']),['down'])
+        with self.assertRaisesRegex(ValueError,'enter'):normalize_keys(['Invalid'])
 
     def test_semantic_invoke_and_repeatable_checkbox_state(self):
         self.assertFalse(control(None,self.foreground,'Save','Button','invoke')['verified'])
@@ -356,6 +382,31 @@ class RegistryTests(unittest.TestCase):
             result=after_action(agent,'desktop_control',{'op':'invoke'},'{"operation":"invoke","verified":false}')
         self.assertIn('unchanged',result['content'])
         self.assertTrue(ws.desktop_needs_check)
+
+    def test_unchanged_observation_does_not_repeat_full_controls(self):
+        from jarvis_desktop_cycle import after_action,compact_view
+        ws=self.ws;ws.freefall=True;ws.desktop_needs_check=True
+        agent=JarvisAgent(None,ws,'Click Save in my browser',self.state/'small.json',8)
+        agent.desktop_cycle_view={'controls':[{'name':'A long unchanged toolbar label','type':'Button','x':11,'y':22}]}
+        self.assertIn('A long unchanged toolbar label',compact_view(agent.desktop_cycle_view))
+        with patch('jarvis_desktop.semantic',return_value=agent.desktop_cycle_view):
+            result=after_action(agent,'desktop_control',{'op':'invoke'},'{"verified":false}')
+        self.assertNotIn('A long unchanged toolbar label',result['content'])
+        self.assertTrue(ws.desktop_needs_check)
+
+    def test_preflight_discovers_named_site_without_an_extra_model_turn(self):
+        from jarvis_desktop_cycle import initial_observation
+        ws=self.ws;ws.freefall=True;ws.web=True;ws.task='open example maps and play around with it'
+        agent=JarvisAgent(None,ws,ws.task,self.state/'destination.json',8)
+        agent.inspect_existing_page=True
+        with patch('jarvis_desktop.semantic',side_effect=[
+            {'windows':[{'handle':22,'title':'Search - Google Chrome'}],'foreground_handle':22,'next_offset':None},
+            {'window':'Search - Google Chrome','controls':[{'name':'Search','type':'Edit'}]}]), \
+             patch('jarvis_web_search.search',return_value={'results':[{'url':'https://example.com/maps'}]}) as search:
+            initial_observation(agent)
+        self.assertIn('Requested destination: example maps',agent.groups[-1][0]['content'])
+        self.assertIn('https://example.com/maps',agent.groups[-1][0]['content'])
+        search.assert_called_once()
 
     def test_named_target_is_preferred_over_unrelated_foreground(self):
         self.ws.freefall=True;self.ws.task='Click Save in my browser'

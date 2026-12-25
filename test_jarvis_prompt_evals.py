@@ -111,5 +111,16 @@ class PromptEvals(unittest.TestCase):
             self.assertEqual(run_plan(mode,None,job,hub,['Open the browser','Click Save'],runner)['status'],
                              'completed_unverified')
 
+    def test_named_destination_must_be_actual_page_not_search_results(self):
+        from jarvis_freefall_intent import named_destination,destination_matches
+        task='open google maps and play around with it'
+        self.assertEqual(named_destination(task),'google maps')
+        self.assertFalse(destination_matches('google maps','Google Maps - Google Search - Google Chrome'))
+        self.assertEqual(named_destination('open my application page and fill it'),'')
+        evidence={'desktop_action':'{"ok":true}','desktop_query':'{"window":"Coffee shops - Google Search - Google Chrome"}'}
+        self.assertTrue(action_gap(task,evidence,'Done.'))
+        evidence['desktop_query']='{"window":"Waterloo - Google Maps - Google Chrome"}'
+        self.assertFalse(action_gap(task,evidence,'Done.'))
+
 
 if __name__=='__main__':unittest.main()

@@ -417,6 +417,7 @@ def action_gap(text, events, answer):
                     entered=entered or json.loads(events[name]).get('operation') in ops
                 except (ValueError,TypeError,AttributeError):pass
         if not entered:return 'No form input was recorded. Enter the requested information and verify the fields.'
+    interaction=False
     if verb in ('open','launch','navigate','go to','go on') and not fill_request:
         interaction=bool(re.search(r'\b(?:and(?: then)?|then|after that)\s+(?:(?:like|please|just)\s+)*'
             r'(?:click|play|type|enter|scroll|select|fill|submit|drag|toggle|expand|collapse|press|interact|explore|mess around)\b',phrase,re.I))
@@ -432,6 +433,17 @@ def action_gap(text, events, answer):
         actions.update(('workspace_copy','workspace_mkdir'))
     if not actions.intersection(valid):
         return 'I did not execute the requested '+verb+' action.'
+    if interaction:
+        from jarvis_freefall_intent import named_destination,destination_matches
+        import json
+        destination=named_destination(phrase);titles=[]
+        for name in ('desktop_query','desktop_read_text','desktop_inspect'):
+            try:
+                title=json.loads(events.get(name,'' )).get('window')
+                if isinstance(title,str) and title:titles.append(title)
+            except (ValueError,TypeError,AttributeError):pass
+        if destination and titles and not any(destination_matches(destination,title) for title in titles):
+            return 'The observed application does not establish the requested destination '+destination+'. Navigate there and verify the actual page before completing its interaction.'
     if re.search(r'(?im)(?:\byou (?:need to|should|can now|must|can proceed)|\bplease (?:click|press|select)|'
                  r'^\s*(?:1[.)]|-)\s*(?:click|press|select)|\bto complete (?:the|this) task)',answer):
         return 'The response describes steps that still need to be performed.'

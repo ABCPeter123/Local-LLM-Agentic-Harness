@@ -104,7 +104,7 @@ def tools_for(commands=False, web=False, servers=None, desktop=False, write=Fals
     if desktop:
         tools.extend([
             spec('desktop_inspect','Inspect active Windows window and save a local screenshot. Returns accessible controls and screen coordinates.',{},[]),
-            spec('desktop_action','Coordinate fallback: click, double_click, right_click, move, drag (end_x,end_y), scroll, type, key, hotkey.',
+            spec('desktop_action','Coordinate fallback: click, double_click, right_click, move, drag (end_x,end_y), scroll, type, key, hotkey. Keys: ["enter"], ["tab"], ["ctrl","l"].',
                  {'op':'string','x':'integer','y':'integer','end_x':'integer','end_y':'integer','text':'string','keys':'array','amount':'integer'},['op'])])
         tools[-1]['function']['parameters']['properties']['keys']['items']={'type':'string'}
         tools.append(spec('open_url','Open an HTTP or HTTPS URL once. Reuse the current browser tab for later URLs in Freefall.',
@@ -122,10 +122,10 @@ def tools_for(commands=False, web=False, servers=None, desktop=False, write=Fals
             'required':['name','value'],'additionalProperties':False}
         tools.append(batch)
         tools.extend([
-            spec('desktop_query','Search visible controls by partial name/type in selected window. If no foreground, use desktop_windows op target. Page with offset.',
-                 {'name':'string','control_type':'string','offset':'integer','limit':'integer'},[]),
-            spec('desktop_read_text','Read visible accessible text labels in the active app or web page. Page with next_offset.',
-                 {'offset':'integer','limit':'integer'},[]),
+            spec('desktop_query','Search visible controls by partial name/type. Scope content for web page, window for all controls. Page with offset.',
+                 {'name':'string','control_type':'string','offset':'integer','limit':'integer','scope':'string'},[]),
+            spec('desktop_read_text','Read visible accessible text; defaults to page content in browsers. Scope window for entire app. Page with next_offset.',
+                 {'offset':'integer','limit':'integer','scope':'string'},[]),
             spec('desktop_control','Act on a unique exact accessible name and type in the selected window from desktop_query. Ops: invoke, select, toggle, check, uncheck, expand, collapse, focus. Inspect after.',
                  {'name':'string','control_type':'string','op':'string'},['name','control_type','op']),
             spec('desktop_windows','List windows with handles. Use op target with the intended handle to bind semantic tools (even without foreground); or focus, maximize, minimize, restore.',
@@ -770,7 +770,8 @@ class JarvisWorkspace(Workspace):
             import jarvis_desktop
             if n=='desktop_inspect':return json.dumps(jarvis_desktop.inspect(self.state),ensure_ascii=False)
             if getattr(self,'freefall',False) and a.get('op') in ('key','hotkey'):
-                keys={str(k).lower() for k in a.get('keys',[])}
+                a={**a,'keys':jarvis_desktop.normalize_keys(a.get('keys'))}
+                keys=set(a['keys'])
                 if keys & {'ctrl','win'} and keys & {'t','n'}:
                     return 'Repeated tab or window creation blocked. Use open_url to reuse the browser.'
             if getattr(self,'freefall',False):

@@ -1,6 +1,7 @@
 """Semantic Windows automation. UI Automation data, no screenshot/model required."""
 import json
 import time
+import re
 
 
 def page(rows, offset=0, limit=20, budget=2200):
@@ -15,13 +16,14 @@ def page(rows, offset=0, limit=20, budget=2200):
     return result, end if end<len(rows) else None
 
 
-def _visible(window, name='', control_type='', exact=False):
+def _visible(window, name='', control_type='', exact=False,kinds=None):
     """Return only non-password, visible controls, including disabled controls."""
     for child in window.descendants():
         try:
             info=child.element_info
             # Reject unrelated controls before expensive visibility/geometry COM calls.
             label=str(info.name or '');kind=str(info.control_type)
+            if kinds is not None and kind not in kinds:continue
             if control_type and kind.casefold()!=control_type.casefold():continue
             if name and (label!=name if exact else name.casefold() not in label.casefold()):continue
             if info.element.CurrentIsPassword or not child.is_visible():continue
@@ -44,37 +46,62 @@ def _visible(window, name='', control_type='', exact=False):
             continue
 
 
-def query(ui, foreground, name='', control_type='', offset=0, limit=20):
+def content_root(window,scope):
+    """Prefer the visible document in browsers, not their surrounding toolbar."""
+    if scope not in ('window','content'):raise ValueError('Use scope window or content')
+    if scope=='window' or not re.search(r'(?:Google Chrome|Microsoft Edge|Mozilla Firefox|Brave|Vivaldi|Opera)$',window.window_text(),re.I):
+        return window,'window'
+    candidates=[]
+    try:
+        for doc in window.descendants(control_type='Document'):
+            try:
+                rect=doc.rectangle()
+                if doc.is_visible() and rect.width()>100 and rect.height()>100:
+                    candidates.append((rect.width()*rect.height(),doc))
+            except Exception:continue
+    except Exception:return window,'window'
+    if not candidates:return window,'window'
+    return max(candidates,key=lambda item:item[0])[1],'content'
+
+
+def query(ui, foreground, name='', control_type='', offset=0, limit=20, scope='window'):
     """Search accessible labels anywhere in the foreground tree; page results."""
     window=foreground(ui)
+    if type(offset) is not int or offset<0 or type(limit) is not int or not 1<=limit<=50:
+        raise ValueError('Use a nonnegative offset and limit between 1 and 50')
+    root,used_scope=content_root(window,scope)
     rows=[]
-    for _,row in _visible(window,name,control_type):
+    for _,row in _visible(root,name,control_type):
         if not row['name'] and not control_type:continue
         if name.casefold() not in row['name'].casefold():continue
         if control_type and row['type'].casefold()!=control_type.casefold():continue
         # Long text can be read in chunks by desktop_read_text.
         row['name']=row['name'][:180]
         rows.append(row)
+        if len(rows)>offset+limit:break
     result,next_offset=page(rows,offset,limit)
-    return {'window':window.window_text()[:150],'controls':result,'next_offset':next_offset}
+    return {'window':window.window_text()[:150],'controls':result,'next_offset':next_offset,'scope':used_scope}
 
 
-def read_text(ui, foreground, offset=0, limit=1800):
+def read_text(ui, foreground, offset=0, limit=1800, scope='content'):
     """Read accessible labels from the active window, without reading edit values."""
     if type(offset) is not int or offset<0 or type(limit) is not int or not 1<=limit<=2000:
         raise ValueError('Invalid text range')
     window=foreground(ui)
+    root,used_scope=content_root(window,scope)
     names=[]
-    for _,row in _visible(window):
-        if row['type'] in ('Text','Document','Hyperlink','Button','HeaderItem','ListItem','DataItem','MenuItem'):
-            name=row['name'].strip()
-            if name and (not names or names[-1]!=name):names.append(name)
+    length=0
+    for _,row in _visible(root,kinds={'Text','Document','Hyperlink','Button','HeaderItem','ListItem','DataItem','MenuItem'}):
+        name=row['name'].strip()
+        if name and (not names or names[-1]!=name):
+            length+=len(name)+(1 if names else 0);names.append(name)
+            if length>offset+limit:break
     text='\n'.join(names)
     chunk=text[offset:offset+limit]
     while len(json.dumps(chunk,ensure_ascii=False))>2200:chunk=chunk[:max(1,len(chunk)//2)]
     end=offset+len(chunk)
     return {'window':window.window_text()[:150],'text':chunk,
-            'next_offset':end if end<len(text) else None}
+            'next_offset':end if end<len(text) else None,'scope':used_scope}
 
 
 def _one(window, name, control_type):

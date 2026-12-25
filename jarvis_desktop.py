@@ -14,6 +14,17 @@ KEYS = {'enter','tab','esc','escape','backspace','delete','space','up','down','l
         'home','end','pageup','pagedown','ctrl','shift','alt','win','f1','f2','f3','f4',
         'f5','f6','f7','f8','f9','f10','f11','f12',*'abcdefghijklmnopqrstuvwxyz0123456789'}
 
+def normalize_keys(keys):
+    aliases={'return':'enter','control':'ctrl','windows':'win','cmd':'win','escape':'esc',
+             'del':'delete','pgup':'pageup','pgdn':'pagedown','spacebar':'space',
+             'arrowup':'up','arrowdown':'down','arrowleft':'left','arrowright':'right'}
+    if isinstance(keys,str):keys=keys.split('+')
+    if not isinstance(keys,list):raise ValueError('Use keys such as ["enter"] or ["ctrl","l"].')
+    normalized=[aliases.get(str(key).strip().lower(),str(key).strip().lower()) for key in keys]
+    if not 1<=len(normalized)<=4 or any(k not in KEYS for k in normalized):
+        raise ValueError('Use keys such as ["enter"], ["tab"], ["esc"], ["ctrl","l"], or ["down"].')
+    return normalized
+
 
 def configure_comtypes_cache():
     """Keep generated Windows automation modules in JARVIS's writable data folder."""
@@ -224,8 +235,7 @@ def _action(op, x=None, y=None, text=None, keys=None, amount=None, guard_tabs=Fa
         if text.isascii():mouse.write(text,interval=.001)
         else:type_unicode(text,mouse)
     elif op in ('key','hotkey'):
-        if not isinstance(keys,list) or not 1<=len(keys)<=4 or any(k not in KEYS for k in keys):
-            raise ValueError('Use supported key names')
+        keys=normalize_keys(keys)
         if len(keys)==1:
             mouse.press(keys[0])
         else:
@@ -287,6 +297,9 @@ def _snapshot():
 
 
 def _worker(operation, arguments, cancel=None):
+    from jarvis_desktop_session import current
+    session=current()
+    if session is not None:return session.call(operation,arguments,cancel)
     from jarvis_tool_runtime import tool_python
     runtime=tool_python()
     if not runtime.is_file():
@@ -306,6 +319,13 @@ def _worker(operation, arguments, cancel=None):
         lines=stderr.strip().splitlines()
         raise ValueError(lines[-1][:300] if lines else 'Desktop worker failed')
     return json.loads(stdout)
+
+
+def task_session(cancel=None):
+    from jarvis_desktop_session import task_session as session
+    from jarvis_tool_runtime import tool_python
+    runtime=tool_python()
+    return session([str(runtime),'-B','-u',str(Path(__file__).resolve()),'--stream-worker'],cancel)
 
 
 def semantic(operation,arguments,cancel=None):
@@ -357,10 +377,9 @@ def snapshot():
         return _worker('snapshot',{})['image']
 
 
-if __name__=='__main__':
-    try:
-        if sys.argv[1:]!=['--worker']:raise ValueError('Expected --worker')
-        request=json.load(sys.stdin)
+def dispatch(request):
+    import contextlib
+    with contextlib.redirect_stdout(sys.stderr):
         if request['operation']=='inspect':result=_inspect(**request['arguments'])
         elif request['operation']=='action':result=_action(**request['arguments'])
         elif request['operation']=='navigate':result=_navigate(**request['arguments'])
@@ -370,6 +389,19 @@ if __name__=='__main__':
         elif request['operation'] in ('query','read_text','control','windows','wait_for','fill_fields'):
             result=_semantic(request['operation'],request['arguments'])
         else:raise ValueError('Unknown operation')
+    return result
+
+
+if __name__=='__main__':
+    if sys.argv[1:]==['--stream-worker']:
+        for line in sys.stdin:
+            try:response={'ok':True,'result':dispatch(json.loads(line))}
+            except Exception as exc:response={'ok':False,'error':type(exc).__name__+': '+str(exc)[:300]}
+            print(json.dumps(response,ensure_ascii=True),flush=True)
+        raise SystemExit(0)
+    try:
+        if sys.argv[1:]!=['--worker']:raise ValueError('Expected --worker')
+        result=dispatch(json.load(sys.stdin))
         print(json.dumps(result,ensure_ascii=True))
     except Exception as exc:
-        print(str(exc)[:300],file=sys.stderr);raise SystemExit(2)
+        print(type(exc).__name__+': '+str(exc)[:300],file=sys.stderr);raise SystemExit(2)

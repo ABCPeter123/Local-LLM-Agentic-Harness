@@ -45,7 +45,7 @@ def main():
     if args.level in ('integration','prompts','full'):
         print('Checking system coordination',flush=True)
         run_tests(['test_jarvis_execution','test_jarvis_latency','test_jarvis_freefall_tasks',
-                   'test_jarvis_freefall_outcomes','test_jarvis_freefall_agentic','test_jarvis_toolkit'])
+                   'test_jarvis_freefall_outcomes','test_jarvis_freefall_agentic','test_jarvis_toolkit','test_jarvis_desktop_session'])
     if args.level in ('prompts','full'):
         print('Checking simulated user prompts and mode transitions',flush=True)
         run_tests(['test_jarvis_freefall_conversation','test_jarvis_freefall_followups',

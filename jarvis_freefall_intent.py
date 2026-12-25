@@ -44,3 +44,24 @@ def resolve_continuation(text,history):
 
 def detailed(text):
     return bool(re.search(r'\b(?:in detail|detailed|comprehensive|step.by.step|thoroughly|explain fully|long answer)\b',text,re.I))
+
+
+def named_destination(text):
+    """Extract an explicit named destination, never a generic page or personal file."""
+    phrase=clean_lead(text)
+    match=re.match(r'^(?:open|launch|go to|go on|navigate to)\s+(.+?)(?=\s+(?:and|then|after that)\b|$)',phrase,re.I)
+    if not match:return ''
+    name=match[1].strip(' .!?')
+    name=re.sub(r'\s+(?:in|using|on) (?:my |the )?(?:browser|chrome|google chrome|edge|firefox)$','',name,flags=re.I)
+    if (not 2<=len(name)<=70 or re.search(r'\b(?:my|this|that|current|the|a|an|file|folder|document|application|page|browser|tab|window|google search)\b',name,re.I)
+            or re.search(r'[\\/@]',name)):return ''
+    return name
+
+
+def destination_matches(name,title):
+    """A search-engine results page is not the named destination itself."""
+    if not name or not title:return False
+    if re.search(r'\b(?:google search|bing search|search results)\b',title,re.I) and not re.search(r'\bsearch\b',name,re.I):return False
+    normalize=lambda s:' '.join(re.findall(r'[a-z0-9]+',s.casefold()))
+    target=normalize(name);current=normalize(title)
+    return bool(target and (' '+target+' ') in (' '+current+' '))

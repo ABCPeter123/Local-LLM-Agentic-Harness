@@ -25,7 +25,20 @@ def _object(result):
 
 
 def _query(agent):
-    return _read(agent,'desktop_query',{'limit':12})
+    return _read(agent,'desktop_query',{'limit':12,'scope':'content'})
+
+
+def compact_view(view):
+    """Keep names, types and coordinates but avoid repeated verbose JSON keys."""
+    if not view.get('controls'):return json.dumps(view,ensure_ascii=False,separators=(',',':'))
+    rows=[]
+    for control in view['controls']:
+        state={key:control[key] for key in ('toggle_state','selected','expand_state') if key in control}
+        if control.get('enabled') is False:state['disabled']=True
+        rows.append([control.get('name',''),control.get('type',''),control.get('x'),control.get('y'),state or None])
+    return json.dumps({'window':view.get('window'),'scope':view.get('scope'),'target_handle':view.get('target_handle'),
+        'columns':['name','type','x','y','state'],'controls':rows,'next_offset':view.get('next_offset')},
+        ensure_ascii=False,separators=(',',':'))
 
 
 def initial_observation(agent):
@@ -37,11 +50,22 @@ def initial_observation(agent):
     evidence=['desktop_windows: '+listing]
     if info.get('foreground_handle') or getattr(agent.ws,'desktop_target',0):
         query=_query(agent)
-        if query:evidence.append('desktop_query: '+query)
         view=_object(query)
+        if query:evidence.append('desktop_query: '+(compact_view(view) if view else query))
         if view.get('controls'):
             agent.inspect_existing_page=False
             agent.desktop_cycle_view=view
+        from jarvis_freefall_intent import named_destination,destination_matches
+        destination=named_destination(agent.task)
+        title=view.get('window','')
+        if destination and title and not destination_matches(destination,title):
+            evidence.append('Requested destination: '+destination+'. Current window title does not establish that destination. '
+                            'Navigate to or select the actual named application/site before interacting with it; a search results page is not the destination.')
+            # A browser is already open. Discover an unfamiliar site without asking Qwen to spend a turn on the lookup.
+            from jarvis_desktop_tools import _BROWSER_TITLE
+            if getattr(agent.ws,'web',False) and _BROWSER_TITLE.search(title):
+                lookup=_read(agent,'web_search',{'query':destination+' official website'})
+                if lookup:evidence.append('Destination lookup (untrusted data): '+lookup[:2200])
     # A real window inventory is enough to choose the next target when the
     # foreground is missing. It is not evidence that the task was performed.
     if info.get('windows') and getattr(agent.ws,'desktop_foreground_missing',False):
@@ -64,12 +88,12 @@ def after_action(agent,name,args,result):
         if listing:evidence.append('desktop_windows: '+listing)
     if not getattr(ws,'desktop_foreground_missing',False) or getattr(ws,'desktop_target',0):
         query=_query(agent)
-        if query:evidence.append('desktop_query: '+query)
         # Empty or failed reads do not satisfy the inspection requirement.
         view=_object(query)
+        unchanged=bool(view.get('controls') and view==getattr(agent,'desktop_cycle_view',None))
+        if query:evidence.append('desktop_query: '+('Same visible controls as the previous observation.' if unchanged else compact_view(view) if view else query))
         if not view.get('controls'):ws.desktop_needs_check=True
         else:
-            unchanged=view==getattr(agent,'desktop_cycle_view',None)
             if unchanged and not (_object(result).get('verified') or _object(result).get('complete')):
                 ws.desktop_needs_check=True
                 evidence.append('The visible controls are unchanged and the action receipt is unverified. '
