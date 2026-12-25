@@ -34,7 +34,7 @@ class BrowserWorkspaceTests(unittest.TestCase):
         self.assertEqual(set(assets),{'/app/main.js','/app/part.js','/app/style.css'})
         self.assertIn((self.folder/'part.js').resolve(),files)
         import time
-        self.assertEqual(pages_for_changes(self.root,['app/part.js'],time.monotonic()+5),[self.page])
+        self.assertEqual(pages_for_changes(self.root,['app/part.js'],time.monotonic()+5),[self.page.resolve()])
         with self.assertRaises(ValueError):safe_file(self.root,self.root/'..'/'outside.js')
 
     def test_bundle_encodes_asset_urls(self):
