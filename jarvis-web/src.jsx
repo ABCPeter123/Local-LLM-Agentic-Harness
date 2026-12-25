@@ -7,6 +7,7 @@ import './orb_workspace.css';
 import {OrbWorkspace,Chart} from './orb_workspace.jsx';
 import {ConversationPicker} from './conversation_picker.jsx';
 import {LiveDashboard} from './live_dashboard.jsx';
+import {DeveloperPanel} from './developer_panel.jsx';
 import {WorkspacePicker,FileMap,GitGraph,MissionRail,SaveSnapshot,Capabilities} from './views.jsx';
 
 const token = document.querySelector('meta[name="jarvis-token"]').content;
@@ -521,6 +522,7 @@ function App(){
             }else if(!tab)window.open(url,'_blank','noopener,noreferrer');
           }
           if(e.kind==='answer'&&s.mobile_access&&e.data.source==='phone')phoneVoice.onAnswer(e.data);
+          if(!first&&e.kind==='progress_update'&&!s.mobile_access&&!s.native_audio)speak(e.data.text);
           if(!first&&e.kind==='answer'&&((s.mobile_access&&e.data.source==='text'&&!phoneVoice.isActive())||
               (!s.mobile_access&&!s.native_audio&&['native','browser'].includes(e.data.source))))speak(e.data.text);
         }
@@ -583,6 +585,8 @@ function App(){
     {id:'live',title:'Live dashboard',compact:true,content:<LiveDashboard state={state} act={act}/>},
     {id:'activity',title:'Activity and major updates',content:<MissionRail state={state} api={api} Icon={Icon} Spark={Spark}/>},
     {id:'monitor',title:'System monitor',wide:true,content:<MonitorWindow state={state} report={report}/>},
+    ...(!state.mobile_access?[{id:'developer',title:'Developer console',wide:true,
+      content:<DeveloperPanel state={state} act={act} api={api}/>}]:[]),
     {id:'tools',title:'Capabilities',wide:true,content:<Capabilities api={api} busy={state.busy}/>},
     {id:'workspace',title:'Workspace',content:<div className="panel-stack"><code>{state.workspace||'Loading'}</code>
       <div className="panel-actions"><button className="subtle" disabled={state.busy} onClick={()=>setSnapshot(true)}>Save changes</button>

@@ -1,3 +1,5 @@
+import io
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
@@ -6,6 +8,19 @@ from jarvis_response_overlay import ResponseOverlay
 
 
 class OverlayTests(unittest.TestCase):
+    def test_text_prompt_from_floating_window_uses_native_jarvis_path(self):
+        hub=SimpleNamespace(freefall=SimpleNamespace(enabled=True),speak_replies=False,
+                            mic_muted=False,voice='off',busy=False,
+                            submit=Mock(),response_overlay=None)
+        class Process:
+            stdout=io.StringIO(json.dumps({'kind':'prompt','text':'open the maps app'})+'\n')
+            def poll(self):return 0
+            def wait(self,timeout=None):return 0
+        overlay=ResponseOverlay(hub,'.')
+        process=Process();overlay.process=process
+        overlay._read(process)
+        hub.submit.assert_called_once_with('open the maps app',source='native')
+
     def test_dead_overlay_restarts_with_activation_animation(self):
         hub=SimpleNamespace(freefall=SimpleNamespace(enabled=True),speak_replies=False,
                             mic_muted=False,voice='listening',busy=False)

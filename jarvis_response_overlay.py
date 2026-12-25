@@ -79,6 +79,12 @@ class ResponseOverlay:
                 elif row.get('kind')=='stop':
                     try:self.hub.stop_task()
                     except ValueError:pass
+                elif row.get('kind')=='prompt':
+                    text=row.get('text')
+                    if not isinstance(text,str) or not text.strip():continue
+                    try:self.hub.submit(text.strip(),source='native')
+                    except (ValueError,OSError) as exc:
+                        if self.hub.response_overlay:self.hub.response_overlay.publish(str(exc))
                 elif row.get('kind')=='quit':self.hub.shutdown()
         except (OSError, ValueError):pass
         finally:

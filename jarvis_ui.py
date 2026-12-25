@@ -75,6 +75,8 @@ class Hub:
         self.metrics={'tokens':0,'seconds':0};self.total_tokens=0;self.draft=''
         self.last_decode=None;self.tool_actions=0;self.model_calls=0;self.subagents=set()
         self.phase_started=None
+        self.progress_updates='brief'
+        self.preferences_path=None
         from jarvis_live_dashboard import LiveDashboard
         self.live_dashboard=LiveDashboard()
         self.milestones=None
@@ -95,6 +97,23 @@ class Hub:
             self.chats.recover_stale()
             self.chat_id=self.chats.active()
             self.chat_revision+=1
+    def load_preferences(self,state):
+        self.preferences_path=Path(state)/'ui-preferences.json'
+        try:preferences=json.loads(self.preferences_path.read_text(encoding='utf8'))
+        except (OSError,ValueError,TypeError):return
+        mode=preferences.get('progress_updates') if isinstance(preferences,dict) else None
+        if mode in ('off','brief','detailed'):self.progress_updates=mode
+    def set_progress_updates(self,mode):
+        if mode not in ('off','brief','detailed'):raise ValueError('Choose off, brief, or detailed updates.')
+        with self.lock:
+            if self.preferences_path:
+                self.preferences_path.parent.mkdir(parents=True,exist_ok=True)
+                temporary=self.preferences_path.with_name(
+                    self.preferences_path.name+'.'+str(threading.get_ident())+'.tmp')
+                temporary.write_text(json.dumps({'progress_updates':mode}),encoding='utf8')
+                temporary.replace(self.preferences_path)
+            self.progress_updates=mode
+            self.event('notice',{'text':'Spoken progress updates set to '+mode+'.'})
 
     def change_chat(self,ident=None):
         with self.lock:
@@ -138,6 +157,7 @@ class Hub:
                     'queued_tasks':[{'id':j.id,'text':j.text} for j in self.task_queue],
                     'background_tasks':[{'id':j.id,'text':j.text,'stage':j.stage} for j in self.background_jobs.values()],
                     'ack_enabled':self.ack_enabled,'voice_style':self.speech.voice if self.speech else DEFAULT_VOICE,
+                    'progress_updates':self.progress_updates,
                     'voice_styles':VOICE_NAMES if self.speech else {},
                     'stage':self.stage,'level':self.level,'audio_health':self.audio_health,'started':self.started,'wake':self.wake,'backend':self.backend,
                     'neural':self.neural,'session_tokens':self.session_tokens,'profile':self.profile,
@@ -345,6 +365,7 @@ class Hub:
             self.live_dashboard.start()
             self.tool_actions=0;self.model_calls=0;self.subagents.clear();self.phase_started=self.started
             job.checkpoint=checkpoint;self.current_job=job
+            job.progress_started=time.monotonic();job.last_progress_spoken=0.;job.progress_updates_spoken=set()
             from jarvis_freefall import control_command
             job.is_freefall=bool(self.freefall and self.freefall.enabled and not checkpoint and not control_command(text))
             if job.is_freefall:self._acknowledge_task(job)
@@ -540,6 +561,49 @@ class Hub:
         if activity and job and job.source!='phone' and not getattr(job,'suppress_overlay',False):
             activity(self.stage,self.metrics)
 
+    def _speak_progress(self,job,kind,data):
+        if (self.progress_updates=='off' or not self.speak_replies or not job or
+                job.source not in ('native','browser')):return
+        now=time.monotonic()
+        wait=5 if self.progress_updates=='detailed' else 8
+        cooldown=7 if self.progress_updates=='detailed' else 12
+        last=getattr(job,'last_progress_spoken',0)
+        if now-getattr(job,'progress_started',now)<wait or (last and now-last<cooldown):return
+        tools={
+            'desktop_inspect':('desktop','I’m checking the app on your screen.'),
+            'desktop_look':('desktop','I’m checking the app on your screen.'),
+            'desktop_action':('desktop','I’m carrying out the screen actions now.'),
+            'desktop_query':('desktop','I’m checking the app on your screen.'),
+            'desktop_control':('desktop','I’m carrying out the screen actions now.'),
+            'desktop_read_text':('desktop','I’m reading the current screen.'),
+            'desktop_fill_fields':('desktop','I’m entering the requested information.'),
+            'desktop_wait':('desktop','I’m waiting for the app to finish.'),
+            'desktop_windows':('desktop','I’m checking the open windows.'),
+            'open_url':('web','I’m opening the requested page.'),
+            'web_search':('web','I’m checking the web sources now.'),
+            'web_fetch':('web','I’m reading the relevant source.'),
+            'run_command':('command','I’m running the requested command.'),
+            'run_powershell':('command','I’m running the requested command.'),
+            'write_file':('edit','I’m applying the requested changes.'),
+            'write_files':('edit','I’m applying the requested changes.'),
+            'edit_file':('edit','I’m applying the requested changes.'),
+            'verify':('verify','I’m checking that the result works.'),
+        }
+        phrase=None;category=None
+        if kind=='tool_start':category,phrase=tools.get(str(data.get('name','')),(None,None))
+        elif kind=='phase':
+            stage=str(data.get('name','')).lower()
+            if 'approval' in stage:category,phrase='approval','I need your approval before I continue.'
+            elif 'verif' in stage or 'checking changes' in stage:
+                category,phrase='verify','I’m checking that the result works.'
+        if not phrase:return
+        spoken=getattr(job,'progress_updates_spoken',set())
+        limit=4 if self.progress_updates=='detailed' else 2
+        if category in spoken or len(spoken)>=limit:return
+        spoken.add(category);job.progress_updates_spoken=spoken;job.last_progress_spoken=now
+        if self.speech and job.speech_generation is not None:self.speech.reply(phrase,job.speech_generation)
+        self.event('progress_update',{'text':phrase,'stage':self.stage})
+
     def progress(self,kind,data):
         with self.lock:
             if self.current_job and self.current_job.stop_requested:return
@@ -653,7 +717,9 @@ class Hub:
                     self.preview={'path':entry,'url':'/preview/'+self.preview_token+'/'+quote(entry,safe='/')+
                                   '?v='+str(self.seq+1)}
                     self.event('preview',self.preview)
-            if self.stage!=previous_stage:self.phase_started=time.time()
+            if self.stage!=previous_stage:
+                self.phase_started=time.time()
+                self._speak_progress(self.current_job,kind,data)
             if self.stage!=previous_stage or kind=='model_start':self.overlay_activity()
             self.event(kind,data)
 
@@ -1140,6 +1206,44 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                 snapshot['mobile_mic_available']=bool(mobile and getattr(hub,'mobile_transcriber',None)
                                                       and hub.mobile_transcriber.available)
                 return self.send(200,snapshot)
+            if url.path=='/api/dev/logs':
+                if mobile:return self.send(403,{'error':'Developer logs require desktop access'})
+                query=parse_qs(url.query)
+                try:
+                    after=max(0,int(query.get('after',['0'])[0]))
+                    limit=max(1,min(120,int(query.get('limit',['80'])[0])))
+                except ValueError:return self.send(400,{'error':'Invalid log cursor or limit'})
+                with hub.lock:
+                    rows=[dict(item) for item in hub.events if item['id']>after]
+                    rows=rows[-limit:]
+                    for item in rows:
+                        safe={}
+                        for key,value in (item.get('data') or {}).items():
+                            if not isinstance(key,str):continue
+                            lowered=key.lower()
+                            if any(secret in lowered for secret in
+                                   ('argument','header','token','authorization','password','secret','credential')):
+                                continue
+                            if isinstance(value,str):safe[key]=value[:1600]
+                            elif value is None or isinstance(value,(bool,int,float)):safe[key]=value
+                            elif isinstance(value,(list,tuple)):
+                                safe[key]=[item[:300] if isinstance(item,str) else item
+                                           for item in value[:30]
+                                           if item is None or isinstance(item,(str,bool,int,float))]
+                        item['data']=safe
+                    profile=hub.profile if isinstance(hub.profile,dict) else {}
+                    settings=profile.get('settings') if isinstance(profile.get('settings'),dict) else {}
+                    result={'items':rows,'last_id':hub.seq,'settings':{
+                        'engine':hub.engine,'freefall':bool(hub.freefall and hub.freefall.enabled),
+                        'model':Path(str(profile.get('model',''))).name or 'Not reported',
+                        'acceleration':(profile.get('acceleration') or {}).get('mode','Not reported')
+                            if isinstance(profile.get('acceleration'),dict) else 'Not reported',
+                        'gpu_layers':profile.get('gpu_layers_requested',settings.get('--n-gpu-layers')),
+                        'context':settings.get('--ctx-size'),
+                        'progress_updates':hub.progress_updates,'speak_replies':hub.speak_replies,
+                        'ack_enabled':hub.ack_enabled,'barge_enabled':hub.barge_enabled,
+                        'voice_available':bool(hub.speech)}}
+                return self.send(200,result)
             if url.path=='/api/mobile/certificate':
                 if mobile or not getattr(hub,'mobile_service',None):return self.send(403,{'error':'Desktop access required'})
                 return self.send(200,hub.mobile_service.certificate(),'application/x-x509-ca-cert')
@@ -1349,6 +1453,10 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                     if type(data.get('enabled')) is not bool:raise ValueError('Invalid acknowledgement mode')
                     with hub.lock:hub.ack_enabled=data['enabled']
                     return self.send(200,{'ok':True})
+                if self.path=='/api/progress-updates':
+                    if mobile:return self.send(403,{'error':'Developer settings require desktop access'})
+                    hub.set_progress_updates(data.get('mode'))
+                    return self.send(200,{'ok':True,'mode':hub.progress_updates})
                 if self.path=='/api/voice-style':
                     if not hub.speech:return self.send(503,{'error':'Enhanced voice is not installed'})
                     hub.speech.set_voice(data.get('voice'))
@@ -1578,6 +1686,7 @@ def _serve(args,prepared,execute,server_factory,spoken):
         from jarvis_response_overlay import ResponseOverlay
         hub.response_overlay=ResponseOverlay(hub,prepared[2]/'freefall')
     hub.prepared=prepared;hub.capability_options=args;hub.operation_log=prepared[2]/'operations.jsonl'
+    hub.load_preferences(prepared[2])
     hub.attach_chats(prepared[2])
     from jarvis_milestones import Milestones
     from jarvis_system_inventory import refresh as refresh_inventory
@@ -1618,6 +1727,7 @@ def _serve(args,prepared,execute,server_factory,spoken):
             previous=hub.monitor
             hub.prepared=result;hub.workspace=result[0];hub.monitor=monitor;hub.preview=None;hub.draft='';hub.visuals.clear()
             hub.operation_log=result[2]/'operations.jsonl'
+            hub.load_preferences(result[2])
             hub.attach_chats(result[2])
             start_local_context(result[2],result[1])
             hub.source_view=None;hub.desktop_frame=None

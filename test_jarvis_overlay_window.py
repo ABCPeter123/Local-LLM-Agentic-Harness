@@ -37,6 +37,7 @@ class OverlayWindowTest(unittest.TestCase):
                 send({'kind':'probe','expected':'Normal reply'})
                 normal=receive('probe')
                 self.assertTrue(normal['mapped'] and normal['matches'] and normal['items']>0,normal)
+                self.assertTrue(normal['prompt_ready'],normal)
                 self.assertFalse(normal['freefall'])
                 send({'kind':'begin_reply'})
                 send({'kind':'activity','stage':'Generating response','decode_tps':33.2,'estimated':True})

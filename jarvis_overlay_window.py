@@ -38,7 +38,7 @@ def window(state_path):
             user.GetWindowLongW.argtypes=[wintypes.HWND,ctypes.c_int]
             user.SetWindowLongW.argtypes=[wintypes.HWND,ctypes.c_int,ctypes.c_long]
             style=user.GetWindowLongW(hwnd,-20)
-            user.SetWindowLongW(hwnd,-20,style | 0x08000000 | 0x00000080)
+            user.SetWindowLongW(hwnd,-20,(style & ~0x08000000) | 0x00000080)
         except (AttributeError,OSError,ValueError):pass
 
     state_path=Path(state_path)
@@ -66,6 +66,22 @@ def window(state_path):
 
     def send(row):
         print(json.dumps(row,ensure_ascii=True),flush=True)
+
+    def send_prompt():
+        text=prompt.get().strip()
+        if not text or text=='Message Jarvis':return
+        send({'kind':'prompt','text':text[:12000]})
+        prompt.delete(0,'end')
+
+    prompt=tk.Entry(root,relief='flat',bd=0,bg='#172b3b',fg='#f4f8ff',
+                    insertbackground='#f4f8ff',font=('Segoe UI',11),
+                    highlightthickness=1,highlightbackground='#36516a',highlightcolor='#63b8ff')
+    prompt.insert(0,'Message Jarvis')
+    prompt.bind('<FocusIn>',lambda _event:prompt.delete(0,'end') if prompt.get()=='Message Jarvis' else None)
+    prompt.bind('<Return>',lambda _event:send_prompt())
+    prompt_button=tk.Button(root,text='Send',command=send_prompt,relief='flat',bd=0,
+                            bg='#183951',fg='#c9e9ff',activebackground='#245b82',
+                            activeforeground='#ffffff',font=('Segoe UI Semibold',10),cursor='hand2')
 
     def decide(allowed):
         nonlocal pending
@@ -158,7 +174,7 @@ def window(state_path):
         canvas.delete(measure)
         visible_height=min(content_height,max(80,min(380,int(root.winfo_screenheight()*.45))))
         scroll_offset=max(0,min(scroll_offset,content_height-visible_height))
-        height=40+visible_height+pad+(28 if activation_display else 0)+(22 if content_height>visible_height else 0)
+        height=40+visible_height+pad+42+(28 if activation_display else 0)+(22 if content_height>visible_height else 0)
         accent='#63b8ff' if state['freefall'] else '#ffb34d'
         panel='#102538' if state['freefall'] else '#292015'
         # The keyed corners remain clear while the panel and text stay readable.
@@ -182,6 +198,11 @@ def window(state_path):
         canvas.create_rectangle(width-36,5,width-5,35,fill=panel,outline=panel,tags='close')
         canvas.create_text(width-20,19,text='×',font=('Segoe UI',16),fill='#e3edf7',tags='close')
         canvas.create_line(pad,35,width-pad,35,fill=accent,width=1)
+        prompt_y=40+visible_height+7
+        canvas.create_window(pad,prompt_y,anchor='nw',window=prompt,
+                             width=width-2*pad-64,height=32)
+        canvas.create_window(width-pad-56,prompt_y,anchor='nw',window=prompt_button,
+                             width=56,height=32)
         if content_height>visible_height:
             canvas.create_text(width-pad,height-pad,text='Scroll for more',anchor='e',
                                font=('Segoe UI',9),fill=accent)
@@ -290,7 +311,8 @@ def window(state_path):
                     def report(expected=row.get('expected')):
                         send({'kind':'probe','mapped':bool(root.winfo_viewable()),
                               'items':len(canvas.find_all()),'freefall':state['freefall'],
-                              'matches':response==expected,'speed':speed})
+                              'matches':response==expected,'speed':speed,
+                              'prompt_ready':bool(prompt.winfo_ismapped() and prompt_button.winfo_ismapped())})
                     root.after(100,report)
         except queue.Empty:pass
         root.after(30,poll)
