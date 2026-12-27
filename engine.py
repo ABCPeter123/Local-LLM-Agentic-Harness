@@ -179,7 +179,10 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
     logs=Path(os.environ.get('JARVIS_DATA_DIR',str(root)))/'agent-logs'; logs.mkdir(parents=True,exist_ok=True)
     log_path=logs/(time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'-server.log')
     with log_path.open('w',encoding='utf8') as log:
-        proc=subprocess.Popen(cmd,cwd=str(exe.parent),stdout=log,stderr=subprocess.STDOUT)
+        popen_kw={'cwd':str(exe.parent),'stdout':log,'stderr':subprocess.STDOUT}
+        if os.name=='nt':
+            popen_kw['creationflags']=getattr(subprocess,'CREATE_NO_WINDOW',0)
+        proc=subprocess.Popen(cmd,**popen_kw)
         try:
             with u.ThermalGuard(proc,None if manual else limit) as guard:
                 api=u.API(port,key); api.thermal_guard=guard; api.manual_thermal=manual

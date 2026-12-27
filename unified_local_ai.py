@@ -17,7 +17,9 @@ TOOL = {'type':'function','function':{'name':'read_file','description':'Read a t
 
 
 def inspect(exe, flag):
-    r = subprocess.run([str(exe),flag],capture_output=True,text=True,errors='replace',timeout=40)
+    kw = {'capture_output':True,'text':True,'errors':'replace','timeout':40}
+    if os.name == 'nt': kw['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    r = subprocess.run([str(exe),flag],**kw)
     if r.returncode: raise RuntimeError(f'{exe} {flag} failed: {r.stderr[-1200:]}')
     return r.stdout + '\n' + r.stderr
 
@@ -31,7 +33,9 @@ def device_for(exe, kind):
 
 
 def gpu():
-    r = subprocess.check_output(['nvidia-smi','--query-gpu=name,temperature.gpu,memory.used,clocks.sm,clocks.mem','--format=csv,noheader,nounits'],text=True,timeout=8)
+    kw = {'text':True,'timeout':8}
+    if os.name == 'nt': kw['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    r = subprocess.check_output(['nvidia-smi','--query-gpu=name,temperature.gpu,memory.used,clocks.sm,clocks.mem','--format=csv,noheader,nounits'],**kw)
     rows = [line.split(',') for line in r.strip().splitlines()]
     row = next(x for x in rows if '1050 ti' in x[0].lower())
     return dict(zip(('temp','vram_mib','sm_mhz','mem_mhz'),(int(x.strip()) if x.strip().isdigit() else None for x in row[1:])))

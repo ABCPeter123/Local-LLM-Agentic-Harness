@@ -29,10 +29,17 @@ class BackgroundView:
         with self.hub.lock:
             if self.job.cancel.is_set():return
             if kind=='phase':self.job.stage=str(data.get('name','Working'))[:120]
-            elif kind=='model_start':self.job.stage='Processing prompt'
+            elif kind=='model_start':self.job.stage='Thinking through your request'
             elif kind in ('model_first_token','model_metrics') and data.get('tokens',1):
-                self.job.stage='Generating response'
-            elif kind=='tool_start':self.job.stage='Using '+str(data.get('name','tool'))[:80]
+                self.job.stage='Writing the response'
+            elif kind=='tool_start':
+                tool=str(data.get('name','tool'))
+                labels={'web_search':'Searching the web','web_fetch':'Reading a web page',
+                        'desktop_inspect':'Checking what is on screen','desktop_look':'Looking at the screen',
+                        'desktop_action':'Interacting with the desktop','desktop_control':'Controlling a window',
+                        'run_command':'Running a command','run_project':'Running the project',
+                        'open_url':'Opening a link','open_target':'Opening a file or app'}
+                self.job.stage=labels.get(tool,'Working on '+tool.replace('_',' '))[:120]
 
     def state(self,**changes):
         if 'stage' in changes:self.progress('phase',{'name':changes['stage']})

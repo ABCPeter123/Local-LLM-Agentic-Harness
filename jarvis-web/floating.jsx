@@ -52,8 +52,8 @@ export function FloatingWorkspace({state,source,preview,desktop}){
   if(!state.busy)return null;
   const windows=[
     {id:'activity',title:'Working now',content:<div className="float-activity">
-      <span className="live-mark"/><div><strong>{state.stage||'Preparing context'}</strong>
-      <small>{state.tool_actions||0} tool calls · {state.model_calls||0} model calls</small></div></div>},
+      <span className="live-mark"/><div><strong>{state.stage||'Getting ready'}</strong>
+      <small>{state.tool_actions||0} steps · {state.model_calls||0} model turns</small></div></div>},
     ...(state.source_view?[{id:'source',title:'Live source',content:source(state.source_view)}]:[]),
     ...((state.preview||state.draft_url)?[{id:'preview',title:'Live preview',content:preview(state.preview?.url||state.draft_url)}]:[]),
     ...(state.desktop_frame?[{id:'desktop',title:'Desktop view',content:desktop(state.desktop_frame)}]:[])

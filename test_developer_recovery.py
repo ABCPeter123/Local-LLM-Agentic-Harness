@@ -1,3 +1,4 @@
+from developer_test_fixtures import maintenance_files
 import json
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ class Tests(unittest.TestCase):
         self.source=self.base/'source';self.source.mkdir()
         self.root=self.base/'root';self.root.mkdir()
         self.model=self.root/'reasoner.gguf';self.model.write_bytes(b'GGUF')
-        self.files={p.name:p.read_bytes() for p in HERE.glob('*.py')}
+        self.files=maintenance_files(HERE)
         self.mock=patch('developer_lab.committed_files',return_value=('test-revision',self.files));self.mock.start();self.addCleanup(self.mock.stop)
         # Exercise real acceptance subprocesses; mock the unchanged component regression suite.
         def fast_check(driver,case,mode,workspace):

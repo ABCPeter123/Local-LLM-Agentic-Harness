@@ -1,3 +1,4 @@
+from developer_test_fixtures import maintenance_files
 import json
 import shutil
 import subprocess
@@ -40,7 +41,7 @@ class Tests(unittest.TestCase):
         git('add','.');git('commit','-m','initial');(repo/'agent.py').write_text('dirty');(repo/'private.txt').write_text('not committed')
         rev,files=committed_files(repo);self.assertEqual(files['agent.py'],b'original');self.assertNotIn('private.txt',files);self.assertEqual(len(rev),40)
     def test_baseline_rejects_and_independent_gate(self):
-        files={p.name:p.read_bytes() for p in HERE.glob('*.py')};driver=self.root/'pinned.py';driver.write_bytes(files['developer_checks.py']);base=self.root/'baseline';write_snapshot(base,files)
+        files=maintenance_files(HERE);driver=self.root/'pinned.py';driver.write_bytes(files['developer_checks.py']);base=self.root/'baseline';write_snapshot(base,files)
         for case in ('memory-iterables','relative-imports'):self.assertEqual(check(driver,case,'acceptance',base)['exit'],1)
         self.assertEqual(check(driver,'memory-iterables','regression',base)['exit'],0)
         def runner(ws,task,cp,**kw):

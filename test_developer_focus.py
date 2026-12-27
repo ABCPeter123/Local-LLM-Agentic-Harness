@@ -8,7 +8,7 @@ from developer_lab import CandidateWorkspace, check, write_snapshot, STAGES, run
 from repair_context import focus
 from orchestrator import run_staged
 from test_agent import Fake, call
-from developer_test_fixtures import broken_readiness_files
+from developer_test_fixtures import broken_readiness_files, maintenance_files
 import sys
 
 HERE=Path(__file__).resolve().parent
@@ -69,7 +69,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(all(s['independent_check']['exit']==0 for s in r['stages']))
     def test_second_stage_mentions_dependency_method(self):
         from smart_context import prepare
-        files={p.name:p.read_bytes() for p in HERE.glob('*.py')};base=self.base/'candidate';write_snapshot(base,files)
+        files=maintenance_files(HERE);base=self.base/'candidate';write_snapshot(base,files)
         ws=CandidateWorkspace(base,self.base/'scope','project_dashboard.py',None);self.addCleanup(ws.db.close)
         text,names=prepare(ws,STAGES['project-readiness'][1][2]);self.assertIn('project_dashboard.py',names)
         self.assertIn('project_runner.py',names);self.assertIn('complete symbol Project.ready',text)
