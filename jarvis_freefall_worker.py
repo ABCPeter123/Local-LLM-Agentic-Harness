@@ -163,9 +163,12 @@ async def run(request):
                 self.tab_opened=True
             active=cmd.verb in ('click','double','move','drag','scroll','press','type','open',
                                 'hold','release','inspect','point')
-            if active:emit('step',phase='performing',action=cmd.verb)
+            if active:
+                from freefall.commands import describe_command
+                desc=describe_command(cmd)
+                emit('step',phase='performing',action=cmd.verb,text=desc)
             await super()._dispatch(cmd,timing,frame,assessment,plan)
-            if active:emit('step',phase='monitoring',action=cmd.verb)
+            if active:emit('step',phase='monitoring',action=cmd.verb,text=f'Checking screen after {cmd.verb}')
 
         async def run(self, task):
             history = request.get("history", [])
@@ -190,9 +193,12 @@ async def run(request):
             if message.lstrip().startswith('DENIED '):
                 reason=message.partition(': ')[2].strip()
                 emit('denied',text=reason or 'The action was denied by the safety rules.')
-            if message.startswith(("provider=", "capture unavailable:", "warning:",
-                                   "KILL SWITCH:", "result:")):
-                emit("status", text=message)
+            if message.startswith("KILL SWITCH:"):
+                emit("status", text="Stopped by kill switch")
+            elif message.startswith("capture unavailable:"):
+                emit("status", text="Screen capture is unavailable")
+            elif message.startswith("warning:"):
+                emit("status", text=message.partition(":")[2].strip() or "Warning")
 
         def raw(self, message):
             self(message)

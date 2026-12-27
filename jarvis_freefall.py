@@ -349,7 +349,8 @@ class FreefallMode:
                         hub.progress('model_metrics', row.get('data', {}))
                     elif kind == 'step' and hasattr(hub,'progress'):
                         phase=row.get('phase','monitoring');action=str(row.get('action','action'))[:60]
-                        hub.progress('phase',{'name':('Performing ' if phase=='performing' else 'Monitoring ')+action})
+                        label=str(row.get('text') or (('Working on ' if phase=='performing' else 'Checking screen after ')+action))[:80]
+                        hub.progress('phase',{'name':label})
                         from jarvis_freefall_tasks import trace_event
                         trace_event(hub,job,phase,action)
                     elif kind == "outcome":outcome = str(row.get("status", ""))
