@@ -1,6 +1,6 @@
 param(
     [string]$Workspace = (Get-Location).Path,
-    [string]$Root = "E:\LocalAI",
+    [string]$Root = "E:\workspace\jarvis-data",
     [string]$Model = "",
     [switch]$K2,
     [Nullable[int]]$GpuLayers = $null,
@@ -48,7 +48,11 @@ if ($PSBoundParameters.ContainsKey("PromptLookup") -or $K2) {
     else { $arguments += "--no-prompt-lookup" }
 }
 $previousData = $env:JARVIS_DATA_DIR
+$previousSharedKey = $env:JARVIS_SHARED_API_KEY
 try {
+    if (-not $env:JARVIS_SHARED_API_KEY) {
+        $env:JARVIS_SHARED_API_KEY = "orca-qwen-sandbox-local-only-20261225"
+    }
     if (-not $Text) {
         $voicePython = Join-Path $Root "jarvis-voice\venv\Scripts\python.exe"
         if (-not (Test-Path -LiteralPath $voicePython)) {
@@ -68,5 +72,6 @@ try {
     $result = $LASTEXITCODE
 } finally {
     $env:JARVIS_DATA_DIR = $previousData
+    $env:JARVIS_SHARED_API_KEY = $previousSharedKey
 }
 exit $result

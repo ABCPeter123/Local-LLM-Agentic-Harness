@@ -1,9 +1,9 @@
 """Start the existing winning engine; never install or download anything."""
-import contextlib, os, secrets, socket, subprocess, time
+import contextlib, os, secrets, socket, subprocess, time, urllib.request
 from pathlib import Path
 import unified_local_ai as u
 from jarvis_acceleration import tuning, disk_options, slot_options, SlotCache, stage_model
-ROOT=Path(r'E:\LocalAI')
+ROOT=Path(r'E:\workspace\jarvis-data')
 EXE=Path('runtimes/pascalforge-v013-b13171/llama-server.exe')
 MODEL=Path('models/tournament/unsloth--Qwen3.5-4B-MTP-GGUF/Qwen3.5-4B-Q4_0.gguf')
 VISION_PROJECTOR=Path('models/ollama/blobs/sha256-e56a899b1540860385465756dd308c84417410b94dbc1c380adffd20a921ca60')
@@ -96,10 +96,37 @@ def check_guard(guard):
     if guard.reason: raise RuntimeError(guard.reason)
 
 
+def _probe_shared_server(port, api_key):
+    """Return True if a compatible shared local llama-server is already healthy on port."""
+    if not api_key:
+        return False
+    req = urllib.request.Request(
+        f'http://127.0.0.1:{int(port)}/v1/models',
+        headers={'Authorization': f'Bearer {api_key}'},
+        method='GET',
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 @contextlib.contextmanager
 def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cooldown_limit=300,
            performance=None,ssd_cache_dir=None,stage=False,thermal=None,prompt_lookup=False,vision=False):
-    root=Path(root).resolve(); ensure_port(port)
+    root=Path(root).resolve()
+    shared_key=os.environ.get('JARVIS_SHARED_API_KEY','').strip()
+    if shared_key and _probe_shared_server(port,shared_key):
+        api=u.API(port,shared_key); api.thermal_guard=None; api.manual_thermal=False
+        api.profile={'model':str(model or MODEL),'vision':vision,'runtime':str(EXE),'gpu_layers_requested':layers,
+                     'mtp_depth':depth,'prompt_lookup':prompt_lookup,'settings':{**BASE,**(config or {})},
+                     'shared_attached':True,'disk_cache':{'enabled':False,'reason':'attached to shared server'}}
+        print(f'Attached to shared local inference server on 127.0.0.1:{port} (0 extra VRAM).',flush=True)
+        from jarvis_inference import SharedModelAPI
+        yield SharedModelAPI(api)
+        return
+    ensure_port(port)
     exe=root/EXE
     helptext=u.inspect(exe,'--help')
     if '--api-key' not in helptext: raise RuntimeError('Authenticated server support required')
@@ -142,7 +169,7 @@ def server(root,port=8081,limit=85,model=None,layers=99,depth=2,config=None,cool
             extra+=slot_flags
             storage.update(enabled=True,kind='slot',path=str(slot_path),
                            reason='Single slot saved to disk after tasks',state='ready')
-    key=secrets.token_hex(24)
+    key=shared_key or secrets.token_hex(24)
     cmd=command(root,port,helptext,depth=depth,model=model,layers=layers,config=settings,
                 staged_model=staged,prompt_lookup=prompt_lookup)+extra+['--api-key',key]
     if vision:

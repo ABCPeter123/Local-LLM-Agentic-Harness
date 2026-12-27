@@ -33,7 +33,7 @@ Run the comparisons from PowerShell with JARVIS stopped so the GPU is free
 for the lab.
 
 ~~~powershell
-Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+Set-Location E:\workspace\jarvis-freefall
 python -B .\jarvis_tuning_lab.py --candidates base batch256 --rounds 2 --browser --thermal-mode manual
 python -B .\jarvis_tuning_lab.py --candidates base --tasks contract contract_ledger records --rounds 2 --thermal-mode manual
 python -B .\jarvis_app_system_probe.py --rounds 1 --thermal-mode manual

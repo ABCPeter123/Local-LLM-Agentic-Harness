@@ -79,7 +79,7 @@ the problem.
 Run unit tests and evaluation suite:
 
 ```powershell
-cd E:\LocalAI\Local-LLM-Agentic-Harness
+cd E:\workspace\jarvis-freefall
 
 # Run unit tests
 python -m unittest test_agent test_adaptive test_smart test_orchestrator -v
@@ -119,7 +119,7 @@ python project_runner.py --workspace "E:\workspace" --manifest "E:\workspace\app
 - `project_runner.py` - Multi-task project management
 - `agent.py` - Core agent implementation
 
-Run from the **E:\LocalAI\Local-LLM-Agentic-Harness** directory. Models must be pre-loaded under **E:\LocalAI\models**.
+Run from the **E:\workspace\jarvis-freefall** directory. Models and runtime are stored under **E:\workspace\jarvis-data**.
 
 Always include the PowerShell commands to start JARVIS in the final response
 after project work.

@@ -3,7 +3,7 @@
 Start JARVIS from PowerShell.
 
 ~~~powershell
-Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+Set-Location E:\workspace\jarvis-freefall
 .\start_jarvis.ps1
 ~~~
 

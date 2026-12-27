@@ -20,7 +20,7 @@ that need files, tools, or an unsupported schema use the normal agent.
 From PowerShell, run
 
 ~~~powershell
-Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+Set-Location E:\workspace\jarvis-freefall
 .\start_jarvis.ps1 -Mobile
 ~~~
 
@@ -623,7 +623,7 @@ The separate experiment compares that mode with cold and saved lookup caches.
 Close JARVIS and other model servers first, then run
 
 ~~~powershell
-Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+Set-Location E:\workspace\jarvis-freefall
 python -B .\jarvis_ssd_lookup_probe.py
 ~~~
 
@@ -648,7 +648,7 @@ passing does not establish complete code coverage.
 To compare actual model outputs and browser interactions, close JARVIS and run
 
 ~~~powershell
-Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+Set-Location E:\workspace\jarvis-freefall
 python -B .\jarvis_quality_probe.py --runs 2
 ~~~
 
@@ -674,7 +674,7 @@ The opt-in lookup experiment compares cold and warmed prediction pools.
 After closing JARVIS and other model servers, run
 
 ~~~powershell
-Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+Set-Location E:\workspace\jarvis-freefall
 python -B .\jarvis_lookup_tuning_probe.py
 python -B .\jarvis_lookup_tuning_probe.py --suite edits --modes default_cold short_cold
 python -B .\jarvis_lookup_tuning_probe.py --suite edits --modes default_cold long_cold extended_cold
@@ -1008,7 +1008,7 @@ daily closes. Refresh it by running the script again. Network access and the
 `yfinance` package are required in the selected Python environment.
 
 ~~~powershell
-Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+Set-Location E:\workspace\jarvis-freefall
 py -3.11 .\stock_dashboard.py --show
 ~~~
 

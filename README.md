@@ -769,7 +769,7 @@ Alternate models run without MTP or prompt lookup by default. Use `-GpuLayers`
 to limit GPU memory usage and `-ContextSize` to set the context length.
 
 ```powershell
-Set-Location E:\LocalAI\Local-LLM-Agentic-Harness
+Set-Location E:\workspace\jarvis-freefall
 .\start_jarvis.ps1 -Model "E:\LocalAI\models\experiments\IFM--K2-Horizon-3.7B-GGUF\K2-Horizon-4B-Q4_K_M.gguf" -GpuLayers 16 -ContextSize 4096
 ```
 

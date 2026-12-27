@@ -3,6 +3,7 @@ import hmac
 import copy
 import mimetypes
 import json
+import os
 import queue
 import secrets
 import sqlite3
@@ -1355,6 +1356,23 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                 if self.path=='/api/approval':
                     hub.decide_external(data.get('id'),data.get('allowed'))
                     return self.send(200,{'ok':True})
+                if self.path=='/api/critterhq/callback':
+                    if mobile:return self.send(403,{'error':'Desktop access required'})
+                    received_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+                    payload={
+                        'run_id':str(data.get('run_id') or ''),
+                        'office_id':str(data.get('office_id') or ''),
+                        'status':str(data.get('status') or 'completed'),
+                        'objective':str(data.get('objective') or ''),
+                        'completed_at':str(data.get('completed_at') or received_at),
+                        'duration_s':data.get('duration_s'),
+                        'final_report':str(data.get('final_report') or '')[:8000],
+                        'received_at':received_at,
+                    }
+                    with hub.lock:
+                        hub.critterhq_last_callback=payload
+                    hub.emit('critterhq_callback',payload)
+                    return self.send(200,{'ok':True,'received_at':received_at,'run_id':payload['run_id']})
                 if self.path=='/api/freefall/control-mode':
                     if mobile:return self.send(403,{'error':'Desktop access required'})
                     mode=data.get('mode')
@@ -1659,13 +1677,15 @@ def serve(args,prepare,execute,server_factory,spoken):
     prepared=prepare(args)
     if getattr(args,'freefall',False):
         from jarvis_instance import InstanceLock
-        from engine import available_port
+        from engine import available_port, _probe_shared_server
         with InstanceLock(prepared[2]) as acquired:
             if not acquired:
                 print('Integrated JARVIS is already running. Close its terminal before restarting.',flush=True)
                 return 2
             old_port,old_ui=args.port,args.ui_port
-            args.port=available_port(args.port)
+            shared_key=os.environ.get('JARVIS_SHARED_API_KEY','').strip()
+            if not (shared_key and _probe_shared_server(args.port, shared_key)):
+                args.port=available_port(args.port)
             args.ui_port=available_port(args.ui_port)
             if args.port!=old_port:print(f'Model port {old_port} is busy. Using {args.port}.',flush=True)
             if args.ui_port!=old_ui:print(f'Dashboard port {old_ui} is busy. Using {args.ui_port}.',flush=True)
