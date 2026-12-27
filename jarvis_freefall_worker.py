@@ -54,6 +54,14 @@ async def run(request):
         if sample:emit('metrics',data=sample)
     OpenAICompatibleProvider.stream=reporting_stream
 
+    original_payload=OpenAICompatibleProvider.payload
+    def jarvis_payload(self,*args,**kwargs):
+        payload=original_payload(self,*args,**kwargs)
+        payload.setdefault('cache_prompt',True)
+        payload.setdefault('chat_template_kwargs',{'enable_thinking':False})
+        return payload
+    OpenAICompatibleProvider.payload=jarvis_payload
+
     original_prompt=brain_loop.system_prompt
     def jarvis_prompt(*args,**kwargs):
         return jarvis_system_prompt(original_prompt(*args,**kwargs),autonomous=request.get('autonomous') is True)
@@ -122,7 +130,7 @@ async def run(request):
             box = (int(display.x), int(display.y),
                    int(display.x + display.width_pt), int(display.y + display.height_pt))
             image = ImageGrab.grab(bbox=box, all_screens=True)
-            return downscale(image.convert("RGB"), max_edge)
+            return downscale(image if image.mode == "RGB" else image.convert("RGB"), max_edge)
 
     # The upstream Windows backend requires mss. Pillow is already installed
     # on this laptop and implements the same grab interface.

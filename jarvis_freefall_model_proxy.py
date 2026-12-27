@@ -1,5 +1,5 @@
 """Share the local model between Freefall turns and other JARVIS requests."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
@@ -65,6 +65,8 @@ def shared_freefall_model(api,cancel):
                         conn.connect()
                         if stopped.is_set():raise InterruptedError('Stopped')
                         conn.sock.settimeout(None)
+                        with suppress(OSError):
+                            conn.sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                         upstream[0]=conn.sock
                         conn.request('POST','/v1/chat/completions',body,headers={
                             'Authorization':'Bearer '+api.key,'Content-Type':'application/json'})

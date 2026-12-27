@@ -82,8 +82,10 @@ def route(text, history=()):
 def screen_image(edge=640):
     """Capture a single frame only for an explicit read-only screen question."""
     from PIL import Image, ImageGrab
-    image = ImageGrab.grab(all_screens=True).convert('RGB')
-    image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+    image = ImageGrab.grab(all_screens=True)
+    if image.mode != 'RGB':
+        image = image.convert('RGB')
+    image.thumbnail((edge, edge), Image.Resampling.BILINEAR)
     output = io.BytesIO()
     image.save(output, 'JPEG', quality=85)
     return 'data:image/jpeg;base64,' + base64.b64encode(output.getvalue()).decode('ascii')

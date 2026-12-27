@@ -77,6 +77,8 @@ def open_stream(req,timeout,on_delta):
     try:
         conn.connect()
         sock=conn.sock
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
         def abort():
             try:sock.shutdown(socket.SHUT_RDWR)
             except OSError:pass
