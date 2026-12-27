@@ -349,7 +349,28 @@ class FreefallMode:
                         hub.progress('model_metrics', row.get('data', {}))
                     elif kind == 'step' and hasattr(hub,'progress'):
                         phase=row.get('phase','monitoring');action=str(row.get('action','action'))[:60]
-                        label=str(row.get('text') or (('Working on ' if phase=='performing' else 'Checking screen after ')+action))[:80]
+                        _performing={
+                            'click':'Clicking on the screen','double':'Double-clicking on the screen',
+                            'move':'Moving the mouse','drag':'Dragging on the screen',
+                            'scroll':'Scrolling the page','type':'Typing text',
+                            'press':'Pressing a key','hold':'Holding a key or button',
+                            'release':'Releasing a key or button','open':'Opening an app or link',
+                            'wait':'Waiting for the screen to settle','done':'Finishing up',
+                            'screenshot':'Taking a screenshot',
+                        }
+                        _monitoring={
+                            'click':'Checking the screen after clicking','double':'Checking the screen after double-clicking',
+                            'move':'Checking the screen after moving the mouse','drag':'Checking the screen after dragging',
+                            'scroll':'Checking the screen after scrolling','type':'Checking the screen after typing',
+                            'press':'Checking the screen after pressing a key','hold':'Checking the screen after holding',
+                            'release':'Checking the screen after releasing','open':'Checking the screen after opening',
+                            'wait':'Checking the screen','done':'Verifying the result',
+                            'screenshot':'Checking the screenshot',
+                        }
+                        default_label=(_performing.get(action,'Working on '+action.replace('_',' '))
+                                       if phase=='performing'
+                                       else _monitoring.get(action,'Checking screen after '+action.replace('_',' ')))
+                        label=str(row.get('text') or default_label)[:80]
                         hub.progress('phase',{'name':label})
                         from jarvis_freefall_tasks import trace_event
                         trace_event(hub,job,phase,action)
