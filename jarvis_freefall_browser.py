@@ -11,11 +11,9 @@ import urllib.request
 import webbrowser
 
 from jarvis_freefall_conversation import clean_lead
+from jarvis_knowledge import KNOWN_URLS, SITE_SEARCH_PATTERNS, site_search_url
 
-SITES={'youtube':'https://www.youtube.com/','google':'https://www.google.com/',
-       'google maps':'https://www.google.com/maps/','maps':'https://www.google.com/maps/',
-       'chess':'https://www.chess.com/','github':'https://github.com/',
-       'lichess':'https://lichess.org/'}
+SITES={**KNOWN_URLS}
 
 _CURRENT_LOCATION=re.compile(r'^(?:my\s+)?(?:current\s+location|present\s+location|location|here|me)$',re.I)
 _PERSONAL_PLACE=re.compile(r'^(?:my\s+)?(?:home|house|work|office|place|apartment|condo|dorm|school)$',re.I)
@@ -103,9 +101,19 @@ def browser_request(text):
     def request(url,video=False):
         return {'url':url,'video':video,**({'browser':'chrome'} if chrome else {})}
     if re.search(r'\b(?:not|never|don.t|except|delete|send|install|download)\b',phrase):return None
+    search_match=re.fullmatch(
+        r'(?:open|go to|navigate to|launch)\s+(?:my\s+|the\s+)?(?:www\.)?([a-z0-9. ]+?)'
+        r'\s+and\s+(?:search|find|look\s+up)(?:\s+for)?\s+(.+)',phrase)
+    if search_match:
+        site_key=search_match[1].strip().removesuffix('.com').removesuffix('.org')
+        query=search_match[2].strip(' .!?')
+        if site_key in SITE_SEARCH_PATTERNS and query:
+            target_url=site_search_url(site_key,query)
+            if target_url:return request(target_url,False)
+    site_names='|'.join(re.escape(k) for k in sorted(KNOWN_URLS,key=len,reverse=True) if k not in ('x','docs','drive','sheets','maps','calendar','translate','teams'))
     match=re.fullmatch(r'(?:open|go to|navigate to|launch)\s+'
         r'(?:(?:a |the )?new (?:chrome |google |browser )?tab (?:in (?:chrome|google) )?and (?:go to|open)\s+)?'
-        r'(?:(?:my|the)\s+)?(?:www\.)?(youtube(?:\.com)?|google(?:\.com)?|chess(?:\.com)?|github(?:\.com)?|lichess(?:\.org)?)'
+        r'(?:(?:my|the)\s+)?(?:www\.)?(youtube(?:\.com)?|google(?:\.com)?|chess(?:\.com)?|github(?:\.com)?|lichess(?:\.org)?|'+site_names+')'
         r'(?:\s+and\s+(?:click (?:on )?(?:any|a|the first) video(?: and (?:start watching|play)(?: it)?)?|'
         r'(?:start watching|watch|play) (?:any|a|the first) video(?: and (?:watch|play)(?: it)?)?))?',phrase)
     if match:

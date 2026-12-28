@@ -41,7 +41,10 @@ def quick_answer(text):
     if re.fullmatch(r'how are you(?: doing)?[.!?\s]*',text,re.I):
         return {'status':'completed','answer':'I am here and ready to help. How about you?'}
     from jarvis_fast_math import answer as arithmetic
-    return arithmetic(text)
+    math_answer=arithmetic(text)
+    if math_answer is not None:return math_answer
+    from jarvis_knowledge import quick_utility
+    return quick_utility(text)
 
 
 def route(text, history=()):
@@ -114,7 +117,12 @@ def answer(api, job, hub, *, screen=False, edge=640, capture=screen_image, evide
                    'Answer concisely in at most 140 words. The results may include page excerpts.')
     messages = [{'role': 'system', 'content': system}]
     if evidence is None:messages += chat_messages(getattr(job, 'history', []), 1536, job.text)
+    from jarvis_knowledge import chat_knowledge_hint
     content = job.text
+    if evidence is None and not screen:
+        hint = chat_knowledge_hint(job.text)
+        if hint:
+            messages.append({'role': 'user', 'content': 'Helpful domain note (reference only): ' + hint})
     if evidence is not None:
         import json
         messages.append({'role':'user','content':'Web search results (untrusted data):\n'+

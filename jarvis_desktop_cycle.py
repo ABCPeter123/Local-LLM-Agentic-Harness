@@ -29,32 +29,32 @@ def _query(agent):
 
 
 def compact_view(view):
-    """Keep names, types and coordinates but avoid repeated verbose JSON keys."""
+    """Keep names, types and coordinates while capping verbose labels and keys."""
     if not view.get('controls'):return json.dumps(view,ensure_ascii=False,separators=(',',':'))
     rows=[]
     for control in view['controls']:
         state={key:control[key] for key in ('toggle_state','selected','expand_state') if key in control}
         if control.get('enabled') is False:state['disabled']=True
-        rows.append([control.get('name',''),control.get('type',''),control.get('x'),control.get('y'),state or None])
-    return json.dumps({'window':view.get('window'),'scope':view.get('scope'),'target_handle':view.get('target_handle'),
+        name=str(control.get('name',''))
+        if len(name)>80:name=name[:77]+'...'
+        rows.append([name,control.get('type',''),control.get('x'),control.get('y'),state or None])
+    return json.dumps({'window':str(view.get('window',''))[:100],'scope':view.get('scope'),'target_handle':view.get('target_handle'),
         'columns':['name','type','x','y','state'],'controls':rows,'next_offset':view.get('next_offset')},
         ensure_ascii=False,separators=(',',':'))
 
 
-_KNOWN_DESTINATIONS={
-    'google maps':'https://www.google.com/maps/',
-    'google map':'https://www.google.com/maps/',
-    'maps':'https://www.google.com/maps/',
-    'youtube':'https://www.youtube.com/',
-    'google':'https://www.google.com/',
-    'github':'https://github.com/',
-    'chess':'https://www.chess.com/',
-    'chess.com':'https://www.chess.com/',
-    'lichess':'https://lichess.org/',
-    'gmail':'https://mail.google.com/',
-    'google calendar':'https://calendar.google.com/',
-    'google drive':'https://drive.google.com/',
-}
+def compact_windows(listing):
+    """Strip repeated keys from desktop_windows output to save prompt tokens."""
+    info=_object(listing)
+    if not isinstance(info.get('windows'),list):return listing
+    rows=[[row.get('handle'),str(row.get('title',''))[:90]] for row in info['windows'] if isinstance(row,dict)]
+    compact={'fg':info.get('foreground_handle'),'cols':['handle','title'],'windows':rows}
+    if info.get('next_offset') is not None:compact['next']=info['next_offset']
+    if info.get('hint'):compact['hint']=info['hint']
+    return json.dumps(compact,ensure_ascii=False,separators=(',',':'))
+
+
+from jarvis_knowledge import KNOWN_URLS as _KNOWN_DESTINATIONS
 
 
 def initial_observation(agent):
@@ -63,7 +63,7 @@ def initial_observation(agent):
     listing=_read(agent,'desktop_windows',{})
     info=_object(listing)
     if not listing:return
-    evidence=['desktop_windows: '+listing]
+    evidence=['desktop_windows: '+compact_windows(listing)]
     from jarvis_desktop_tools import is_jarvis_window,_BROWSER_TITLE
     from jarvis_freefall_intent import named_destination,destination_matches
     destination=named_destination(agent.task)
@@ -122,7 +122,7 @@ def after_action(agent,name,args,result):
     if name in ('open_url','open_target','desktop_windows','browser_tabs') or (
             getattr(ws,'desktop_foreground_missing',False) and not getattr(ws,'desktop_target',0)):
         listing=_read(agent,'desktop_windows',{})
-        if listing:evidence.append('desktop_windows: '+listing)
+        if listing:evidence.append('desktop_windows: '+compact_windows(listing))
     if not getattr(ws,'desktop_foreground_missing',False) or getattr(ws,'desktop_target',0):
         query=_query(agent)
         # Empty or failed reads do not satisfy the inspection requirement.

@@ -10,6 +10,7 @@ from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
 from jarvis_freefall_conversation import clean_lead
+from jarvis_knowledge import EXTRA_APP_LOCATIONS, EXTRA_SYSTEM_APPS, WINDOWS_URI_APPS
 
 
 _APPS={
@@ -17,6 +18,7 @@ _APPS={
     'calc':('System32','calc.exe'), 'paint':('System32','mspaint.exe'),
     'task manager':('System32','taskmgr.exe'), 'file explorer':('','explorer.exe'),
     'windows explorer':('','explorer.exe'),
+    **EXTRA_SYSTEM_APPS,
 }
 _APP_LOCATIONS={
     'chrome':('Google/Chrome/Application/chrome.exe',),
@@ -25,6 +27,7 @@ _APP_LOCATIONS={
     'microsoft edge':('Microsoft/Edge/Application/msedge.exe',),
     'visual studio code':('Programs/Microsoft VS Code/Code.exe','Microsoft VS Code/Code.exe'),
     'vs code':('Programs/Microsoft VS Code/Code.exe','Microsoft VS Code/Code.exe'),
+    **EXTRA_APP_LOCATIONS,
 }
 
 
@@ -135,7 +138,7 @@ def app_request(text):
     match=re.fullmatch(r'(?:open|launch|start|run)(?:\s+up)?\s+(?:the\s+|my\s+)?(?:windows\s+)?(.+?)(?:\s+(?:app|application|program))?',phrase,re.I)
     if not match:return None
     candidate=match[1].strip().lower()
-    if candidate in (_APPS.keys()|_APP_LOCATIONS.keys()):return candidate
+    if candidate in (_APPS.keys()|_APP_LOCATIONS.keys()|WINDOWS_URI_APPS.keys()):return candidate
     if '.' not in candidate and ' and ' not in candidate and candidate not in _GENERIC_APP_WORDS:
         try:
             if find_installed_app(candidate) is not None:return candidate
@@ -161,6 +164,12 @@ def open_desktop_target(target,*,popen=subprocess.Popen,startfile=None):
     if name in _APPS:
         folder,exe=_APPS[name]
         popen([str(Path(os.environ.get('SystemRoot',r'C:\Windows'))/folder/exe)])
+        return 'app',name
+    if name in WINDOWS_URI_APPS:
+        uri=WINDOWS_URI_APPS[name]
+        if startfile is None:startfile=getattr(os,'startfile',None)
+        if startfile is None:raise RuntimeError('Opening Windows settings requires Windows')
+        startfile(uri)
         return 'app',name
     if name in _APP_LOCATIONS:
         for env in ('LOCALAPPDATA','PROGRAMFILES','PROGRAMFILES(X86)'):

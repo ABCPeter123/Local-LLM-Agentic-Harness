@@ -20,8 +20,12 @@ def conversational(task, history=()):
 
 def answer(api,task,history,on_event=None):
     from jarvis_chats import chat_messages
-    messages=[{'role':'system','content':'You are Jarvis, a helpful local assistant. Answer clearly and concisely.'}]
+    from jarvis_knowledge import CORE_CHAT_GUIDANCE, chat_knowledge_hint
+    messages=[{'role':'system','content':CORE_CHAT_GUIDANCE}]
     messages+=chat_messages(history,2048,task)
+    hint=chat_knowledge_hint(task)
+    if hint:
+        messages.append({'role':'user','content':'Helpful domain note (reference only): '+hint})
     messages.append({'role':'user','content':task})
     if on_event:on_event('model_start',{'turn':1})
     # Only this tool-free path streams text into the reply window. Agent drafts
