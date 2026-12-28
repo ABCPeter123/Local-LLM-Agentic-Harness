@@ -55,6 +55,7 @@ def named_destination(text):
     if not match:return ''
     name=match[1].strip(' .!?')
     name=re.sub(r'\s+(?:in|using|on) (?:my |the )?(?:browser|chrome|google chrome|edge|firefox)$','',name,flags=re.I)
+    name=re.sub(r'^(?:my|the)\s+','',name,flags=re.I)
     if (not 2<=len(name)<=70 or re.search(r'\b(?:my|this|that|current|the|a|an|file|folder|document|application|page|browser|tab|window|google search)\b',name,re.I)
             or re.search(r'[\\/@]',name)):return ''
     return name

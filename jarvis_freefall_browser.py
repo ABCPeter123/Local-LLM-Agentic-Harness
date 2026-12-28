@@ -13,8 +13,60 @@ import webbrowser
 from jarvis_freefall_conversation import clean_lead
 
 SITES={'youtube':'https://www.youtube.com/','google':'https://www.google.com/',
+       'google maps':'https://www.google.com/maps/','maps':'https://www.google.com/maps/',
        'chess':'https://www.chess.com/','github':'https://github.com/',
        'lichess':'https://lichess.org/'}
+
+_CURRENT_LOCATION=re.compile(r'^(?:my\s+)?(?:current\s+location|present\s+location|location|here|me)$',re.I)
+_PERSONAL_PLACE=re.compile(r'^(?:my\s+)?(?:home|house|work|office|place|apartment|condo|dorm|school)$',re.I)
+
+
+def _maps_dir_url(destination,origin=''):
+    params={'api':'1','destination':destination}
+    origin=origin.strip(' .!?')
+    if origin and not _CURRENT_LOCATION.fullmatch(origin):
+        if _PERSONAL_PLACE.fullmatch(origin):return None
+        params['origin']=origin
+    return 'https://www.google.com/maps/dir/?'+urllib.parse.urlencode(params)
+
+
+def google_maps_request(phrase):
+    """Build a direct Google Maps URL for open, search, or navigation requests."""
+    if not re.search(r'\bgoogle\s+maps?\b',phrase):return None
+    if re.search(r'\b(?:not|never|don.t|except|delete|send|install|download)\b',phrase):return None
+    # Strip trailing filler like "please" / "right now".
+    cleaned=re.sub(r'\s+(?:right now|now|for me)$','',phrase).strip(' .!?')
+    if re.fullmatch(r'(?:open|go to|navigate to|launch)\s+(?:my\s+|the\s+)?google\s+maps?',cleaned):
+        return {'url':SITES['google maps'],'video':False}
+    # Directions / navigation: "open/go on my google maps and navigate/directions/route [from X] to Y"
+    m=re.fullmatch(
+        r'(?:open|go to|navigate to|launch)\s+(?:my\s+|the\s+)?google\s+maps?'
+        r'(?:\s+and\s+(?:(?:navigate|get directions|set (?:a )?directions?|plot (?:the |a )?directions?|'
+        r'show (?:me )?(?:the )?(?:directions?|route)|find (?:the )?(?:directions?|route)|'
+        r'route|directions?)(?:\s+me)?))?'
+        r'(?:\s+from\s+(.+?))?\s+to\s+(.+)',cleaned)
+    if not m:
+        m=re.fullmatch(
+            r'(?:google\s+maps?\s+)?(?:navigate|directions?|route|get directions?)'
+            r'(?:\s+on\s+(?:my\s+)?google\s+maps?)?'
+            r'(?:\s+from\s+(.+?))?\s+to\s+(.+)',cleaned)
+    if m:
+        origin=(m[1] or '').strip(' .!?')
+        dest=(m[2] or '').strip(' .!?')
+        dest=re.sub(r'\s+(?:on|in|using)\s+(?:my\s+)?google\s+maps?$','',dest).strip(' .!?')
+        if not dest or _PERSONAL_PLACE.fullmatch(dest):return None
+        url=_maps_dir_url(dest,origin)
+        if url:return {'url':url,'video':False}
+        return None
+    # Place search: "open google maps and search/find <query>"
+    s=re.fullmatch(
+        r'(?:open|go to|navigate to|launch)\s+(?:my\s+|the\s+)?google\s+maps?'
+        r'\s+and\s+(?:search|find|look\s+up)(?:\s+for)?\s+(.+)',cleaned)
+    if s:
+        query=s[1].strip(' .!?')
+        if query:
+            return {'url':'https://www.google.com/maps/search/?'+urllib.parse.urlencode({'api':'1','query':query}),'video':False}
+    return None
 
 CHESS_COMPUTER_URL='https://www.chess.com/play/computer'
 
@@ -44,6 +96,10 @@ def browser_request(text):
     if chess:
         if chrome:chess['browser']='chrome'
         return chess
+    maps=google_maps_request(phrase)
+    if maps:
+        if chrome:maps['browser']='chrome'
+        return maps
     def request(url,video=False):
         return {'url':url,'video':video,**({'browser':'chrome'} if chrome else {})}
     if re.search(r'\b(?:not|never|don.t|except|delete|send|install|download)\b',phrase):return None

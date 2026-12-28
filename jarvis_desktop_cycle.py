@@ -41,6 +41,22 @@ def compact_view(view):
         ensure_ascii=False,separators=(',',':'))
 
 
+_KNOWN_DESTINATIONS={
+    'google maps':'https://www.google.com/maps/',
+    'google map':'https://www.google.com/maps/',
+    'maps':'https://www.google.com/maps/',
+    'youtube':'https://www.youtube.com/',
+    'google':'https://www.google.com/',
+    'github':'https://github.com/',
+    'chess':'https://www.chess.com/',
+    'chess.com':'https://www.chess.com/',
+    'lichess':'https://lichess.org/',
+    'gmail':'https://mail.google.com/',
+    'google calendar':'https://calendar.google.com/',
+    'google drive':'https://drive.google.com/',
+}
+
+
 def initial_observation(agent):
     """Discover real windows and a visible UI before the first generation."""
     if not getattr(agent,'inspect_existing_page',False):return
@@ -48,27 +64,43 @@ def initial_observation(agent):
     info=_object(listing)
     if not listing:return
     evidence=['desktop_windows: '+listing]
-    from jarvis_desktop_tools import is_jarvis_window
+    from jarvis_desktop_tools import is_jarvis_window,_BROWSER_TITLE
+    from jarvis_freefall_intent import named_destination,destination_matches
+    destination=named_destination(agent.task)
     foreground=next((row for row in info.get('windows',[]) if row.get('handle')==info.get('foreground_handle')),None)
-    foreground_is_jarvis=bool(foreground and is_jarvis_window(foreground.get('title')))
+    foreground_title=foreground.get('title','') if foreground else ''
+    foreground_is_jarvis=bool(foreground and is_jarvis_window(foreground_title))
     if foreground_is_jarvis and not getattr(agent.ws,'desktop_target',0):
         evidence.append('JARVIS is in the foreground. Use browser_tabs to select the requested existing tab, or open_url to navigate to the requested site. Do not interact with the JARVIS window.')
-    if (info.get('foreground_handle') and not foreground_is_jarvis) or getattr(agent.ws,'desktop_target',0):
+    # Check whether the foreground window is already the requested destination
+    # before querying unrelated UI controls (which wastes tokens and misleads
+    # the model into searching/typing into the wrong site such as YouTube).
+    mismatch=bool(destination and foreground_title and not foreground_is_jarvis and not destination_matches(destination,foreground_title))
+    if mismatch:
+        evidence.append(f'Requested destination: {destination}. Current window ({foreground_title}) does NOT match {destination}. '
+                        f'Do NOT search, click, or type into {foreground_title}. Navigate to or select {destination} first using open_url or browser_tabs.')
+        known_url=_KNOWN_DESTINATIONS.get(destination.casefold())
+        if known_url:
+            evidence.append(f'Known URL for {destination}: {known_url}')
+        elif getattr(agent.ws,'web',False) and _BROWSER_TITLE.search(foreground_title):
+            lookup=_read(agent,'web_search',{'query':destination+' official website'})
+            if lookup:evidence.append('Destination lookup (untrusted data): '+lookup[:2200])
+        agent.inspect_existing_page=False
+    elif (info.get('foreground_handle') and not foreground_is_jarvis) or getattr(agent.ws,'desktop_target',0):
         query=_query(agent)
         view=_object(query)
         if query:evidence.append('desktop_query: '+(compact_view(view) if view else query))
         if view.get('controls'):
             agent.inspect_existing_page=False
             agent.desktop_cycle_view=view
-        from jarvis_freefall_intent import named_destination,destination_matches
-        destination=named_destination(agent.task)
         title=view.get('window','')
         if destination and title and not destination_matches(destination,title):
             evidence.append('Requested destination: '+destination+'. Current window title does not establish that destination. '
                             'Navigate to or select the actual named application/site before interacting with it; a search results page is not the destination.')
-            # A browser is already open. Discover an unfamiliar site without asking Qwen to spend a turn on the lookup.
-            from jarvis_desktop_tools import _BROWSER_TITLE
-            if getattr(agent.ws,'web',False) and _BROWSER_TITLE.search(title):
+            known_url=_KNOWN_DESTINATIONS.get(destination.casefold())
+            if known_url:
+                evidence.append(f'Known URL for {destination}: {known_url}')
+            elif getattr(agent.ws,'web',False) and _BROWSER_TITLE.search(title):
                 lookup=_read(agent,'web_search',{'query':destination+' official website'})
                 if lookup:evidence.append('Destination lookup (untrusted data): '+lookup[:2200])
     # A real window inventory is enough to choose the next target when the

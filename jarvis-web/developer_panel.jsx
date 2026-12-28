@@ -21,8 +21,14 @@ const groups={
   System:e=>!['tool_start','tool_result','subagent_tool','model_start','model_metrics','subagent_model'].includes(e.kind)
 };
 function timeLabel(value){
-  if(typeof value!=='number')return '--:--:--';
-  return new Date(value*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  if(typeof value!=='number')return '--:--:--.---';
+  const d=new Date(value*1000);
+  const base=d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  return `${base}.${String(d.getMilliseconds()).padStart(3,'0')}`;
+}
+function durationLabel(ms){
+  if(typeof ms!=='number'||!Number.isFinite(ms)||ms<0)return '';
+  return ms>=1000?`${(ms/1000).toFixed(2)}s`:`${Math.round(ms)}ms`;
 }
 function resultSummary(value){
   if(!value)return 'Finished';
@@ -136,7 +142,9 @@ export function DeveloperPanel({state,act,api}){
         {visible.map(event=><article className={'dev-log-card '+event.kind.replace(/[^a-z_]/g,'')+(/^ERROR/i.test(String(event.data?.result||''))?' failed':'')} key={event.id}>
           <div className="dev-log-meta"><span className="dev-log-type">{names[event.kind]||event.kind.replaceAll('_',' ')}</span>
             {event.data?.name&&<span className="dev-log-tool">{tools[event.data.name]||event.data.name.replaceAll('_',' ')}</span>}
-            <time>{timeLabel(event.time)}</time></div>
+            {typeof event.data?.duration_ms==='number'&&<span className="dev-log-tool">{durationLabel(event.data.duration_ms)}</span>}
+            {typeof event.data?.elapsed_ms==='number'&&<span className="dev-log-tool">+{durationLabel(event.data.elapsed_ms)}</span>}
+            <time title={event.timestamp||''}>{timeLabel(event.time)}</time></div>
           <p className="dev-log-message">{eventText(event)}</p>
           {eventDetail(event)&&<details className="dev-raw"><summary>Technical details</summary><pre>{eventDetail(event)}</pre></details>}
         </article>)}

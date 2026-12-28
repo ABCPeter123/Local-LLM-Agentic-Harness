@@ -11,6 +11,7 @@ import threading
 import time
 import webbrowser
 from collections import deque
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit, unquote, quote
@@ -84,6 +85,8 @@ class Hub:
         self.preview=None;self.turn_tokens=0;self.session_tokens=0;self.session_total=0;self.speed_history=deque(maxlen=240);self.profile={};self.monitor=None
         self.visuals=deque(maxlen=12)
         self.chats=None;self.chat_id=None;self.chat_revision=0
+        self._tool_starts={}
+        self._task_started_mono=None
 
     def audio_diagnostic(self,kind,data):
         with self.lock:
@@ -128,7 +131,25 @@ class Hub:
     def event(self,kind,data=None):
         with self.lock:
             self.seq+=1
-            row={'id':self.seq,'kind':kind,'data':data or {},'time':time.time()}
+            now=time.time()
+            mono=time.monotonic()
+            payload=dict(data) if isinstance(data,dict) else {}
+            if kind=='user':
+                self._task_started_mono=mono
+                self._tool_starts.clear()
+            elif kind=='tool_start':
+                name=str(payload.get('name',''))
+                if name:self._tool_starts.setdefault(name,[]).append(mono)
+            elif kind=='tool_result':
+                name=str(payload.get('name',''))
+                stack=self._tool_starts.get(name)
+                if stack:
+                    payload.setdefault('duration_ms',round(max(0.0,mono-stack.pop())*1000,1))
+            if (self._task_started_mono is not None and
+                    kind in ('tool_start','tool_result','phase','answer','model_start','model_metrics')):
+                payload.setdefault('elapsed_ms',round(max(0.0,mono-self._task_started_mono)*1000,1))
+            ts=datetime.fromtimestamp(now).astimezone().isoformat(timespec='milliseconds')
+            row={'id':self.seq,'kind':kind,'data':payload,'time':now,'timestamp':ts}
             self.events.append(row)
             if self.operation_log and kind in ('user','answer','tool_start','tool_result','phase','notice',
                                               'subagent_start','subagent_done','subagent_model','subagent_tool'):
