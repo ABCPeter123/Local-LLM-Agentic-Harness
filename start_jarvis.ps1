@@ -32,15 +32,29 @@ $arguments = @((Join-Path $PSScriptRoot "jarvis.py"), "--workspace", $Workspace,
     "--root", $Root, "--allow-commands", "--allow-web", "--allow-system-read")
 if (-not $NoFreefall -and -not $Text) {
     New-Item -ItemType Directory -Force -Path $Data | Out-Null
+    $stateDir = Join-Path $Data "state"
     $cacheDir = Join-Path $Data "cache"
     $wsFull = [System.IO.Path]::GetFullPath($Workspace).TrimEnd('\', '/') + '\'
+    $stateFull = [System.IO.Path]::GetFullPath($stateDir).TrimEnd('\', '/') + '\'
     $cacheFull = [System.IO.Path]::GetFullPath($cacheDir).TrimEnd('\', '/') + '\'
+    # If launched from E:\workspace\jarvis-freefall itself, jarvis-data lives inside it;
+    # give JARVIS its own sibling workspace under jarvis-data\workspace so state & cache stay cleanly outside --workspace.
+    if ((-not $PSBoundParameters.ContainsKey("Workspace")) -and ($stateFull.StartsWith($wsFull, [System.StringComparison]::OrdinalIgnoreCase) -or $cacheFull.StartsWith($wsFull, [System.StringComparison]::OrdinalIgnoreCase))) {
+        $Workspace = Join-Path $Data "workspace"
+        New-Item -ItemType Directory -Force -Path $Workspace | Out-Null
+        $wsIdx = [Array]::IndexOf($arguments, "--workspace")
+        if ($wsIdx -ge 0 -and ($wsIdx + 1) -lt $arguments.Length) { $arguments[$wsIdx + 1] = $Workspace }
+        $wsFull = [System.IO.Path]::GetFullPath($Workspace).TrimEnd('\', '/') + '\'
+    }
     if ($cacheFull.StartsWith($wsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
         $localApp = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath("LocalApplicationData") }
         $cacheDir = Join-Path $localApp "jarvis-freefall\cache"
     }
-    $arguments += @("--freefall", "--state", (Join-Path $Data "state"),
-        "--ssd-cache-dir", $cacheDir)
+    if ($stateFull.StartsWith($wsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $localApp = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath("LocalApplicationData") }
+        $stateDir = Join-Path $localApp "jarvis-freefall\state"
+    }
+    $arguments += @("--freefall", "--state", $stateDir, "--ssd-cache-dir", $cacheDir)
 }
 if ($NoDashboard -and -not $Dashboard) { $arguments += "--no-open" }
 if ($Text) { $arguments += "--text" }
