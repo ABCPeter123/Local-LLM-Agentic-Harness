@@ -32,8 +32,15 @@ $arguments = @((Join-Path $PSScriptRoot "jarvis.py"), "--workspace", $Workspace,
     "--root", $Root, "--allow-commands", "--allow-web", "--allow-system-read")
 if (-not $NoFreefall -and -not $Text) {
     New-Item -ItemType Directory -Force -Path $Data | Out-Null
+    $cacheDir = Join-Path $Data "cache"
+    $wsFull = [System.IO.Path]::GetFullPath($Workspace).TrimEnd('\', '/') + '\'
+    $cacheFull = [System.IO.Path]::GetFullPath($cacheDir).TrimEnd('\', '/') + '\'
+    if ($cacheFull.StartsWith($wsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $localApp = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath("LocalApplicationData") }
+        $cacheDir = Join-Path $localApp "jarvis-freefall\cache"
+    }
     $arguments += @("--freefall", "--state", (Join-Path $Data "state"),
-        "--ssd-cache-dir", (Join-Path $Data "cache"))
+        "--ssd-cache-dir", $cacheDir)
 }
 if ($NoDashboard -and -not $Dashboard) { $arguments += "--no-open" }
 if ($Text) { $arguments += "--text" }
