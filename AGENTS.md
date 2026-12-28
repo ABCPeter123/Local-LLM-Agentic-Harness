@@ -46,7 +46,7 @@ guardrails), use `.\delegate.ps1` from `E:\workspace\jarvis-freefall`:
 .\delegate.ps1 chain --worker qwen --reviewer gemini --effort low --worker-mode read-only --task "<bounded task>"
 ```
 
-Audit logs (with secrets redacted) are written to `E:\workspace\jarvis-data\state\delegations`.
+Audit logs (with secrets redacted) are written to `E:\workspace\jarvis-freefall\jarvis-data\state\delegations`.
 High-cost reasoning efforts (`high`, `xhigh`, `max`, `ultra`) are blocked by default unless `--allow-high-cost` is explicitly passed.
 
 ### Orca automatic delegation rules
@@ -71,7 +71,7 @@ When delegating work inside an Orca terminal (`ORCA_TERMINAL_HANDLE` set):
 - For hands-free automatic prompt delivery and completion wakeup without manual terminal checks, use a natively supported worker (`antigravity` or `codex` with low effort).
 
 Before changing code, inspect the latest relevant logs under
-`E:\workspace\jarvis-data\state` and follow the failure evidence. Keep JARVIS
+`E:\workspace\jarvis-freefall\jarvis-data\state` and follow the failure evidence. Keep JARVIS
 and Freefall on the shared local model/runtime path. Avoid adding task-specific
 desktop tools when a general orchestration or verification improvement solves
 the problem.
@@ -119,7 +119,7 @@ python project_runner.py --workspace "E:\workspace" --manifest "E:\workspace\app
 - `project_runner.py` - Multi-task project management
 - `agent.py` - Core agent implementation
 
-Run from the **E:\workspace\jarvis-freefall** directory. Models and runtime are stored under **E:\workspace\jarvis-data**.
+Run from the **E:\workspace\jarvis-freefall** directory. Models and runtime are stored under **E:\workspace\jarvis-freefall\jarvis-data**.
 
 Always include the PowerShell commands to start JARVIS in the final response
 after project work.

@@ -10,7 +10,7 @@ Updated: 2026-12-25
 - User-facing mode and launch notes: [FREEFALL_INTEGRATION.md](FREEFALL_INTEGRATION.md)
 - Main JARVIS notes: [JARVIS.md](JARVIS.md)
 - CI workflow: `.github/workflows/verification.yml`
-- Local state and logs: `E:\workspace\jarvis-data\state`
+- Local state and logs: `E:\workspace\jarvis-freefall\jarvis-data\state`
 - Separate upstream Freefall checkout: `E:\freefall`, leave it untouched
 
 Use this repository as the source of truth. Do not move the workspace. Do not
@@ -59,7 +59,7 @@ The desired interaction is:
 | Shared inference/model lifecycle | `jarvis_inference.py`, `jarvis_freefall_model_proxy.py`, `jarvis_instance.py`, `jarvis_runtime_profile.py`, `start_jarvis.ps1` |
 | Voice input/output | `jarvis_live_audio.py`, `jarvis_audio_host.py`, `jarvis_parakeet.py`, `jarvis_speech_output.py`, `install_jarvis_parakeet.py` |
 | Floating overlay and browser UI | `jarvis_overlay_window.py`, `jarvis_response_overlay.py`, `jarvis-web/developer_panel.jsx`, `jarvis-web/orb_workspace.css`, generated `jarvis_react.js` and `jarvis_react.css` |
-| Logs and state | `jarvis_json_records.py`, `jarvis_milestones.py`, `jarvis_speed_log.py`, `jarvis_freefall_metrics.py`; runtime data lives outside the repo under `E:\workspace\jarvis-data\state` |
+| Logs and state | `jarvis_json_records.py`, `jarvis_milestones.py`, `jarvis_speed_log.py`, `jarvis_freefall_metrics.py`; runtime data lives outside the repo under `E:\workspace\jarvis-freefall\jarvis-data\state` |
 | Verification | `jarvis_ci.py`, `test_jarvis_toolkit.py`, `test_jarvis_freefall*.py`, `jarvis-web/freefall_theme.test.cjs`, `.github/workflows/verification.yml` |
 
 Read the focused source and tests before editing. The repository is large, so
@@ -137,7 +137,7 @@ Set-Location E:\workspace\jarvis-freefall
 .\start_jarvis.ps1
 ```
 
-The launcher defaults to shared data in `E:\workspace\jarvis-data`, uses the
+The launcher defaults to shared data in `E:\workspace\jarvis-freefall\jarvis-data`, uses the
 existing model/runtime under `E:\LocalAI`, and starts the dashboard and
 Freefall-capable voice path unless flags change that behavior. `-NoDashboard`
 suppresses opening a browser. Inspect `start_jarvis.ps1` before changing launch
@@ -145,9 +145,9 @@ settings.
 
 Useful current logs include:
 
-- `E:\workspace\jarvis-data\state\operations.jsonl`
-- `E:\workspace\jarvis-data\state\freefall\task-events.jsonl`
-- `E:\workspace\jarvis-data\state\freefall\action-events.jsonl`
+- `E:\workspace\jarvis-freefall\jarvis-data\state\operations.jsonl`
+- `E:\workspace\jarvis-freefall\jarvis-data\state\freefall\task-events.jsonl`
+- `E:\workspace\jarvis-freefall\jarvis-data\state\freefall\action-events.jsonl`
 
 Use the latest timestamped run. Establish what failed from the event sequence,
 tool arguments, results, and cancellation state. Do not infer success from the

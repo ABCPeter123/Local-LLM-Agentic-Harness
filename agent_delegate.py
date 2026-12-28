@@ -5,7 +5,7 @@ provider_unsupported prompt drops, zero interactive permission stalls) with:
 - Local Qwen serialization lock (prevents colliding on the single GPU slot)
 - Paid model/effort guardrails (defaults to low effort; blocks high/xhigh/max/ultra
   unless --allow-high-cost is explicitly passed)
-- Structured JSON results and redacted audit logs under E:\\workspace\\jarvis-data\\state\\delegations
+- Structured JSON results and redacted audit logs under E:\\workspace\\jarvis-freefall\\jarvis-data\\state\\delegations
 - Single-agent `run`, multi-agent `chain` (worker -> reviewer), and `doctor` checks.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_WORKSPACE = Path(r"E:\workspace\jarvis-freefall")
-DEFAULT_LOG_DIR = Path(r"E:\workspace\jarvis-data\state\delegations")
+DEFAULT_LOG_DIR = Path(__file__).resolve().parent / "jarvis-data" / "state" / "delegations"
 SANDBOX_LAUNCHER = Path(r"E:\workspace\orca-qwen-sandbox\start_shared_qwen.py")
 DEFAULT_QWEN_BASE_URL = "http://127.0.0.1:8081/v1"
 DEFAULT_QWEN_MODEL = "local-agent"

@@ -7,7 +7,7 @@ Start here for orientation, then read the linked source and recent logs for the 
 - Active checkout: `E:\workspace\jarvis-freefall`, branch observed: `jarvis-freefall-integration`. Check Git before editing. Do not move the workspace or modify `E:\freefall`.
 - JARVIS and Freefall are modes of one assistant and should share a single local Qwen runtime. Avoid competing model processes. Freefall is continuous conversation and desktop control; JARVIS uses the wake phrase in normal voice mode.
 - User wants fast Parakeet transcription, a transparent floating response window, microphone and speech controls, task progress, truthful action verification, and general desktop capabilities.
-- Inspect recent relevant state/logs in `E:\workspace\jarvis-data\state` before changing code. Never expose credentials or put runtime data in Git. See `AGENTS.md` for workflow and CI.
+- Inspect recent relevant state/logs in `E:\workspace\jarvis-freefall\jarvis-data\state` before changing code. Never expose credentials or put runtime data in Git. See `AGENTS.md` for workflow and CI.
 
 ## Task routing graph
 
@@ -19,7 +19,7 @@ Start here for orientation, then read the linked source and recent logs for the 
 | Desktop actions and verification | `jarvis_freefall_worker.py`, `jarvis_freefall_tools.py` | `jarvis_desktop.py`, `jarvis_desktop_tools.py`, `jarvis_desktop_semantic.py`, `jarvis_freefall_plan.py`, `verification_loop.py` |
 | Floating response and UI | `jarvis_response_overlay.py`, `jarvis_overlay_window.py` | `jarvis_react.js`, `jarvis_react.css`, `jarvis-web/`; check actual active UI before editing |
 | CI and checks | `jarvis_ci.py`, `AGENTS.md` | tests matching the `test_jarvis*.py` pattern, plus `test_orchestrator.py`, `test_project_graph.py`, and `test_agent_delegate.py` |
-| Multi-agent delegation | `delegate.ps1`, `agent_delegate.py` | 100% hands-free headless runner (`doctor`, `run`, `chain`) for `qwen` (local `127.0.0.1:8081`), `codex`, and `gemini` (`agy`), with Qwen slot lock, low-effort cost guard, and audit logs in `E:\workspace\jarvis-data\state\delegations` |
+| Multi-agent delegation | `delegate.ps1`, `agent_delegate.py` | 100% hands-free headless runner (`doctor`, `run`, `chain`) for `qwen` (local `127.0.0.1:8081`), `codex`, and `gemini` (`agy`), with Qwen slot lock, low-effort cost guard, and audit logs in `E:\workspace\jarvis-freefall\jarvis-data\state\delegations` |
 | Existing source dependency graph | `project_graph.py` | static Python and relative JS import edges; approximate, dynamic imports may be absent. `README.md` V7.4 describes its cache. |
 | Product behavior | `JARVIS.md`, `FREEFALL_INTEGRATION.md` | historical documentation; check current implementation and logs before relying on version-specific claims |
 

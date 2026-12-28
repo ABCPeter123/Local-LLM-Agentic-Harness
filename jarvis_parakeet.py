@@ -18,7 +18,8 @@ FILES={
 
 
 def home():
-    return Path(os.environ.get('JARVIS_PARAKEET_HOME',r'E:\workspace\jarvis-parakeet')).resolve()
+    default_home = Path(__file__).resolve().parent / 'jarvis-parakeet'
+    return Path(os.environ.get('JARVIS_PARAKEET_HOME', str(default_home))).resolve()
 
 
 def packages(root):

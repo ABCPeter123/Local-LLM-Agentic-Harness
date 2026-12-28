@@ -17,7 +17,7 @@ Before acting, read these files in order:
 4. `.github/workflows/verification.yml`
 
 Then inspect the current Git branch and working tree. Read the newest relevant
-runtime logs under `E:\workspace\jarvis-data\state`, especially
+runtime logs under `E:\workspace\jarvis-freefall\jarvis-data\state`, especially
 `operations.jsonl`, `freefall\task-events.jsonl`, and
 `freefall\action-events.jsonl`. Treat the handoff's commit and log references
 as a baseline. Check the live files and branch before relying on them.

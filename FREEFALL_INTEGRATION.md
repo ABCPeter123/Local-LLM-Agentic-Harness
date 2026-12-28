@@ -88,7 +88,7 @@ there. The original checkout remains untouched. The optional
 `JARVIS_FREEFALL_CHECKOUT` and `JARVIS_FREEFALL_PYTHON` environment variables
 can override the bundled source and worker interpreter.
 
-The launcher retains the existing `E:\workspace\jarvis-data` state directory
+The launcher retains the existing `E:\workspace\jarvis-freefall\jarvis-data` state directory
 to preserve conversation history. Override it with `-Data <directory>` if
 needed. Worker errors are recorded under `state\freefall`.
 

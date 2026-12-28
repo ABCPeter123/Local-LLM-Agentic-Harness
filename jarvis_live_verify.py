@@ -14,8 +14,8 @@ from jarvis_freefall_chat import answer
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('--root',type=Path,default=Path(r'E:\LocalAI'))
-    parser.add_argument('--cache',type=Path,default=Path(r'E:\workspace\jarvis-data\verification'))
+    parser.add_argument('--root',type=Path,default=Path(__file__).resolve().parent/'jarvis-data')
+    parser.add_argument('--cache',type=Path,default=Path(__file__).resolve().parent/'jarvis-data'/'verification')
     args=parser.parse_args()
     args.cache.mkdir(parents=True,exist_ok=True)
     os.environ['JARVIS_DATA_DIR']=str(args.cache)

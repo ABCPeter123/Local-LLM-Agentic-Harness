@@ -3,7 +3,7 @@ import contextlib, os, secrets, socket, subprocess, time, urllib.request
 from pathlib import Path
 import unified_local_ai as u
 from jarvis_acceleration import tuning, disk_options, slot_options, SlotCache, stage_model
-ROOT=Path(r'E:\workspace\jarvis-data')
+ROOT=Path(__file__).resolve().parent/'jarvis-data'
 EXE=Path('runtimes/pascalforge-v013-b13171/llama-server.exe')
 MODEL=Path('models/tournament/unsloth--Qwen3.5-4B-MTP-GGUF/Qwen3.5-4B-Q4_0.gguf')
 VISION_PROJECTOR=Path('models/ollama/blobs/sha256-e56a899b1540860385465756dd308c84417410b94dbc1c380adffd20a921ca60')

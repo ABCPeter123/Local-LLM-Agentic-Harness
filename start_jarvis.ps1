@@ -1,6 +1,6 @@
 param(
     [string]$Workspace = (Get-Location).Path,
-    [string]$Root = "E:\workspace\jarvis-data",
+    [string]$Root = (Join-Path $PSScriptRoot "jarvis-data"),
     [string]$Model = "",
     [switch]$K2,
     [Nullable[int]]$GpuLayers = $null,
@@ -14,7 +14,7 @@ param(
     [switch]$NoFreefall,
     [switch]$Dashboard,
     [switch]$NoDashboard,
-    [string]$Data = "E:\workspace\jarvis-data"
+    [string]$Data = (Join-Path $PSScriptRoot "jarvis-data")
 )
 $ErrorActionPreference = "Stop"
 Write-Host "JARVIS source: $PSScriptRoot"
