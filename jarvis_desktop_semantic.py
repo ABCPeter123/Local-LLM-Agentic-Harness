@@ -67,6 +67,20 @@ def _visible(window, name='', control_type='', exact=False,kinds=None):
             if row['type'] in ('TreeItem','ComboBox','MenuItem'):
                 try:row['expand_state']=int(child.get_expand_state())
                 except Exception:pass
+            if row['type'] in ('Edit','ComboBox'):
+                try:
+                    is_pw=bool(info.element.CurrentIsPassword)
+                except Exception:
+                    is_pw=True
+                if not is_pw:
+                    try:
+                        value=child.get_value()
+                        if isinstance(value,str):row['value']=value[:180]
+                    except Exception:
+                        try:
+                            value=child.iface_value.CurrentValue
+                            if isinstance(value,str):row['value']=value[:180]
+                        except Exception:pass
             yield child,row
         except Exception:
             continue

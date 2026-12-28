@@ -230,5 +230,106 @@ class AgenticTests(unittest.TestCase):
             self.assertIn('web_search',model.offered[1])
         finally:ws.db.close()
 
+    def test_google_maps_direct_and_single_segment_dir_guard(self):
+        from jarvis_freefall_browser import maps_dir_url_error
+        from jarvis_freefall_intent import desktop_intent
+        from jarvis_desktop_cycle import compact_view
+        req=browser_request('go on google maps and direct to 33 dunfield in toronto')
+        self.assertIsNotNone(req)
+        self.assertIn('api=1',req['url'])
+        self.assertIn('destination=33+dunfield+in+toronto',req['url'])
+        self.assertNotIn('origin=',req['url'])
+        self.assertTrue(desktop_intent('go on google maps and direct to 33 dunfield in toronto'))
+        bad='https://www.google.com/maps/dir/33+Dunfield+Ave,+Toronto,+ON'
+        err=maps_dir_url_error(bad)
+        self.assertIn('STARTING point',err)
+        self.assertIn('api=1&destination=',err)
+        self.assertEqual(maps_dir_url_error(req['url']),'')
+        self.assertEqual(maps_dir_url_error('https://www.google.com/maps/dir//33+Dunfield+Ave'),'')
+        self.assertEqual(maps_dir_url_error('https://www.google.com/maps/dir/Union+Station/CN+Tower'),'')
+        ws=JarvisWorkspace(self.root,self.state,True,desktop=True)
+        ws.freefall=True;ws.cancel=threading.Event()
+        try:
+            with patch('jarvis_freefall_browser.shared_browser') as sb:
+                out=ws.call('open_url',{'url':bad})
+                self.assertTrue(out.startswith('ERROR:'))
+                self.assertIn('destination=',out)
+                sb.assert_not_called()
+        finally:ws.db.close()
+        view=json.loads(compact_view({'window':'Google Maps','scope':'content','controls':[
+            {'name':'Choose starting point','type':'ComboBox','x':100,'y':100,'value':'33 Dunfield Ave'},
+            {'name':'Choose destination','type':'ComboBox','x':100,'y':150,'value':''}]}))
+        self.assertEqual(view['controls'][0][4]['value'],'33 Dunfield Ave')
+        self.assertEqual(view['controls'][1][4]['value'],'')
+        class MapsCorrectionModel:
+            def __init__(self):
+                self.calls=[]
+                self.turn=0
+            def request(self,*_a,**_kw):
+                self.turn+=1
+                if self.turn==1:
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'m1','type':'function',
+                        'function':{'name':'desktop_inspect','arguments':'{}'}}]},'finish_reason':'tool_calls'}]}
+                if self.turn==2:
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'m2','type':'function',
+                        'function':{'name':'desktop_action','arguments':json.dumps({'action':'click','x':100,'y':150})}}]},'finish_reason':'tool_calls'}]}
+                if self.turn==3:
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'m3','type':'function',
+                        'function':{'name':'desktop_inspect','arguments':'{}'}}]},'finish_reason':'tool_calls'}]}
+                return {'choices':[{'message':{'content':'Corrected destination to 33 Dunfield Ave and verified on screen.'},'finish_reason':'stop'}]}
+        ws2=JarvisWorkspace(self.root,self.state,True,web=True,desktop=True);ws2.freefall=True
+        ws2.cancel=threading.Event()
+        inspects=[
+            json.dumps({'window':'Google Maps','scope':'content','controls':[
+                {'name':'Choose starting point','type':'ComboBox','x':100,'y':100,'value':'33 Dunfield Ave'},
+                {'name':'Choose destination','type':'ComboBox','x':100,'y':150,'value':''}]}),
+            json.dumps({'ok':True}),
+            json.dumps({'window':'Google Maps','scope':'content','controls':[
+                {'name':'Choose starting point','type':'ComboBox','x':100,'y':100,'value':''},
+                {'name':'Choose destination','type':'ComboBox','x':100,'y':150,'value':'33 Dunfield Ave'}]}),
+        ]
+        try:
+            with patch.object(ws2,'_dispatch',side_effect=inspects) as disp:
+                model=MapsCorrectionModel()
+                agent=JarvisAgent(model,ws2,'Inspect Google Maps and fix the destination',self.state/'task_maps.json',6)
+                agent.inspect_existing_page=True
+                out=agent.run()
+            self.assertEqual(model.turn,4,out)
+            self.assertEqual(disp.call_count,3)
+            self.assertIn('33 Dunfield Ave',out['answer'])
+        finally:ws2.db.close()
+
+    def test_password_field_value_never_reaches_observation(self):
+        from types import SimpleNamespace
+        from jarvis_desktop_semantic import query
+        class FakeChild:
+            def __init__(self,name,ctype,is_pw,val,raise_pw=False):
+                self._name=name;self._ctype=ctype;self._is_pw=is_pw;self._val=val;self._raise_pw=raise_pw
+                self.element_info=SimpleNamespace(name=name,control_type=ctype,
+                    element=self)
+            @property
+            def CurrentIsPassword(self):
+                if self._raise_pw:raise RuntimeError('COM failure')
+                return self._is_pw
+            def is_visible(self):return True
+            def is_enabled(self):return True
+            def rectangle(self):return SimpleNamespace(left=10,top=10,right=110,bottom=40,width=lambda:100,height=lambda:30)
+            def get_value(self):return self._val
+        class FakeWindow:
+            def window_text(self):return 'Login'
+            def descendants(self):
+                return [
+                    FakeChild('Username','Edit',False,'alice'),
+                    FakeChild('Password','Edit',True,'super-secret-pw'),
+                    FakeChild('PIN','Edit',False,'9999',raise_pw=True),
+                ]
+        res=query(None,lambda _ui:FakeWindow())
+        names={r['name']:r for r in res['controls']}
+        self.assertEqual(names['Username'].get('value'),'alice')
+        self.assertNotIn('Password',names)
+        self.assertNotIn('PIN',names)
+        self.assertNotIn('super-secret-pw',json.dumps(res))
+        self.assertNotIn('9999',json.dumps(res))
+
 
 if __name__=='__main__':unittest.main()

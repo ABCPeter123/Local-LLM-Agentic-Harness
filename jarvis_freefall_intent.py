@@ -4,7 +4,7 @@ from jarvis_freefall_conversation import clean_lead
 
 _DEMO=re.compile(r'\b(?:demonstrate|show(?: me)?|try out|test|prove)\b.*\b(?:capabilities|abilities|what you can do|what you.re capable of|your tools)\b',re.I)
 _CONTINUE=re.compile(r'^(?:yes|yeah|yep|sure|ok(?:ay)?|go ahead|continue|keep going|try again|(?:just\s+)?(?:fucking\s+)?(?:do|run|execute|finish|complete)\s+(?:it|that|this|the (?:task|request|whole thing))|retry (?:the |my )?(?:last|previous) (?:prompt|task|request))(?:[,.!\s]+(?:stop asking.*|without asking.*|already|now|please))*[.!?\s]*$',re.I)
-_DESKTOP=re.compile(r'\b(?:screen|desktop|windows?|browser|chrome|edge|tabs?|mouse|cursor|keyboard|button|form|application page|on my google|on my laptop|on my computer|on the page|on this page)\b',re.I)
+_DESKTOP=re.compile(r'\b(?:screen|desktop|windows?|browser|chrome|edge|tabs?|mouse|cursor|keyboard|button|form|application page|google\s+maps?|on my google|on my laptop|on my computer|on the page|on this page)\b',re.I)
 _ACT=re.compile(r'^(?:open|launch|navigate|go to|go on|click|double.?click|right.?click|scroll|drag|press|type|fill|select|switch|close|focus|move|toggle|expand|collapse|maximize|minimize|restore|play|submit|enter|show me|bring up|pull up|take me|get me)\b',re.I)
 _PROMISE=re.compile(r'\b(?:would you like|shall i|should i|can i proceed|let me know|i (?:can|will|am going to)|let.s begin|i am now)\b',re.I)
 
@@ -22,7 +22,7 @@ def desktop_intent(text):
     if _DESKTOP.search(phrase):
         # Pure informational questions still use the read-only screen route.
         return bool(_ACT.search(phrase) or re.search(r'\b(?:fill|enter|click|select|open|navigate|switch|type|apply|submit)\b',phrase,re.I))
-    if named_destination(phrase) and re.search(r'\b(?:and(?: then)?|then|after that)\s+(?:plot|click|play|type|enter|scroll|select|fill|submit|drag|toggle|expand|collapse|press|search|find|get|check|navigate)\b',phrase,re.I):
+    if named_destination(phrase) and re.search(r'\b(?:and(?: then)?|then|after that)\s+(?:plot|direct|guide|take|click|play|type|enter|scroll|select|fill|submit|drag|toggle|expand|collapse|press|search|find|get|check|navigate)\b',phrase,re.I):
         return True
     return bool(_ACT.search(phrase) and re.search(r'\b(?:it|that|this|there|the first|the second|the next)\b',phrase,re.I))
 

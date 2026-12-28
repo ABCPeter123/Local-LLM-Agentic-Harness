@@ -28,25 +28,55 @@ def _maps_dir_url(destination,origin=''):
     return 'https://www.google.com/maps/dir/?'+urllib.parse.urlencode(params)
 
 
+def maps_dir_url_error(url):
+    """Detect the Google Maps /maps/dir/<place> bug that fills origin instead of destination."""
+    parsed=urllib.parse.urlsplit(str(url or ''))
+    host=(parsed.hostname or '').lower()
+    if not re.search(r'(?:^|\.)(?:google\.[a-z.]+|maps\.google\.[a-z.]+)$',host):
+        return ''
+    path=parsed.path or ''
+    if not re.match(r'^/maps/dir/',path,re.I):
+        return ''
+    params=urllib.parse.parse_qs(parsed.query)
+    if params.get('destination'):
+        return ''
+    tail=path[len('/maps/dir/'):]
+    if not tail or tail.startswith('/'):
+        return ''
+    segments=[seg for seg in tail.split('/') if seg]
+    if len(segments)==1:
+        place=urllib.parse.unquote_plus(segments[0])
+        return (
+            'Google Maps /maps/dir/<place> puts the address in the STARTING point (origin) '
+            'and leaves the ending point (destination) empty. '
+            f'To set "{place}" as the destination (defaulting start to current location), '
+            'use https://www.google.com/maps/dir/?api=1&destination='
+            +urllib.parse.quote_plus(place)
+            +' (add &origin=<URL_ENCODED> only if the user gave a starting point).'
+        )
+    return ''
+
+
 def google_maps_request(phrase):
     """Build a direct Google Maps URL for open, search, or navigation requests."""
     if not re.search(r'\bgoogle\s+maps?\b',phrase):return None
     if re.search(r'\b(?:not|never|don.t|except|delete|send|install|download)\b',phrase):return None
     # Strip trailing filler like "please" / "right now".
     cleaned=re.sub(r'\s+(?:right now|now|for me)$','',phrase).strip(' .!?')
-    if re.fullmatch(r'(?:open|go to|navigate to|launch)\s+(?:my\s+|the\s+)?google\s+maps?',cleaned):
+    if re.fullmatch(r'(?:open|go to|go on|navigate to|launch)\s+(?:my\s+|the\s+)?google\s+maps?',cleaned):
         return {'url':SITES['google maps'],'video':False}
-    # Directions / navigation: "open/go on my google maps and navigate/directions/route [from X] to Y"
+    # Directions / navigation: "open/go on my google maps and navigate/direct/directions/route [from X] to Y"
     m=re.fullmatch(
-        r'(?:open|go to|navigate to|launch)\s+(?:my\s+|the\s+)?google\s+maps?'
-        r'(?:\s+and\s+(?:(?:navigate|get directions|set (?:a )?directions?|plot (?:the |a )?directions?|'
-        r'show (?:me )?(?:the )?(?:directions?|route)|find (?:the )?(?:directions?|route)|'
-        r'route|directions?)(?:\s+me)?))?'
+        r'(?:open|go to|go on|navigate to|launch)\s+(?:my\s+|the\s+)?google\s+maps?'
+        r'(?:\s+and\s+(?:(?:navigate|direct|guide|take|get(?:\s+me)?\s+directions?|give(?:\s+me)?\s+directions?|'
+        r'set (?:a )?directions?|plot (?:the |a )?directions?|'
+        r'show (?:me )?(?:how to get|the directions?|directions?|the route|route)|'
+        r'find (?:the )?(?:directions?|route)|route|directions?)(?:\s+me)?))?'
         r'(?:\s+from\s+(.+?))?\s+to\s+(.+)',cleaned)
     if not m:
         m=re.fullmatch(
-            r'(?:google\s+maps?\s+)?(?:navigate|directions?|route|get directions?)'
-            r'(?:\s+on\s+(?:my\s+)?google\s+maps?)?'
+            r'(?:google\s+maps?\s+)?(?:navigate|direct|guide|take|directions?|route|get(?:\s+me)?\s+directions?|give(?:\s+me)?\s+directions?)'
+            r'(?:\s+me)?(?:\s+on\s+(?:my\s+)?google\s+maps?)?'
             r'(?:\s+from\s+(.+?))?\s+to\s+(.+)',cleaned)
     if m:
         origin=(m[1] or '').strip(' .!?')
@@ -58,7 +88,7 @@ def google_maps_request(phrase):
         return None
     # Place search: "open google maps and search/find <query>"
     s=re.fullmatch(
-        r'(?:open|go to|navigate to|launch)\s+(?:my\s+|the\s+)?google\s+maps?'
+        r'(?:open|go to|go on|navigate to|launch)\s+(?:my\s+|the\s+)?google\s+maps?'
         r'\s+and\s+(?:search|find|look\s+up)(?:\s+for)?\s+(.+)',cleaned)
     if s:
         query=s[1].strip(' .!?')

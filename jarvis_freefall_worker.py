@@ -100,9 +100,12 @@ async def run(request):
         if self.killswitch.stopped:
             res.error='Stopped by kill switch';return res
         try:
+            from jarvis_freefall_browser import maps_dir_url_error
             from jarvis_freefall_tools import open_desktop_target
             target=cmd.args['text']
             if target.lower().startswith(('http://','https://')):
+                maps_err=maps_dir_url_error(target)
+                if maps_err:raise ValueError(maps_err)
                 if target in opened_urls:raise ValueError('URL already opened. Use the existing tab.')
                 if browser_used.is_set():
                     import jarvis_desktop

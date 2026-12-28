@@ -23,7 +23,8 @@ CORE_REASONING_RULES = (
     'desktop_fill_fields for forms, calculate for math, read_files/search for code). '
     '(3) Never repeat an identical read or failing call; after one failed attempt or noisy result, switch strategy, broaden the query, or inspect state. '
     '(4) If a personal anchor ("home", "work", account, file) is missing, check recall once or ask concisely—never guess or invent values. '
-    '(5) Verify the actual outcome against every part of the request and report only observed results.'
+    '(5) Verify the actual outcome (window title, field values, visible controls) against every part of the request; '
+    'if anything is wrong, empty, misplaced, or contradictory, diagnose the exact issue and fix it with another tool before reporting completion.'
 )
 
 CORE_CHAT_GUIDANCE = (
@@ -240,8 +241,10 @@ PLAYBOOKS = (
         'maps_directions',
         re.compile(r'\b(?:google\s+maps?|directions?|route|navigate|distance|drive|walking|transit|commute|address|nearby)\b', re.I),
         'Maps/directions: Open Google Maps directly with open_url using '
-        'https://www.google.com/maps/dir/?api=1&destination=<URL_ENCODED> (add &origin=<URL_ENCODED> if given) '
+        'https://www.google.com/maps/dir/?api=1&destination=<URL_ENCODED> (omit origin if not given; add &origin=<URL_ENCODED> only if given) '
         'or https://www.google.com/maps/search/?api=1&query=<URL_ENCODED>. '
+        'NEVER use path form /maps/dir/<place> because it puts <place> in the starting point and leaves destination empty. '
+        'After opening, verify the starting-point vs destination field values with desktop_query; if wrong, fix with open_url or desktop_fill_fields/desktop_action. '
         'Never type directions into YouTube or another unrelated tab. If origin/destination is "home" or "work", check recall or ask.',
     ),
     (

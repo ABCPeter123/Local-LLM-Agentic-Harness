@@ -563,7 +563,7 @@ class Agent:
                         events=getattr(self,'action_results',{})
                         gap=action_gap(self.task,events,self.answer)
                         if getattr(self.ws,'desktop_needs_check',False):
-                            gap='Inspect the last action using desktop_query, desktop_read_text, desktop_wait, desktop_inspect or desktop_look.'
+                            gap='Inspect the last action using desktop_query (preferred for exact labels and input field values), desktop_read_text, desktop_wait, desktop_inspect, or desktop_look.'
                         if gap:
                             evidence=(getattr(self.ws,'desktop_revision',0),tuple(sorted(events.items())))
                             if evidence==getattr(self,'last_missing_evidence',None) or any(
@@ -574,9 +574,11 @@ class Agent:
                                 self.status='incomplete';self.answer=self.blocked_reason
                                 self.save();break
                             self.last_missing_evidence=evidence
-                            self.groups.append([{'role':'user','content':gap+' Review the full original request and complete all outstanding steps. Continue the current task with a tool now. '
-                                'Use the existing page. Do not repeat a successful action or give the user instructions. '
-                                'Inspect the outcome. If blocked, identify the specific blocker.'}])
+                            self.groups.append([{'role':'user','content':gap+' Compare the observed window title, field values, and visible controls against every part of the original request. '
+                                'If anything is wrong, empty, misplaced, or contradictory (even if an earlier tool appeared to run), diagnose the specific issue and fix it using a tool now '
+                                '(open_url, desktop_control, desktop_fill_fields, desktop_action, or desktop_wait). '
+                                'Use the existing page. Do not repeat a successful action, trust garbled vision text, or give the user instructions. '
+                                'If blocked, identify the specific blocker.'}])
                             if getattr(self,'on_event',None):self.on_event('phase',{'name':'Checking unfinished work'})
                             self.save();continue
                     if getattr(self,'require_changes',False) and not self.workspace_work_done():
