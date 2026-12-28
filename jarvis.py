@@ -121,7 +121,8 @@ class JarvisAgent(Agent):
             if getattr(ws,'freefall',False) and demonstration(task):
                 groups=list(dict.fromkeys([*groups,'system','source','utility']))
             if getattr(ws,'freefall',False) and re.search(r'\b(open|play|click|type|navigate|browser|tab|page|go to|go on|fill|form|application|switch|select|drag|scroll|close|launch|press|focus|window|toggle|expand|collapse)\b',task,re.I):
-                groups=list(dict.fromkeys([*groups,'desktop','web']))
+                extra=['desktop','system'] if re.search(r'\b(?:app|application|program)\b',task,re.I) else ['desktop','web']
+                groups=list(dict.fromkeys([*groups,*extra]))
             self.tools=select_tools(self.tools,groups,TOOL_GROUPS)
         self.tools.append(extras[-1])
         self.prefix[0]={'role':'system','content':(CODING_SYSTEM if self.require_changes else SYSTEM)+' Current local date: '+
@@ -476,8 +477,8 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                 'desktop and web tools. For novel local tasks, use authorized scripts via run_project or '
                 'run_command. If a real obstacle prevents completion, report what was done and the obstacle. '
                 'Use open_url for websites and reuse '
-                'the existing browser tab. Prefer desktop_query and desktop_read_text for fast screenshot-free '
-                'observation, desktop_control for named buttons, menus and selections, and desktop_wait for loading. '
+                'the existing browser tab. To open a local desktop app, call open_target with the app name (or find_installed first); never use web_search to open a local app. Prefer desktop_query and desktop_read_text for fast screenshot-free '
+                'observation, desktop_control for named buttons, menus and selections (use op "invoke" for buttons or "select" for tabs/list items), and desktop_wait for loading. '
                 'Use desktop_windows to locate apps. If foreground is unavailable, call desktop_windows with the observed app handle and op target; '
                 'then desktop_query, desktop_control, desktop_read_text and desktop_fill_fields operate on that window. '
                 'Never select an unrelated browser tab. Use desktop_inspect or desktop_look '

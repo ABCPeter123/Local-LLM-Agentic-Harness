@@ -22,6 +22,8 @@ def desktop_intent(text):
     if _DESKTOP.search(phrase):
         # Pure informational questions still use the read-only screen route.
         return bool(_ACT.search(phrase) or re.search(r'\b(?:fill|enter|click|select|open|navigate|switch|type|apply|submit)\b',phrase,re.I))
+    if named_destination(phrase) and re.search(r'\b(?:and(?: then)?|then|after that)\s+(?:plot|click|play|type|enter|scroll|select|fill|submit|drag|toggle|expand|collapse|press|search|find|get|check|navigate)\b',phrase,re.I):
+        return True
     return bool(_ACT.search(phrase) and re.search(r'\b(?:it|that|this|there|the first|the second|the next)\b',phrase,re.I))
 
 def resolve_continuation(text,history):

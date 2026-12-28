@@ -28,10 +28,119 @@ _APP_LOCATIONS={
 }
 
 
+_SKIP_EXE=re.compile(r'(?:uninst|uninstall|setup|update|updater|crash|helper|reporter|elevat|repair|modify|remove|maint)',re.I)
+_PLAIN_APP=re.compile(r'^[^\\/:&|;<>`$"\']+$')
+_GENERIC_APP_WORDS={'browser','file','folder','page','tab','window','website','link','document','email','mail','url'}
+
+
+def _norm_app(value):
+    return re.sub(r'[\s._-]+','',str(value or '').casefold())
+
+
+def find_installed_app(target, *, shortcut_dirs=None, program_dirs=None, check_registry=None):
+    """Find an installed Windows desktop app by Start Menu shortcut, App Paths, or install folder."""
+    raw=str(target or '').strip().strip('"')
+    if not raw or not _PLAIN_APP.fullmatch(raw):return None
+    norm=_norm_app(raw)
+    if len(norm)<2:return None
+    if os.name!='nt' and shortcut_dirs is None and program_dirs is None:return None
+    if shortcut_dirs is None:
+        shortcut_dirs=[p for p in (
+            Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs' if os.environ.get('APPDATA') else None,
+            Path(os.environ['PROGRAMDATA'])/'Microsoft/Windows/Start Menu/Programs' if os.environ.get('PROGRAMDATA') else None,
+            Path(os.environ['USERPROFILE'])/'Desktop' if os.environ.get('USERPROFILE') else None,
+            Path(os.environ['PUBLIC'])/'Desktop' if os.environ.get('PUBLIC') else None,
+        ) if p is not None]
+    partials=[]
+    seen_paths=set()
+    def _add_partial(kind,path_str):
+        norm_p=os.path.normcase(os.path.abspath(path_str))
+        if norm_p not in seen_paths:
+            seen_paths.add(norm_p)
+            partials.append((kind,path_str))
+    for base in shortcut_dirs:
+        if not base.is_dir():continue
+        try:
+            for root,_,files in os.walk(base):
+                for file in files:
+                    p=Path(root)/file
+                    if p.suffix.lower() not in ('.lnk','.url','.appref-ms'):continue
+                    if _SKIP_EXE.search(p.stem):continue
+                    stem=_norm_app(p.stem)
+                    if stem==norm:return 'shortcut',str(p)
+                    if norm in stem:_add_partial('shortcut',str(p))
+        except OSError:continue
+    if check_registry is None:check_registry=(os.name=='nt')
+    if check_registry:
+        try:
+            import winreg
+            for hive in (winreg.HKEY_CURRENT_USER,winreg.HKEY_LOCAL_MACHINE):
+                for sub in (r'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths',
+                            r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths'):
+                    try:key=winreg.OpenKey(hive,sub)
+                    except OSError:continue
+                    with key:
+                        idx=0
+                        while True:
+                            try:name=winreg.EnumKey(key,idx);idx+=1
+                            except OSError:break
+                            if _SKIP_EXE.search(Path(name).stem):continue
+                            stem=_norm_app(Path(name).stem)
+                            if stem!=norm and norm not in stem:continue
+                            try:
+                                with winreg.OpenKey(key,name) as appkey:
+                                    exe,_=winreg.QueryValueEx(appkey,'')
+                            except OSError:continue
+                            exe_path=Path(str(exe).strip().strip('"'))
+                            if exe_path.is_file() and exe_path.suffix.lower()=='.exe':
+                                if _SKIP_EXE.search(exe_path.stem):continue
+                                if stem==norm:return 'exe',str(exe_path)
+                                _add_partial('exe',str(exe_path))
+        except ImportError:pass
+    if program_dirs is None:
+        program_dirs=[p for p in (
+            Path(os.environ['LOCALAPPDATA'])/'Programs' if os.environ.get('LOCALAPPDATA') else None,
+            Path(os.environ['LOCALAPPDATA']) if os.environ.get('LOCALAPPDATA') else None,
+            Path(os.environ['PROGRAMFILES']) if os.environ.get('PROGRAMFILES') else None,
+            Path(os.environ['PROGRAMFILES(X86)']) if os.environ.get('PROGRAMFILES(X86)') else None,
+        ) if p is not None]
+    for base in program_dirs:
+        if not base.is_dir():continue
+        stack=[(base,0)]
+        while stack:
+            folder,depth=stack.pop()
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        p=Path(entry.path)
+                        if entry.is_file(follow_symlinks=False) and p.suffix.lower()=='.exe':
+                            if _SKIP_EXE.search(p.stem):continue
+                            stem=_norm_app(p.stem)
+                            if stem==norm:return 'exe',str(p)
+                            if depth>0 and norm in _norm_app(folder.name):
+                                _add_partial('exe',str(p))
+                        elif entry.is_dir(follow_symlinks=False) and depth<2:
+                            if entry.name.startswith('.') or entry.name.lower() in ('windows','microsoft','common files'):continue
+                            stack.append((p,depth+1))
+            except OSError:continue
+    if len(partials)==1:return partials[0]
+    if len(partials)>1:
+        names=', '.join(Path(p).name for _,p in partials[:5])
+        raise ValueError(f'Ambiguous app target {raw!r}; multiple matches: {names}')
+    return None
+
+
 def app_request(text):
     phrase=clean_lead(text).strip(' .!?')
-    match=re.fullmatch(r'(?:open|launch|start|run) (?:the |my )?(?:windows )?(.+)',phrase,re.I)
-    if match and match[1].lower() in (_APPS.keys()|_APP_LOCATIONS.keys()):return match[1].lower()
+    match=re.fullmatch(r'(?:open|launch|start|run)(?:\s+up)?\s+(?:the\s+|my\s+)?(?:windows\s+)?(.+?)(?:\s+(?:app|application|program))?',phrase,re.I)
+    if not match:return None
+    candidate=match[1].strip().lower()
+    if candidate in (_APPS.keys()|_APP_LOCATIONS.keys()):return candidate
+    if '.' not in candidate and ' and ' not in candidate and candidate not in _GENERIC_APP_WORDS:
+        try:
+            if find_installed_app(candidate) is not None:return candidate
+        except ValueError:
+            return candidate
     return None
 
 
@@ -67,11 +176,21 @@ def open_desktop_target(target,*,popen=subprocess.Popen,startfile=None):
         kind='url'
     else:
         path=Path(target)
-        if not path.is_absolute() or not path.exists():raise ValueError('Unknown app or folder: '+target)
-        if path.is_dir():kind='folder'
-        elif path.is_file() and path.suffix.lower()=='.exe':
-            popen([str(path)]);return 'app',path.stem
-        else:raise ValueError('Only apps, folders and web links can be opened')
+        if path.is_absolute() and path.exists():
+            if path.is_dir():kind='folder'
+            elif path.is_file() and path.suffix.lower()=='.exe':
+                popen([str(path)]);return 'app',path.stem
+            else:raise ValueError('Only apps, folders and web links can be opened')
+        else:
+            installed=find_installed_app(target)
+            if installed is not None:
+                found_kind,found_path=installed
+                if found_kind=='exe':
+                    popen([found_path]);return 'app',Path(found_path).stem.lower()
+                if startfile is None:startfile=getattr(os,'startfile',None)
+                if startfile is None:raise RuntimeError('Opening this target requires Windows')
+                startfile(found_path);return 'app',Path(found_path).stem.lower()
+            raise ValueError('Unknown app or folder: '+target)
     if startfile is None:startfile=getattr(os,'startfile',None)
     if startfile is None:raise RuntimeError('Opening this target requires Windows')
     startfile(target)

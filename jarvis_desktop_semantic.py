@@ -16,6 +16,32 @@ def page(rows, offset=0, limit=20, budget=2200):
     return result, end if end<len(rows) else None
 
 
+_TYPE_ALIASES={
+    'input':{'edit','combobox'},
+    'textbox':{'edit','combobox'},
+    'text_box':{'edit','combobox'},
+    'textfield':{'edit','combobox'},
+    'text field':{'edit','combobox'},
+    'textarea':{'edit'},
+    'searchbox':{'edit','combobox'},
+    'link':{'hyperlink'},
+    'a':{'hyperlink'},
+    'dropdown':{'combobox'},
+    'select':{'combobox'},
+    'tab':{'tabitem'},
+    'radio':{'radiobutton'},
+    'checkbox':{'checkbox'},
+    'menu':{'menuitem','menu'},
+}
+
+
+def _type_matches(kind, control_type):
+    if not control_type:return True
+    wanted=control_type.strip().casefold()
+    allowed=_TYPE_ALIASES.get(wanted,{wanted})
+    return kind.casefold() in allowed
+
+
 def _visible(window, name='', control_type='', exact=False,kinds=None):
     """Return only non-password, visible controls, including disabled controls."""
     for child in window.descendants():
@@ -24,7 +50,7 @@ def _visible(window, name='', control_type='', exact=False,kinds=None):
             # Reject unrelated controls before expensive visibility/geometry COM calls.
             label=str(info.name or '');kind=str(info.control_type)
             if kinds is not None and kind not in kinds:continue
-            if control_type and kind.casefold()!=control_type.casefold():continue
+            if not _type_matches(kind,control_type):continue
             if name and (label!=name if exact else name.casefold() not in label.casefold()):continue
             if info.element.CurrentIsPassword or not child.is_visible():continue
             rect=child.rectangle()
@@ -74,7 +100,7 @@ def query(ui, foreground, name='', control_type='', offset=0, limit=20, scope='w
     for _,row in _visible(root,name,control_type):
         if not row['name'] and not control_type:continue
         if name.casefold() not in row['name'].casefold():continue
-        if control_type and row['type'].casefold()!=control_type.casefold():continue
+        if not _type_matches(row['type'],control_type):continue
         # Long text can be read in chunks by desktop_read_text.
         row['name']=row['name'][:180]
         rows.append(row)
@@ -108,13 +134,15 @@ def _one(window, name, control_type):
     if not isinstance(name,str) or not name.strip() or not isinstance(control_type,str) or not control_type:
         raise ValueError('Provide an exact name and control type from desktop_query')
     matches=[child for child,row in _visible(window,name,control_type,exact=True) if
-             row['name']==name and row['type']==control_type and row['enabled']]
+             row['name']==name and _type_matches(row['type'],control_type) and row['enabled']]
     if len(matches)!=1:raise ValueError('Control missing or ambiguous. Query again or use inspected coordinates.')
     return matches[0]
 
 
 def control(ui, foreground, name, control_type, op):
     """Use semantic UIA patterns, not guessed screen coordinates."""
+    if op in ('click','press'):
+        op='select' if str(control_type).strip().casefold() in ('tabitem','listitem','radiobutton','treeitem','tab') else 'invoke'
     if op not in ('invoke','select','toggle','check','uncheck','expand','collapse','focus'):
         raise ValueError('Unknown accessible control operation')
     window=foreground(ui)
@@ -125,7 +153,14 @@ def control(ui, foreground, name, control_type, op):
         import re
         if re.search(r'\b(?:new|open(?: a)?) (?:tab|window)\b',name,re.I):
             raise ValueError('Use open_url to navigate instead of repeatedly creating tabs.')
-        child.invoke()
+        try:child.invoke()
+        except Exception:
+            try:
+                rect=child.rectangle()
+                coords=f' at x={(rect.left+rect.right)//2}, y={(rect.top+rect.bottom)//2}'
+            except Exception:
+                coords=''
+            raise ValueError(f'Control does not support invoke; use desktop_action click{coords}.') from None
     elif op=='focus':child.set_focus()
     elif op in ('toggle','check','uncheck'):
         pattern=child.iface_toggle
@@ -197,7 +232,7 @@ def wait_for(ui, foreground, name, control_type='', seconds=8):
     while True:
         window=foreground(ui)
         for _,row in _visible(window,name,control_type):
-            if name.casefold() in row['name'].casefold() and (not control_type or row['type']==control_type):
+            if name.casefold() in row['name'].casefold() and _type_matches(row['type'],control_type):
                 row['name']=row['name'][:180]
                 return {'found':True,'window':window.window_text()[:150],'control':row}
         if time.monotonic()>=deadline:raise ValueError('Expected control did not appear; inspect the current window')

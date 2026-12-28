@@ -411,7 +411,7 @@ def snapshot():
     # starting the desktop automation environment for every screenshot.
     try:
         from jarvis_freefall_chat import screen_image
-        return screen_image(640)
+        return screen_image(1280)
     except ImportError:
         return _worker('snapshot',{})['image']
 

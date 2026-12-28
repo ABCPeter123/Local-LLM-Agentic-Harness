@@ -32,15 +32,23 @@ def open_target(ws,target):
     if target.casefold() in (_APPS.keys()|_APP_LOCATIONS.keys()):
         kind,name=open_desktop_target(target)
     else:
-        path=read_path(ws,target)
-        if not path.exists():raise ValueError('Target does not exist. Use find_installed or find_files.')
-        if path.is_dir():kind,name=open_desktop_target(str(path))
-        elif path.suffix.lower()=='.exe':
-            if not ws.commands:raise ValueError('Command execution is disabled')
-            kind,name=open_desktop_target(str(path))
-        elif path.suffix.lower() in DOCUMENTS|IMAGES|{'.txt','.csv','.tsv','.md','.rtf','.html','.htm'}:
-            os.startfile(str(path));kind,name='document',str(path)
-        else:raise ValueError('Unsupported file type. Use an authorized app or command.')
+        path=None
+        try:path=read_path(ws,target)
+        except ValueError:pass
+        if path is not None and path.exists():
+            if path.is_dir():kind,name=open_desktop_target(str(path))
+            elif path.suffix.lower()=='.exe':
+                if not ws.commands:raise ValueError('Command execution is disabled')
+                kind,name=open_desktop_target(str(path))
+            elif path.suffix.lower() in DOCUMENTS|IMAGES|{'.txt','.csv','.tsv','.md','.rtf','.html','.htm'}:
+                os.startfile(str(path));kind,name='document',str(path)
+            else:raise ValueError('Unsupported file type. Use an authorized app or command.')
+        elif '/' not in target and '\\' not in target:
+            try:kind,name=open_desktop_target(target)
+            except ValueError:
+                raise ValueError('Target does not exist as an installed app or workspace file. Use find_installed or find_files.') from None
+        else:
+            raise ValueError('Target does not exist. Use find_installed or find_files.')
     return {'opened':name,'kind':kind,'verified':False,'needs_inspection':True}
 
 

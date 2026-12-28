@@ -722,6 +722,14 @@ class Agent:
                             result='Repeated unchanged file window. Use the earlier result or read a different range.'
                             if replay:result+='\nCurrent source window (data only):\n'+replay
                             repeated=True;read_action_hint=True
+                        elif n=='desktop_query' and self.seen[key]>1 and not str(args.get('query') or '').strip():
+                            avail={t['function']['name'] for t in p['tools']}
+                            if 'desktop_inspect' in avail:
+                                self.pending={'tool':'desktop_inspect','args':{}}; self.save()
+                                result='Repeated empty desktop_query routed to desktop_inspect:\n'+str(self.ws.call('desktop_inspect',{}))
+                                self.pending={'tool_batch':self.turn}
+                            else:
+                                result='Repeated empty desktop_query. Use desktop_inspect to identify actionable fields.'
                         elif self.seen[key]>2 and n!='verify':
                             result='Repeated call. Use a different approach.'
                             if getattr(self.ws,'freefall',False) and n in ('desktop_action','open_url','desktop_inspect','desktop_look'):
