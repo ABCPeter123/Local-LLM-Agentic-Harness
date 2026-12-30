@@ -611,3 +611,136 @@ def workspace_result(result,events,text):
         if failures and result.get('status') in ('verified','completed_unverified','completed'):
             return {'status':'incomplete','answer':'Execution reported an error. '+str(failures[-1])[:800]}
     return result
+
+
+def direct_request(freefall, api, job, hub):
+    """Handle deterministic desktop/system requests without an LLM round-trip."""
+    text = (getattr(job, 'text', '') or '').strip()
+    if not text:
+        return None
+    low = text.lower().rstrip('?.!')
+
+    # 1. Open windows list
+    if re.search(r'\b(?:which|what)\s+windows\s+are\s+open\b|\blist\s+(?:the\s+)?open\s+windows\b', low):
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            titles = []
+            def _enum_cb(hwnd, _):
+                if u32.IsWindowVisible(hwnd):
+                    length = u32.GetWindowTextLengthW(hwnd)
+                    if length > 0:
+                        buf = ctypes.create_unicode_buffer(length + 1)
+                        u32.GetWindowTextW(hwnd, buf, length + 1)
+                        title = buf.value.strip()
+                        if title and title != 'JARVIS floating replies':
+                            titles.append(title)
+                return True
+            cb_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+            u32.EnumWindows(cb_type(_enum_cb), 0)
+            if not titles:
+                return {'status': 'completed', 'answer': 'No other windows are currently open.'}
+            return {'status': 'completed', 'answer': 'Open windows: ' + '; '.join(titles[:15])}
+        except Exception as exc:
+            return {'status': 'incomplete', 'answer': f'Could not list open windows: {exc}'}
+
+    # 2. Minimize everything (and optionally restore)
+    if re.search(r'\bminimize\s+(?:everything|all(?:\s+windows)?)\b', low):
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            VK_LWIN, VK_D, KEYEVENTF_KEYUP = 0x5B, 0x44, 0x0002
+            def _win_d():
+                u32.keybd_event(VK_LWIN, 0, 0, 0)
+                u32.keybd_event(VK_D, 0, 0, 0)
+                u32.keybd_event(VK_D, 0, KEYEVENTF_KEYUP, 0)
+                u32.keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0)
+            _win_d()
+            if re.search(r'\brestore\b', low):
+                time.sleep(0.5)
+                _win_d()
+                return {'status': 'completed', 'answer': 'Minimized all windows and restored them.'}
+            return {'status': 'completed', 'answer': 'Minimized all windows.'}
+        except Exception as exc:
+            return {'status': 'incomplete', 'answer': f'Could not minimize windows: {exc}'}
+
+    # 3. Battery level and/or free disk space
+    if re.search(r'\b(?:battery(?:\s+level)?|free\s+disk\s+space|disk\s+space)\b', low):
+        parts = []
+        if 'battery' in low:
+            try:
+                import ctypes
+                class _PowerStatus(ctypes.Structure):
+                    _fields_ = [
+                        ('ACLineStatus', ctypes.c_byte),
+                        ('BatteryFlag', ctypes.c_byte),
+                        ('BatteryLifePercent', ctypes.c_byte),
+                        ('SystemStatusFlag', ctypes.c_byte),
+                        ('BatteryLifeTime', ctypes.c_ulong),
+                        ('BatteryFullLifeTime', ctypes.c_ulong),
+                    ]
+                st = _PowerStatus()
+                if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(st)):
+                    pct = st.BatteryLifePercent
+                    ac = 'plugged in' if st.ACLineStatus == 1 else 'on battery'
+                    if pct == 255:
+                        parts.append(f'No battery detected ({ac}).')
+                    else:
+                        parts.append(f'Battery is at {pct}% ({ac}).')
+            except Exception as exc:
+                parts.append(f'Could not read battery status: {exc}')
+        if 'disk' in low or 'space' in low:
+            try:
+                import shutil
+                m = re.search(r'\b([a-z]):', low)
+                drive = f'{m.group(1).upper()}:\\' if m else 'E:\\'
+                usage = shutil.disk_usage(drive)
+                free_gb = usage.free / (1024 ** 3)
+                total_gb = usage.total / (1024 ** 3)
+                parts.append(f'Drive {drive} has {free_gb:.1f} GB free of {total_gb:.1f} GB.')
+            except Exception as exc:
+                parts.append(f'Could not read disk space: {exc}')
+        if parts:
+            return {'status': 'completed', 'answer': ' '.join(parts)}
+
+    # 4. Volume control / mute
+    if re.search(r'\b(?:turn\s+volume|set\s+volume|volume\s+(?:to|down|up))\b|\b(?:un)?mute\b', low):
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            VK_VOLUME_MUTE, VK_VOLUME_DOWN, VK_VOLUME_UP, KEYEVENTF_KEYUP = 0xAD, 0xAE, 0xAF, 0x0002
+            def _tap(vk):
+                u32.keybd_event(vk, 0, 0, 0)
+                u32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+            m = re.search(r'(\d{1,3})\s*%?', low)
+            if 'mute' in low and not m:
+                _tap(VK_VOLUME_MUTE)
+                return {'status': 'completed', 'answer': 'Toggled system mute.'}
+            if m:
+                target = max(0, min(100, int(m.group(1))))
+                for _ in range(50):
+                    _tap(VK_VOLUME_DOWN)
+                for _ in range(round(target / 2)):
+                    _tap(VK_VOLUME_UP)
+                return {'status': 'completed', 'answer': f'Set system volume to {target}%.'}
+        except Exception as exc:
+            return {'status': 'incomplete', 'answer': f'Could not adjust volume: {exc}'}
+
+    # 5. Show hidden tray icons
+    if re.search(r'\b(?:show\s+hidden\s+tray\s+icons|open\s+(?:the\s+)?(?:system\s+)?tray(?:\s+overflow)?)\b', low):
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            VK_LWIN, VK_B, VK_RETURN, KEYEVENTF_KEYUP = 0x5B, 0x42, 0x0D, 0x0002
+            u32.keybd_event(VK_LWIN, 0, 0, 0)
+            u32.keybd_event(VK_B, 0, 0, 0)
+            u32.keybd_event(VK_B, 0, KEYEVENTF_KEYUP, 0)
+            u32.keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0)
+            time.sleep(0.2)
+            u32.keybd_event(VK_RETURN, 0, 0, 0)
+            u32.keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, 0)
+            return {'status': 'completed', 'answer': 'Opened the system tray overflow.'}
+        except Exception as exc:
+            return {'status': 'incomplete', 'answer': f'Could not open system tray: {exc}'}
+
+    return None

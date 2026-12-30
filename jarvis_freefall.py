@@ -147,6 +147,9 @@ class FreefallMode:
         from jarvis_freefall_tools import retry_request
         from jarvis_freefall_intent import resolve_continuation,continuation,demonstration
         history=getattr(job,'history',[])
+        from jarvis_freefall_tools import direct_request
+        direct=direct_request(self,api,job,hub)
+        if direct is not None:return direct
         previous=resolve_continuation(job.text,history) or retry_request(job.text,history)
         if previous:
             import copy
@@ -160,7 +163,8 @@ class FreefallMode:
             job=copy.copy(job);job.history=[]
         # Preserve the specialized browser handlers for a complete request.
         from jarvis_freefall_browser import maps_navigation_request
-        steps=[job.text] if browser_request(job.text) or maps_navigation_request(job.text) else linearize(job.text)
+        coding=re.search(r'\b(?:write|create)\b.*\b(?:python|script|function)\b.*\b(?:run|test) it\b',job.text,re.I)
+        steps=[job.text] if coding or browser_request(job.text) or maps_navigation_request(job.text) else linearize(job.text)
         if len(steps)>1:
             return run_plan(self,api,job,hub,steps,self._run_single)
         return self._run_single(api,job,hub)

@@ -528,6 +528,10 @@ def quick_utility(text):
 
     # Local time / date / day of week.
     now = datetime.now().astimezone()
+    if re.fullmatch(r"(?:what time is it|what(?:'s| is) the time|time)\s*,?\s+and\s+(?:what(?:'s| is) )?(?:today's |the )?date", phrase, re.I):
+        stamp = now.strftime('%I:%M %p').lstrip('0')
+        return {'status':'verified', 'answer':f'It is {stamp} {now.tzname()} on ' +
+                now.strftime('%A, %B %d, %Y.').replace(' 0', ' ')}
     if re.fullmatch(r'(?:what(?:\'s| is) the (?:current )?time|what time is it|current time|time)', phrase, re.I):
         tz = now.tzname() or ''
         stamp = now.strftime('%I:%M %p').lstrip('0')

@@ -245,8 +245,7 @@ def _action(op, x=None, y=None, text=None, keys=None, amount=None, guard_tabs=Fa
     elif op == 'type':
         if not isinstance(text,str) or len(text)>4000:
             raise ValueError('Provide text up to 4000 characters')
-        if text.isascii():mouse.write(text,interval=.001)
-        else:type_unicode(text,mouse)
+        type_unicode(text,mouse)
     elif op in ('key','hotkey'):
         keys=normalize_keys(keys)
         if len(keys)==1:
