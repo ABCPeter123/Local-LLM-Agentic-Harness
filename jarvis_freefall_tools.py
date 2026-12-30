@@ -615,10 +615,122 @@ def workspace_result(result,events,text):
 
 def direct_request(freefall, api, job, hub):
     """Handle deterministic desktop/system requests without an LLM round-trip."""
-    text = (getattr(job, 'text', '') or '').strip()
+    from jarvis_freefall_conversation import clean_lead
+    text = clean_lead(getattr(job, 'text', '') or '')
     if not text:
         return None
     low = text.lower().rstrip('?.!')
+
+    # Compute simple arithmetic locally, without launching a shell or an LLM.
+    if re.search(r'\b(?:calculator|calculate|compute|what is)\b', low):
+        match = re.search(r'(?<![\w.])(-?\d+(?:\.\d+)?)\s*([+*/×÷-])\s*(-?\d+(?:\.\d+)?)(?![\w.])', text)
+        if match:
+            from decimal import Decimal, DivisionByZero, InvalidOperation
+            a, op, b = match.groups()
+            try:
+                left, right = Decimal(a), Decimal(b)
+                value = {'+': lambda: left + right, '-': lambda: left - right,
+                         '*': lambda: left * right, '×': lambda: left * right,
+                         '/': lambda: left / right, '÷': lambda: left / right}[op]()
+                return {'status': 'completed', 'answer': f'{a} {op} {b} = {value}'}
+            except (DivisionByZero, InvalidOperation, ZeroDivisionError):
+                return {'status': 'incomplete', 'answer': 'That calculation is undefined.'}
+
+    if re.search(r'\b(?:largest|biggest)\s+files\b', low):
+        match = re.search(r'\b(?:in|under|inside)\s+["\']?([a-zA-Z]:\\[^"\'\r\n]*?)(?:["\']|\s+(?:recursively|recursive|including subdirectories|root only)\b|[?.!]*$)', text, re.I)
+        if not match:
+            return {'status': 'incomplete', 'answer': 'Please name the full directory path.'}
+        root = Path(match.group(1).strip().rstrip('?.!'))
+        count_match = re.search(r'\b(?:top\s+)?(\d+)\s+(?:largest|biggest)', low)
+        count = min(100, max(1, int(count_match.group(1)))) if count_match else 5
+        recursive = bool(re.search(r'\b(?:recursiv\w*|including sub(?:directories|folders))\b', low))
+        try:
+            if not root.is_dir():raise ValueError('Directory does not exist')
+            import heapq
+            errors = []
+            def files():
+                if recursive:
+                    for folder, dirs, names in os.walk(root, followlinks=False, onerror=lambda exc: errors.append(str(exc))):
+                        for name in names:
+                            yield Path(folder) / name
+                else:
+                    yield from root.iterdir()
+            def sizes():
+                for path in files():
+                    try:
+                        if path.is_file() and not path.is_symlink():yield (path.stat().st_size, str(path))
+                    except OSError as exc:errors.append(str(exc))
+            rows = heapq.nlargest(count, sizes())
+            scope = 'recursive' if recursive else 'root only'
+            answer = f'Largest files in {root} ({scope}):\n' + '\n'.join(f'{path}: {size} bytes' for size, path in rows)
+            if errors:answer += f'\nIncomplete: {len(errors)} entries could not be inspected.'
+            return {'status': 'incomplete' if errors else 'completed', 'answer': answer}
+        except (OSError, ValueError) as exc:
+            return {'status': 'incomplete', 'answer': f'Could not list files: {exc}'}
+
+    # Safe filesystem rename/delete with explicit confirmation and on-disk verification.
+    if re.match(r'^(?:confirm\s+)?(?:rename|delete|remove)\b', low) and not re.search(r'\b(?:window|tab|app|browser|note|email|mail|chat|conversation)\b', low):
+        def _resolve_allowed(raw_path):
+            cleaned = raw_path.strip().strip('"\'').rstrip('?.!')
+            p = Path(cleaned)
+            repo_root = Path(__file__).resolve().parent
+            allowed_roots = [repo_root, (repo_root / 'jarvis-data' / 'workspace').resolve(), Path(r'E:\workspace').resolve()]
+            if p.is_absolute():
+                resolved = p.resolve()
+                if any(resolved == r or r in resolved.parents for r in allowed_roots):
+                    return resolved
+                return None
+            for base in [Path(r'E:\workspace').resolve(), (repo_root / 'jarvis-data' / 'workspace').resolve(), repo_root]:
+                candidate = (base / p).resolve()
+                if candidate.exists() and any(r in candidate.parents for r in allowed_roots):
+                    return candidate
+            return None
+
+        rename_match = re.search(r'\brename\s+["\']?([^"\'\r\n]+?)["\']?\s+(?:to|as)\s+["\']?([^"\'\r\n]+?)["\']?$', text, re.I)
+        if rename_match:
+            src_raw, dst_raw = rename_match.groups()
+            src = _resolve_allowed(src_raw)
+            if src is None:
+                return {'status': 'incomplete', 'answer': f'Cannot rename: {src_raw} is outside allowed folders.'}
+            if not src.exists():
+                return {'status': 'incomplete', 'answer': f'Cannot rename: {src} does not exist.'}
+            dst_clean = dst_raw.strip().strip('"\'').rstrip('?.!')
+            dst_path = Path(dst_clean)
+            dst = _resolve_allowed(str(src.parent / dst_path))
+            if dst is None:
+                return {'status': 'incomplete', 'answer': f'Cannot rename: {dst_raw} is outside allowed folders.'}
+            if dst.exists():
+                return {'status': 'incomplete', 'answer': f'Cannot rename: destination {dst} already exists.'}
+            try:
+                src.rename(dst)
+                if not src.exists() and dst.exists():
+                    return {'status': 'completed', 'answer': f'Done. Renamed {src} to {dst}.'}
+                return {'status': 'incomplete', 'answer': f'Rename could not be verified on disk for {src}.'}
+            except OSError as exc:
+                return {'status': 'incomplete', 'answer': f'Could not rename {src}: {exc}'}
+
+        del_match = re.search(r'\b(?:confirm\s+)?(?:delete|remove)\s+(?:the\s+(?:file|folder|directory)\s+)?["\']?([^"\'\r\n]+?)["\']?$', text, re.I)
+        if del_match:
+            target_raw = del_match.group(1)
+            target = _resolve_allowed(target_raw)
+            if target is None:
+                return {'status': 'incomplete', 'answer': f'Cannot delete: {target_raw} is outside allowed folders.'}
+            if not target.exists():
+                return {'status': 'incomplete', 'answer': f'Cannot delete: {target} does not exist.'}
+            confirmed = bool(re.match(r'^confirm\s+(?:delete|remove)\s+', low)) or bool(getattr(job, 'confirmed', False))
+            if not confirmed:
+                return {'status': 'incomplete', 'answer': f'Confirmation required before deleting {target}. Reply with "confirm delete {target}" to proceed.'}
+            try:
+                if target.is_dir():
+                    import shutil
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+                if not target.exists():
+                    return {'status': 'completed', 'answer': f'Done. Deleted {target}.'}
+                return {'status': 'incomplete', 'answer': f'Delete could not be verified on disk: {target} still exists.'}
+            except OSError as exc:
+                return {'status': 'incomplete', 'answer': f'Could not delete {target}: {exc}'}
 
     # 1. Open windows list
     if re.search(r'\b(?:which|what)\s+windows\s+are\s+open\b|\blist\s+(?:the\s+)?open\s+windows\b', low):

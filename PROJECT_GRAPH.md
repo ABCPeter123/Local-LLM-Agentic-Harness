@@ -1,5 +1,7 @@
 # JARVIS project map
 
+Freefall YouTube search and play requests use the requested search URL to select the first video in `jarvis_freefall_browser.py`. Playback remains unverified. See `test_jarvis_freefall_tasks.py`.
+
 Start here for orientation, then read the linked source and recent logs for the task. This map is an index, not a substitute for current code. Updated 2026-12-25; paths are relative to this checkout.
 
 ## Goals and constraints
@@ -11,6 +13,8 @@ Start here for orientation, then read the linked source and recent logs for the 
 - Inspect recent relevant state/logs in `E:\workspace\jarvis-freefall\jarvis-data\state` before changing code. Never expose credentials or put runtime data in Git. See `AGENTS.md` for workflow and CI.
 
 ## Task routing graph
+
+Freefall uses the shared local model in `jarvis_freefall_plan.semantic_route` to select a handler for the full message before native shortcuts. The original request goes to the selected handler. Invalid labels fall back to existing routing.
 
 | Task | Entry points | Follow edges to |
 | --- | --- | --- |

@@ -17,6 +17,38 @@ from jarvis_response_overlay import ResponseOverlay
 
 
 class ConversationTests(unittest.TestCase):
+    def test_semantic_routing_preserves_whole_request(self):
+        mode = FreefallMode('.')
+        mode.tool_runner = Mock(return_value={'status':'completed','answer':'done'})
+        hub = Mock(stop=threading.Event())
+        api = Mock()
+        for text in ('Open Drive and put the latest invoice in a new folder',
+                     'Could you get that sheet sorted by date?',
+                     'Calculate 2+3 and enter the result in the open document'):
+            with self.subTest(text=text):
+                job = SimpleNamespace(text=text, history=[{'request':'Open the sheet'}],
+                                      cancel=threading.Event())
+                api.request.return_value = {'choices':[{'message':{'content':'desktop'}}]}
+                mode.run(api,job,hub)
+                mode.tool_runner.assert_called_with(api,job,hub)
+                self.assertEqual(job.text,text)
+                self.assertIn('Open the sheet',api.request.call_args.args[1]['messages'][1]['content'])
+
+    def test_how_to_question_cannot_trigger_desktop_action(self):
+        api = Mock()
+        api.request.return_value = {'choices':[{'message':{'content':'desktop'}}]}
+        job = SimpleNamespace(text='How do I delete a folder?',history=[],cancel=threading.Event())
+        with patch('jarvis_freefall_chat.answer') as answer:
+            FreefallMode('.').run(api,job,Mock())
+            answer.assert_called_once()
+
+    def test_invalid_model_label_falls_back_to_native_calculator(self):
+        api = Mock()
+        api.request.return_value = {'choices':[{'message':{'content':'delete everything'}}]}
+        job = SimpleNamespace(text='calculate 2+3',history=[],cancel=threading.Event())
+        result = FreefallMode('.').run(api,job,Mock())
+        self.assertEqual(result['answer'],'2 + 3 = 5')
+
     def test_http_mode_switch_and_two_followups(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);hub=Hub();hub.freefall=FreefallMode(root)

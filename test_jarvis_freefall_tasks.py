@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 
 from jarvis_freefall_browser import BrowserLauncher,browser_request
 from jarvis_freefall_conversation import DirectedSpeech,task_intent
@@ -50,6 +50,49 @@ class FreefallTaskTests(unittest.TestCase):
         }
         for text,expected in examples.items():
             with self.subTest(text=text):self.assertEqual(task_intent(text),expected)
+
+    def test_youtube_search_and_play(self):
+        for phrase in (
+            'Open youtube and search for lo-fi music and play one',
+            'Go to YouTube, find lo-fi music then play the first result',
+            'Search YouTube for lo-fi music and play one of them',
+            'Play lo-fi music on YouTube',
+        ):
+            with self.subTest(phrase=phrase):
+                request=browser_request(phrase)
+                self.assertTrue(request['video'])
+                self.assertEqual(request['url'],'https://www.youtube.com/results?search_query=lo-fi+music')
+                opener=Mock(return_value=True)
+                video='https://www.youtube.com/watch?v=abcdefghijk'
+                lookup=Mock(return_value=video)
+                result=BrowserLauncher(opener,lookup).run(request,threading.Event())
+                lookup.assert_called_once_with(search_url=request['url'])
+                opener.assert_called_once_with(video,new=2)
+                self.assertEqual(result['status'],'completed_unverified')
+
+    def test_youtube_selects_first_result_from_requested_search(self):
+        request=browser_request('Open YouTube and search for lo-fi music and play one')
+        opener=Mock(return_value=True)
+        with patch('jarvis_freefall_browser.urllib.request.urlopen') as fetch:
+            response=fetch.return_value.__enter__.return_value
+            response.read.return_value=(
+                b'{"videoRenderer":{"videoId":"abcdefghijk"}}'
+                b'{"videoRenderer":{"videoId":"12345678901"}}')
+            BrowserLauncher(opener).run(request,threading.Event())
+        self.assertEqual(fetch.call_args.args[0].full_url,request['url'])
+        opener.assert_called_once_with('https://www.youtube.com/watch?v=abcdefghijk',new=2)
+
+    def test_youtube_search_only_and_failed_selection(self):
+        request=browser_request('Open YouTube and search for lo-fi music')
+        self.assertFalse(request['video'])
+        opener=Mock(return_value=True)
+        lookup=Mock(return_value=None)
+        launcher=BrowserLauncher(opener,lookup)
+        launcher.run(request,threading.Event())
+        lookup.assert_not_called()
+        result=launcher.run(browser_request('Open YouTube and find lo-fi music and play one'),threading.Event())
+        self.assertEqual(result['status'],'incomplete')
+        self.assertEqual(opener.call_args_list[0],opener.call_args_list[1])
 
     def test_youtube_request_opens_once(self):
         phrase=('Can you uh can you open a new tab in Google and uh go to my YouTube '

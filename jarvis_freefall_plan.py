@@ -1,9 +1,59 @@
 """Run explicit instructions in order and record their observed results."""
 import copy
+import json
 import re
 
 from jarvis_freefall_conversation import clean_lead
 from jarvis_freefall_tasks import trace_event
+
+
+def semantic_route(api, job):
+    """Choose a handler without letting model output become an executable instruction."""
+    from jarvis_inference import SharedModelAPI
+    if not callable(getattr(api, 'request', None)):
+        return None
+    history = getattr(job, 'history', []) or []
+    context = [str(row)[:450] for row in history[-3:]]
+    prompt = (
+        'Classify the latest user request into exactly one label: '
+        'native, desktop, workspace, research, screen, or chat.\n'
+        '- native: a single built-in command: open/launch one app ("Open Notepad", "Fire up Spotify"), '
+        'simple arithmetic ("Calculate 17*23", "Start Calculator and compute 45*19"), '
+        'system status or controls (battery level, disk space, volume, mute, minimize windows, list open windows, tray icons), '
+        'direct single-path file commands ("Find the 5 largest files in <path>", "Rename <path> to <name>", "Delete the folder <path>"), '
+        'a single website/YouTube search or search-and-play one YouTube video, or Google Maps directions between home and work.\n'
+        '- desktop: multi-step or interactive GUI/browser automation: typing into an app, interacting with Google Docs/Sheets/Drive/Gmail/Calendar, '
+        'YouTube actions beyond playing one result (like/comment/subscribe), complex Maps routes (specific addresses/avoid tolls), '
+        'organizing folders/files (e.g. moving/sorting files by type), or requests referring to earlier UI items.\n'
+        '- workspace: coding, git, unit tests, or inspecting/editing local project files in the repo.\n'
+        '- research: looking up current/live facts online (weather, news, sports scores, product prices, release notes) or explicit web searches.\n'
+        '- screen: describing or reading what is currently visible on the user\'s screen.\n'
+        '- chat: conversation, advice, explanations ("Why is..."), recipes, math word problems, '
+        'and any "how do I / how would I" or hypothetical questions (even if they mention apps or websites).\n'
+        'If a native shortcut would only complete part of a multi-step task (e.g. "Calculate 2+3 and enter it in the doc"), choose desktop.\n'
+        'Return only the single lowercase label.'
+    )
+    payload = {
+        'model': 'local-agent', 'temperature': 0, 'max_tokens': 12,
+        'chat_template_kwargs': {'enable_thinking': False},
+        'messages': [{'role': 'system', 'content': prompt},
+                     {'role': 'user', 'content': json.dumps(
+                         {'history': context, 'request': job.text}, ensure_ascii=False)}],
+    }
+    try:
+        if isinstance(api, SharedModelAPI):
+            with api.inference(30, job.cancel) as timeout:
+                result = api.api.request('/v1/chat/completions', payload, timeout=timeout)
+        else:
+            result = api.request('/v1/chat/completions', payload, timeout=30)
+        if job.cancel.is_set():
+            raise InterruptedError('Stopped')
+        label = result['choices'][0]['message']['content'].strip().lower()
+    except InterruptedError:
+        raise
+    except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
+    return label if label in {'native', 'desktop', 'workspace', 'research', 'screen', 'chat'} else None
 
 _VERB = (r'open|go to|go on|navigate to|launch|play|search|research|look up|find|read|'
          r'check|inspect|click|type|press|scroll|run|execute|test|create|write|'

@@ -142,14 +142,12 @@ class FreefallMode:
         return command
 
     def run(self, api, job, hub):
-        from jarvis_freefall_plan import linearize,run_plan
+        from jarvis_freefall_plan import linearize,run_plan,semantic_route
         from jarvis_freefall_browser import browser_request
         from jarvis_freefall_tools import retry_request
         from jarvis_freefall_intent import resolve_continuation,continuation,demonstration
         history=getattr(job,'history',[])
         from jarvis_freefall_tools import direct_request
-        direct=direct_request(self,api,job,hub)
-        if direct is not None:return direct
         previous=resolve_continuation(job.text,history) or retry_request(job.text,history)
         if previous:
             import copy
@@ -161,7 +159,22 @@ class FreefallMode:
             # previous job application or another unrelated conversation.
             import copy
             job=copy.copy(job);job.history=[]
-        # Preserve the specialized browser handlers for a complete request.
+        from jarvis_freefall_tools import capability_question,mode_correction
+        if capability_question(job.text) or mode_correction(job.text):
+            return self._run_single(api,job,hub)
+        if re.match(r'^\s*confirm\s+(?:delete|remove)\b',job.text,re.I):
+            return direct_request(self,api,job,hub) or {'status':'incomplete','answer':'Specify the file or folder to delete.'}
+        intent=semantic_route(api,job)
+        from jarvis_freefall_conversation import clean_lead
+        phrase=clean_lead(job.text)
+        if re.match(r'^how (?:do|can|should|would) i\b',phrase,re.I):
+            intent='chat'
+        if intent in ('desktop','workspace') and re.match(r'^(?:delete|remove|rename)\s+(?:the\s+)?(?:file|folder|directory|[a-z]:\\)',phrase,re.I):
+            intent='native'
+        if intent and intent!='native':
+            return self._run_single(api,job,hub,intent=intent)
+        direct=direct_request(self,api,job,hub)
+        if direct is not None:return direct
         from jarvis_freefall_browser import maps_navigation_request
         coding=re.search(r'\b(?:write|create)\b.*\b(?:python|script|function)\b.*\b(?:run|test) it\b',job.text,re.I)
         steps=[job.text] if coding or browser_request(job.text) or maps_navigation_request(job.text) else linearize(job.text)
@@ -169,7 +182,7 @@ class FreefallMode:
             return run_plan(self,api,job,hub,steps,self._run_single)
         return self._run_single(api,job,hub)
 
-    def _run_single(self, api, job, hub):
+    def _run_single(self, api, job, hub, *, intent=None):
         from jarvis_inference import SharedModelAPI
         from jarvis_freefall_chat import route
         from jarvis_freefall_pointer import pointer_request
@@ -195,13 +208,15 @@ class FreefallMode:
             return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner),self.autonomous)
         if capability_question(job.text):
             return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner),self.autonomous)
-        pointer=pointer_request(job.text)
-        browser=direct_maps_route(job.text)
-        maps_navigation=not browser and maps_navigation_request(job.text)
-        if not browser and not maps_navigation:browser=browser_request(job.text)
-        app=app_request(job.text)
+        pointer=pointer_request(job.text) if not intent else None
+        browser=direct_maps_route(job.text) if not intent else None
+        maps_navigation=not intent and not browser and maps_navigation_request(job.text)
+        if not intent and not browser and not maps_navigation:browser=browser_request(job.text)
+        app=app_request(job.text) if not intent else None
         from jarvis_freefall_intent import desktop_intent
-        route_name='agent' if maps_navigation or desktop_intent(job.text) else tool_request(job.text) or route(job.text,getattr(job,'history',[]))
+        route_name='agent' if intent=='desktop' else intent
+        if not route_name:
+            route_name='agent' if maps_navigation or desktop_intent(job.text) else tool_request(job.text) or route(job.text,getattr(job,'history',[]))
         from jarvis_freefall_tasks import trace_event
         trace_event(hub,job,'route',('browser_'+browser['followup'] if browser and browser.get('followup')
                     else 'browser' if browser else 'app' if app else 'pointer' if pointer else route_name))
@@ -238,19 +253,19 @@ class FreefallMode:
                         self.desktop.release();needs_desktop=False
                     return self._run_routed(api,job,hub,None,'agent')
                 return result
-            result=self._run_routed(api,job,hub,pointer,route_name)
+            result=self._run_routed(api,job,hub,pointer,route_name,semantic=bool(intent))
             if maps_navigation and result.get('status') in ('completed','verified','completed_unverified'):
                 return {'status':'incomplete','answer':'I could not independently confirm that Google Maps shows the requested route. Please check the starting point, destination, and route on the map.'}
             return result
         finally:
             if needs_desktop:self.desktop.release()
 
-    def _run_routed(self,api,job,hub,pointer,route_name):
+    def _run_routed(self,api,job,hub,pointer,route_name,*,semantic=False):
         from jarvis_inference import SharedModelAPI
         from jarvis_freefall_chat import answer,quick_answer
         if pointer:
             return self._run(api,job,hub,pointer=pointer)
-        quick=quick_answer(job.text)
+        quick=None if semantic else quick_answer(job.text)
         if quick is not None:return quick
         if route_name=='research' and not self.tool_runner:
             from jarvis_freefall_tools import research

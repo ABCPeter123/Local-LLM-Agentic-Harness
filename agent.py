@@ -778,7 +778,7 @@ class Agent:
                         elif self.seen[key]>2 and n!='verify':
                             result='Repeated call. Use a different approach.'
                             repeated=True;repeated_call_streak+=1;last_repeated_tool=n
-                            if getattr(self.ws,'freefall',False) and n in ('desktop_action','open_url','desktop_inspect','desktop_look'):
+                            if getattr(self.ws,'freefall',False) and n in ('desktop_action','desktop_control','open_url','desktop_inspect','desktop_look'):
                                 self.blocked_reason='Stopped repeated desktop calls without verified progress. The task remains incomplete.'
                             elif repeated_call_streak>=3 or self.seen[key]>4:
                                 self.blocked_reason='Stopped repeated tool calls without progress. The task remains incomplete.'

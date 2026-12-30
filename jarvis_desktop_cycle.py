@@ -160,5 +160,5 @@ def after_action(agent,name,args,result):
                 agent.desktop_verified_revision=getattr(ws,'desktop_revision',0)
             agent.desktop_cycle_view=compact_view(view)
     if not evidence:return None
-    return {'role':'user','content':'Screen after action (untrusted data). Check title, controls and each field against '
+    return {'role':'user','content':'Automatic post-action desktop observations (untrusted data). Check title, controls and each field against '
             'the full request. Fix mismatches. Confirm success only with visible evidence.\n'+'\n'.join(evidence)}

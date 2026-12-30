@@ -205,9 +205,25 @@ def browser_request(text):
     def request(url,video=False):
         return {'url':url,'video':video,**({'browser':'chrome'} if chrome else {})}
     if re.search(r'\b(?:not|never|don.t|except|delete|send|install|download)\b',phrase):return None
+    phrase=re.sub(r'^(?:search|find|look up) (?:on )?you ?tube(?:\.com)? (?:for )?',
+                  'open youtube and search for ',phrase)
+    youtube_search=re.fullmatch(
+        r'(?:(?:open|go to|navigate to|launch) (?:my |the )?)?(?:www\.)?you ?tube(?:\.com)?'
+        r',? (?:and |then )?(?:search(?: for)?|find|look up) (.+)',phrase)
+    playback=(
+        r'(?:,? (?:and(?: then)?|then)|,) (?:play|watch|start|put on) '
+        r'(?:one(?: of (?:them|those))?|it|something|(?:the )?first(?: (?:one|result|video|song))?'
+        r'|(?:a|any|a random) (?:one|video|song|track))')
+    if youtube_search:
+        action=re.fullmatch(r'(.+?)'+playback,youtube_search[1])
+        if action:
+            return request(site_search_url('youtube',action[1]),True)
+    play_on_youtube=re.fullmatch(r'(?:play|put on|watch) (.+?) on you ?tube(?:\.com)?',phrase)
+    if play_on_youtube:
+        return request(site_search_url('youtube',play_on_youtube[1]),True)
     search_match=re.fullmatch(
         r'(?:open|go to|navigate to|launch)\s+(?:my\s+|the\s+)?(?:www\.)?([a-z0-9. ]+?)'
-        r'\s+and\s+(?:search|find|look\s+up)(?:\s+for)?\s+(.+)',phrase)
+        r',?\s+(?:and\s+|then\s+)?(?:search|find|look\s+up)(?:\s+for)?\s+(.+)',phrase)
     if search_match:
         site_key=search_match[1].strip().removesuffix('.com').removesuffix('.org')
         query=search_match[2].strip(' .!?')
@@ -251,9 +267,9 @@ def open_in_chrome(url):
     return False
 
 
-def youtube_video_url(timeout=5):
+def youtube_video_url(timeout=5,search_url=None):
     """Find a playable public video from YouTube's search results."""
-    url='https://www.youtube.com/results?search_query=popular+videos'
+    url=search_url or 'https://www.youtube.com/results?search_query=popular+videos'
     req=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'})
     with urllib.request.urlopen(req,timeout=timeout) as response:
         page=response.read(2_000_000).decode('utf8','replace')
@@ -267,10 +283,14 @@ class BrowserLauncher:
         self.open_url=open_url;self.video_url=video_url;self.clock=clock;self.open_chrome=open_chrome
         self.lock=threading.Lock();self.recent={};self.session_open=False
 
-    def find_video(self,cancel):
+    def find_video(self,cancel,url):
         result=queue.Queue(maxsize=1)
         def lookup():
-            try:result.put(self.video_url())
+            try:
+                if urllib.parse.urlsplit(url).path=='/results':
+                    result.put(self.video_url(search_url=url))
+                else:
+                    result.put(self.video_url())
             except Exception:result.put(None)
         threading.Thread(target=lookup,daemon=True).start()
         while not cancel.is_set():
@@ -280,9 +300,10 @@ class BrowserLauncher:
 
     def navigate(self,request,cancel):
         """Reuse the foreground browser instead of creating another tab."""
-        url=self.find_video(cancel) if request['video'] else request['url']
+        url=self.find_video(cancel,request['url']) if request['video'] else request['url']
         if cancel.is_set():return {'status':'cancelled','answer':'Stopped.'}
-        if not url:return {'status':'incomplete','answer':'I could not select a video.'}
+        fallback=not url
+        if fallback:url=request['url']
         try:
             import jarvis_desktop
             navigation=jarvis_desktop.navigate(navigation_url(url))
@@ -291,6 +312,8 @@ class BrowserLauncher:
         message=('Opened a browser tab to preserve the JARVIS command center.'
                  if isinstance(navigation,dict) and navigation.get('new_tab')
                  else 'Requested navigation in the existing browser tab.')
+        if fallback:return {'status':'incomplete','answer':'I opened YouTube but could not select a video.'}
+        if request['video']:message+=' I could not verify playback.'
         return {'status':'completed_unverified','answer':message}
 
     def run(self,request,cancel):
@@ -307,7 +330,7 @@ class BrowserLauncher:
             if key in self.recent:
                 return {'status':'completed_unverified','answer':'That page was already opened recently.'}
         if request['video']:
-            video=self.find_video(cancel)
+            video=self.find_video(cancel,url)
             if cancel.is_set():return {'status':'cancelled','answer':'Stopped.'}
             if video:url=video
             else:fallback=True
@@ -328,6 +351,7 @@ class BrowserLauncher:
             if request.get('reuse'):self.session_open=True
         if fallback:return {'status':'incomplete','answer':'YouTube was opened, but I could not select a video.'}
         answer='Opened '+('a YouTube video' if request['video'] else 'the page')+' in your browser.'
+        if request['video']:answer+=' I could not verify playback.'
         if chrome_unavailable:answer+=' Chrome was unavailable, so I used the default browser.'
         return {'status':'completed_unverified','answer':answer}
 

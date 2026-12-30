@@ -175,5 +175,49 @@ class FreefallToolTests(unittest.TestCase):
             self.assertEqual(result['status'],'incomplete')
             self.assertTrue(execute.call_args.kwargs['freefall'])
 
+    def test_direct_calculator_returns_exact_result(self):
+        from jarvis_freefall_tools import direct_request
+        result=direct_request(self.mode,None,make_job('Open calculator and compute 17 * 23'),self.hub)
+        self.assertEqual(result['answer'], '17 * 23 = 391')
+
+    def test_largest_files_root_and_recursive(self):
+        from jarvis_freefall_tools import direct_request
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            (root/'small.js').write_bytes(b'a')
+            (root/'large.tmp').write_bytes(b'a'*30)
+            (root/'sub').mkdir()
+            (root/'sub'/'largest.css').write_bytes(b'a'*50)
+            base=f'Find the 5 largest files in {root}'
+            result=direct_request(self.mode,None,make_job(base),self.hub)
+            self.assertIn('large.tmp: 30 bytes', result['answer'])
+            self.assertNotIn('largest.css', result['answer'])
+            result=direct_request(self.mode,None,make_job(base+' recursively'),self.hub)
+            self.assertLess(result['answer'].index('largest.css'),result['answer'].index('large.tmp'))
+
+
+    def test_safe_rename_and_delete_require_confirmation_and_verify(self):
+        from jarvis_freefall_tools import direct_request
+        with tempfile.TemporaryDirectory(dir=r'E:\workspace') as tmp:
+            folder=Path(tmp)/'jarvis-test'
+            folder.mkdir()
+            notes=folder/'notes.txt'
+            notes.write_text('hello',encoding='utf-8')
+            renamed=folder/'notes_old.txt'
+
+            res=direct_request(None,None,SimpleNamespace(text=f'rename {notes} to notes_old.txt'),None)
+            self.assertEqual(res['status'],'completed')
+            self.assertFalse(notes.exists())
+            self.assertTrue(renamed.exists())
+
+            unconfirmed=direct_request(None,None,SimpleNamespace(text=f'delete {folder}'),None)
+            self.assertEqual(unconfirmed['status'],'incomplete')
+            self.assertIn('Confirmation required',unconfirmed['answer'])
+            self.assertTrue(folder.exists())
+
+            confirmed=direct_request(None,None,SimpleNamespace(text=f'confirm delete {folder}'),None)
+            self.assertEqual(confirmed['status'],'completed')
+            self.assertFalse(folder.exists())
+
 
 if __name__=='__main__':unittest.main()
