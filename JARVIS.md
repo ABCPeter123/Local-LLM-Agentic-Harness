@@ -32,9 +32,9 @@ all phones. If the wrong adapter is selected, use `-MobileAddress 192.168.1.20`
 with the PC's private IPv4 address. Windows may ask for private-network firewall
 access. You can also open the QR window from the desktop dock and enable access.
 
-### Phone microphone
+### Phone microphone (browser voice on paired phone)
 
-Tap the microphone to start a voice conversation. JARVIS sends each spoken
+Tap the microphone in the paired phone browser to start a voice conversation with JARVIS on your PC. This uses the phone's browser microphone over HTTPS and is separate from outbound cellular phone calling below. JARVIS sends each spoken
 turn after a pause, answers aloud, and resumes listening. Tap the stop button
 to end listening and playback. A task already submitted continues until it
 finishes or you stop it in chat. The browser stops voice when the page goes into
@@ -70,6 +70,21 @@ where the phone supports it. HTTP traffic is unencrypted. Use trusted Wi-Fi only
 and avoid port forwarding. A paired device can control JARVIS with the launcher's
 enabled permissions. The normal launcher remains local to the PC. The speaker
 toggle enables reply playback where available.
+
+### Private remote voice on iPhone
+
+With Tailscale connected on the PC and iPhone, launch `start_jarvis.ps1 -TailscaleMobile` to bind the paired-phone interface to this PC's verified Tailscale address. Complete the existing phone HTTPS setup and pairing from the dashboard, then open the pairing link on the iPhone. This is an internet voice session using the paired page, not a cellular call. The page must be open and the flow still needs real-device verification.
+
+For optional iPhone alerts, install the ntfy iPhone app and enable notifications. Run `python -B jarvis_remote_alert.py setup` on the PC, and subscribe to the displayed private topic in the app. Do not share the topic. Run `python -B jarvis_remote_alert.py test` to publish a generic test alert. Once configured, a direct request such as "call me" sends that generic alert; tap it and open the paired Jarvis page. Publishing does not confirm delivery, open the page, or establish a call. ntfy.sh receives the notification and the PC's IP address and normally caches the generic message for 12 hours so clients can recover missed messages.
+
+### Outbound phone calling
+
+Outbound phone calling is partially implemented and has not been verified with a real call. The normal graphical runtime does not start the call service, and the browser microphone is not connected to the outbound call. The local webhook does not yet authenticate provider requests and must not be exposed publicly.
+
+- **Allowlist & confirmation**: Dialing is restricted to your configured number (`JARVIS_PHONE_MY_NUMBER` or `my_number` in `~/.jarvis-local/phone.json`) and any numbers in `JARVIS_PHONE_ALLOWLIST` / `allowed_numbers`. Calls require explicit confirmation (`confirmed=true`) before dialing.
+- **Credentials**: Store Twilio credentials in the OS keyring (`jarvis-local-phone`) or environment variables (`JARVIS_TWILIO_ACCOUNT_SID`, `JARVIS_TWILIO_AUTH_TOKEN`, `JARVIS_TWILIO_FROM_NUMBER`, `JARVIS_TWILIO_TWIML_URL`). Never put credentials in source or logs.
+- **Audio & echo control**: `jarvis_phone.py` converts between 16 kHz mono float32 audio and 8 kHz G.711 mu-law, and uses a half-duplex echo gate so JARVIS's own TTS playback is not transcribed as caller speech. `TwilioMediaStreamBridge` and `CallManager.attach_media_stream` bridge Twilio Media Streams JSON events into `CallSession.run_turn_loop`.
+- **Live microphone pass-through**: The call manager contains audio forwarding methods, but microphone capture and speaker playback are not connected to the live UI. Do not treat the tool as a working live microphone feature.
 
 ## V28 window and file access updates
 

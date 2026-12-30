@@ -9,6 +9,7 @@ param(
     [switch]$Text,
     [switch]$Mobile,
     [string]$MobileAddress = "",
+    [switch]$TailscaleMobile,
     [string]$McpConfig = "",
     [switch]$PromptLookup = $true,
     [switch]$NoFreefall,
@@ -17,6 +18,15 @@ param(
     [string]$Data = (Join-Path $PSScriptRoot "jarvis-data")
 )
 $ErrorActionPreference = "Stop"
+if ($TailscaleMobile) {
+    if ($MobileAddress) { throw "Choose either -TailscaleMobile or -MobileAddress." }
+    $tailscale = Get-Command tailscale -ErrorAction Stop
+    $MobileAddress = ((& $tailscale.Source ip -4) | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or -not $MobileAddress) {
+        throw "Tailscale has no active IPv4 address. Connect Tailscale and try again."
+    }
+    $MobileAddress = $MobileAddress.Trim()
+}
 Write-Host "JARVIS source: $PSScriptRoot"
 if ($K2) {
     if ($Model) { throw "Choose either -K2 or -Model." }

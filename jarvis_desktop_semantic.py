@@ -257,7 +257,7 @@ def fill_fields(ui,foreground,fields):
     if not isinstance(fields,list) or not 1<=len(fields)<=12:
         raise ValueError('Provide 1 to 12 fields')
     window=foreground(ui)
-    available=list(_visible(window,control_type='Edit'))
+    available=list(_visible(window,kinds={'Edit','ComboBox'}))
     matched=[];used=set()
     for item in fields:
         if not isinstance(item,dict) or set(item)!={'name','value'}:
@@ -267,7 +267,7 @@ def fill_fields(ui,foreground,fields):
             raise ValueError('Invalid field name or value')
         if name.casefold() in used:raise ValueError('Duplicate field name')
         used.add(name.casefold())
-        matches=[child for child,row in available if row['type']=='Edit' and row['enabled']
+        matches=[child for child,row in available if row['type'] in ('Edit','ComboBox') and row['enabled']
                  and row['name'].casefold()==name.casefold()]
         if len(matches)!=1:raise ValueError('Field missing or ambiguous: '+name[:180])
         matched.append((name,value,matches[0]))
@@ -277,8 +277,13 @@ def fill_fields(ui,foreground,fields):
             if foreground(ui).handle!=window.handle:raise ValueError('Foreground window changed')
             if not child.is_visible() or not child.is_enabled() or child.element_info.element.CurrentIsPassword:
                 raise ValueError('Field no longer available')
-            child.set_edit_text(value)
-            verified=child.get_value()==value
+            try:
+                child.set_edit_text(value)
+            except (AttributeError, NotImplementedError):
+                child.iface_value.SetValue(value)
+            try: actual=child.get_value()
+            except (AttributeError, NotImplementedError): actual=child.iface_value.CurrentValue
+            verified=actual==value
             receipts.append({'name':name[:180],'verified':verified})
         except Exception:
             receipts.append({'name':name[:180],'verified':False,'error':'Field could not be written or read back'})

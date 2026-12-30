@@ -159,7 +159,8 @@ class FreefallMode:
             import copy
             job=copy.copy(job);job.history=[]
         # Preserve the specialized browser handlers for a complete request.
-        steps=[job.text] if browser_request(job.text) else linearize(job.text)
+        from jarvis_freefall_browser import maps_navigation_request
+        steps=[job.text] if browser_request(job.text) or maps_navigation_request(job.text) else linearize(job.text)
         if len(steps)>1:
             return run_plan(self,api,job,hub,steps,self._run_single)
         return self._run_single(api,job,hub)
@@ -168,12 +169,18 @@ class FreefallMode:
         from jarvis_inference import SharedModelAPI
         from jarvis_freefall_chat import route
         from jarvis_freefall_pointer import pointer_request
-        from jarvis_freefall_browser import browser_request
+        from jarvis_freefall_browser import browser_request,maps_navigation_request,direct_maps_route,verify_maps_route
         from jarvis_freefall_tools import (tool_request,capability_question,capability_answer,retry_request,
                                            app_request,mode_correction)
         from jarvis_freefall_conversation import clean_lead
         phrase=clean_lead(job.text)
         history=getattr(job,'history',[]) or []
+        from jarvis_phone import phone_capability_question, phone_capability_answer
+        if phone_capability_question(job.text):
+            return phone_capability_answer(self.state.parent)
+        from jarvis_remote_alert import is_conversation_request, conversation_answer
+        if is_conversation_request(job.text):
+            return conversation_answer(self.state.parent)
         if isinstance(api,SharedModelAPI) and not getattr(api,'profile',{}).get('vision'):
             raise RuntimeError('Freefall requires the shared Qwen 4B vision server.')
         previous=retry_request(job.text,getattr(job,'history',[]))
@@ -185,10 +192,12 @@ class FreefallMode:
         if capability_question(job.text):
             return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner),self.autonomous)
         pointer=pointer_request(job.text)
-        browser=browser_request(job.text)
+        browser=direct_maps_route(job.text)
+        maps_navigation=not browser and maps_navigation_request(job.text)
+        if not browser and not maps_navigation:browser=browser_request(job.text)
         app=app_request(job.text)
         from jarvis_freefall_intent import desktop_intent
-        route_name='agent' if desktop_intent(job.text) else tool_request(job.text) or route(job.text,getattr(job,'history',[]))
+        route_name='agent' if maps_navigation or desktop_intent(job.text) else tool_request(job.text) or route(job.text,getattr(job,'history',[]))
         from jarvis_freefall_tasks import trace_event
         trace_event(hub,job,'route',('browser_'+browser['followup'] if browser and browser.get('followup')
                     else 'browser' if browser else 'app' if app else 'pointer' if pointer else route_name))
@@ -201,7 +210,7 @@ class FreefallMode:
             if not self.desktop.acquire(getattr(job,'cancel',threading.Event()),
                                         getattr(hub,'stop',threading.Event())):raise InterruptedError('Stopped')
         try:
-            if app:
+            if app and not browser:
                 from jarvis_freefall_tools import launch_app
                 if hasattr(hub,'progress'):hub.progress('phase',{'name':'Opening '+app})
                 return launch_app(app,job.cancel,self.popen)
@@ -210,6 +219,8 @@ class FreefallMode:
                 if getattr(job,'browser_opened',False):
                     result=self.browser.navigate(browser,job.cancel)
                 else:result=self.browser.run({**browser,'reuse':True},job.cancel)
+                if browser.get('route_places') and result.get('status')=='completed_unverified':
+                    return verify_maps_route(browser,job.cancel)
                 if browser.get('followup')=='chess_bot' and result.get('status')=='completed_unverified':
                     if job.cancel.wait(1) or hub.stop.is_set():raise InterruptedError('Stopped')
                     import copy
@@ -223,7 +234,10 @@ class FreefallMode:
                         self.desktop.release();needs_desktop=False
                     return self._run_routed(api,job,hub,None,'agent')
                 return result
-            return self._run_routed(api,job,hub,pointer,route_name)
+            result=self._run_routed(api,job,hub,pointer,route_name)
+            if maps_navigation and result.get('status') in ('completed','verified','completed_unverified'):
+                return {'status':'incomplete','answer':'I could not independently confirm that Google Maps shows the requested route. Please check the starting point, destination, and route on the map.'}
+            return result
         finally:
             if needs_desktop:self.desktop.release()
 

@@ -17,6 +17,23 @@ class MobileTests(unittest.TestCase):
             self.assertIsNone(private_address(address))
         with self.assertRaises(ValueError):mobile_address('8.8.8.8')
 
+    def test_tailscale_address_must_match_the_local_client(self):
+        with patch('jarvis_mobile.tailscale_address', return_value='100.80.1.5'):
+            self.assertEqual(mobile_address('100.80.1.5'),'100.80.1.5')
+            self.assertIsNone(private_address('100.80.1.6'))
+        with patch('jarvis_mobile.tailscale_address', return_value=None):
+            self.assertIsNone(private_address('100.80.1.5'))
+
+    def test_tailscale_address_uses_only_local_client_ip(self):
+        from jarvis_mobile import tailscale_address
+        with patch('jarvis_mobile.shutil.which',return_value='tailscale'), \
+             patch('jarvis_mobile.subprocess.run',return_value=SimpleNamespace(stdout='100.80.1.5\n')) as run:
+            self.assertEqual(tailscale_address(),'100.80.1.5')
+            self.assertEqual(run.call_args.args[0],['tailscale','ip','-4'])
+        with patch('jarvis_mobile.shutil.which',return_value='tailscale'), \
+             patch('jarvis_mobile.subprocess.run',return_value=SimpleNamespace(stdout='8.8.8.8\n')):
+            self.assertIsNone(tailscale_address())
+
     def test_pairing_and_api_require_session_and_token(self):
         hub = Hub(); mobile = MobileAccess()
         server = LocalServer(('127.0.0.1', 0), handler_for(hub, None, mobile=mobile))
@@ -65,6 +82,10 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(request('GET','/',{**auth,'Host':'evil.example'})[0],403)
         self.assertEqual(request('GET','/api/mobile/pairing',auth)[0],403)
         self.assertEqual(request('POST','/api/mobile/new-code',auth,'{}')[0],403)
+        modes=[]
+        hub.set_freefall_autonomous=lambda enabled:modes.append(enabled)
+        self.assertEqual(request('POST','/api/freefall/control-mode',auth,json.dumps({'mode':'autonomous'}))[0],200)
+        self.assertEqual(modes,[True])
 
     def test_new_code_preserves_existing_sessions_and_stop_revokes_access(self):
         hub=Hub();service=MobileService(hub,None,None,0);self.addCleanup(service.stop)

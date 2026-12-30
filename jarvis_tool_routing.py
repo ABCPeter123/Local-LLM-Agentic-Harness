@@ -13,7 +13,7 @@ def tool_extensions(allow_write):
             'type':'object','properties':{'path':{'type':'string'},'content':{'type':'string'}},
             'required':['path','content'],'additionalProperties':False}
         extra.append(batch)
-    extra.append(spec('enable_tool_group','Enable a specific tool by name or a group. Groups: source, workspace, commands, web, system, git, accounts, desktop, research, utility, visuals, all.',
+    extra.append(spec('enable_tool_group','Enable a specific tool by name or a group. Groups: source, workspace, commands, web, system, git, accounts, phone, desktop, research, utility, visuals, all.',
                       {'group':'string'},['group']))
     return extra
 
@@ -36,10 +36,12 @@ def suggested_groups(task):
     add('git', r'\b(git|branch|commit|diff|history|changes)\b')
     add('commands', r'\b(command|commands|terminal|powershell|shell|execute|run|tests?|install)\b')
     add('accounts', r'\b(email|emails|mail|gmail|outlook|account|mcp|connector|calendar|meeting|appointment|contacts|drive|onedrive|sharepoint)\b|\b(?:reply|respond)\s+to\s+(?:the\s+)?(?:thread|message)\b')
+    add('phone', r'\b(?:phone|telephone|cellular|dial|hang\s*up)\b|\bcall\s+(?:me|my\s+(?:phone|number)|the\s+number|\+?\d)\b')
     add('desktop', r'\b(screen|desktop|windows?|click|mouse|keyboard|screenshot|browser|tabs?|form|application|fill|launch|switch|drag|scroll|focus|toggle|expand|collapse|select|press|open|maximize|minimize|restore)\b')
     add('visuals', r'\b(graph|graphs|chart|charts|dashboard|visualization|visualizations|visualise|visualize|plot|pdf|diagram|display)\b')
     add('research', r'\b(delegate|subagent|sub-agent|agents|parallel research)\b')
     add('utility', r'\b(calculate|compute|math|arithmetic|remember|recall|memory|notes?|csv|tsv|spreadsheet|table)\b')
+    add('utility', r'\b(?:my\s+(?:home|house|work|workplace|office|place|address)|(?:direct|directions?|navigate|route|go|get|drive|walk|commute)\s+(?:me\s+)?(?:to|from)\s+(?:my\s+)?(?:home|house|work|workplace|office|place))\b')
     return groups
 
 

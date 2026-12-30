@@ -1395,7 +1395,6 @@ def handler_for(hub,voice,speaker=None,mobile=None):
                     hub.emit('critterhq_callback',payload)
                     return self.send(200,{'ok':True,'received_at':received_at,'run_id':payload['run_id']})
                 if self.path=='/api/freefall/control-mode':
-                    if mobile:return self.send(403,{'error':'Desktop access required'})
                     mode=data.get('mode')
                     if mode not in ('supervised','autonomous'):raise ValueError('Invalid control mode')
                     hub.set_freefall_autonomous(mode=='autonomous')

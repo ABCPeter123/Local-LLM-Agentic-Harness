@@ -7,12 +7,14 @@ Start here for orientation, then read the linked source and recent logs for the 
 - Active checkout: `E:\workspace\jarvis-freefall`, branch observed: `jarvis-freefall-integration`. Check Git before editing. Do not move the workspace or modify `E:\freefall`.
 - JARVIS and Freefall are modes of one assistant and should share a single local Qwen runtime. Avoid competing model processes. Freefall is continuous conversation and desktop control; JARVIS uses the wake phrase in normal voice mode.
 - User wants fast Parakeet transcription, a transparent floating response window, microphone and speech controls, task progress, truthful action verification, and general desktop capabilities.
+- Desktop field batches support Edit and ComboBox controls, with unique-name preflight and read-back; live UI support depends on the application exposing a writable accessibility value.
 - Inspect recent relevant state/logs in `E:\workspace\jarvis-freefall\jarvis-data\state` before changing code. Never expose credentials or put runtime data in Git. See `AGENTS.md` for workflow and CI.
 
 ## Task routing graph
 
 | Task | Entry points | Follow edges to |
 | --- | --- | --- |
+| Task-specific tool guidance | `jarvis.py` → `jarvis_knowledge.py` | `jarvis_recipes.py` matches common requests to tool sequences and outcome checks. `test_jarvis_knowledge.py` checks retrieval and prompt size. |
 | Startup and model | `start_jarvis.ps1`, `jarvis.py`, `engine.py` | `jarvis_runtime.py`, `jarvis_runtime_profile.py`, `jarvis_inference.py`; runtime selection and server context |
 | Voice, wake word, transcription | `jarvis_live_audio.py`, `jarvis_parakeet.py` | `jarvis_audio_core.py`, `jarvis_audio_host.py`, `jarvis_speech_gate.py`, `jarvis_mobile_transcribe.py`; vendored Freefall STT: `vendor/freefall/src/freefall/audio/stt.py` and `vendor/freefall/src/freefall/audio/local_speech.py`; `FREEFALL_INTEGRATION.md` |
 | Freefall conversation and mode | `jarvis_freefall.py`, `jarvis_freefall_conversation.py` | `jarvis_freefall_chat.py`, `jarvis_freefall_intent.py`, `jarvis_freefall_model_proxy.py`, `jarvis_freefall_tasks.py` |
@@ -22,6 +24,10 @@ Start here for orientation, then read the linked source and recent logs for the 
 | Multi-agent delegation | `delegate.ps1`, `agent_delegate.py` | 100% hands-free headless runner (`doctor`, `run`, `chain`) for `qwen` (local `127.0.0.1:8081`), `codex`, and `gemini` (`agy`), with Qwen slot lock, low-effort cost guard, and audit logs in `E:\workspace\jarvis-freefall\jarvis-data\state\delegations` |
 | Existing source dependency graph | `project_graph.py` | static Python and relative JS import edges; approximate, dynamic imports may be absent. `README.md` V7.4 describes its cache. |
 | Product behavior | `JARVIS.md`, `FREEFALL_INTEGRATION.md` | historical documentation; check current implementation and logs before relying on version-specific claims |
+
+Outbound calling: `jarvis_phone.py`, `jarvis_tools.py`, and `jarvis_tool_routing.py` provide partial provider and audio integration. Both Jarvis and Freefall answer calling-capability questions using current configuration. Graphical startup, browser microphone, authenticated public callbacks, and real-call verification remain incomplete. Separately, `start_jarvis.ps1 -TailscaleMobile` binds the paired-phone voice interface to the PC's verified Tailscale IP. Opt-in `jarvis_remote_alert.py` publishes generic ntfy alerts; device delivery and voice remain unverified.
+
+Freefall sends explicit Home-to-Work and Work-to-Home requests directly to Maps and checks both fields and a route summary before confirming. The verifier reads paginated controls and supports Edit and ComboBox fields with separate values; it still requires recognizable Home/Work labels and a combined time-and-distance summary. Other Google Maps navigation requests are kept together and routed through the agent (`jarvis_freefall.py`, `jarvis_freefall_browser.py`); an agent success claim alone is reported as unconfirmed. Browser opening alone retains the shortcut. Live resolution of saved places depends on Maps and desktop access.
 
 ## Evidence and current setup
 

@@ -56,6 +56,14 @@ class RepairCompletionTests(unittest.TestCase):
         self.agent.observe_tool_result('run_project',{'path':'sample.py'},'exit=0\n')
         self.assertIsNone(self.ws.verified)
 
+    def test_opening_page_keeps_follow_up_actions_available(self):
+        self.agent.require_changes = False
+        self.agent.task = 'Open the report and summarize the totals.'
+        self.ws.opened_page = {'path': 'report.html', 'evidence': 'Report visible'}
+        for tool in ('run_project', 'show_visual'):
+            with self.subTest(tool=tool):
+                self.assertIsNone(self.agent.finish_after_tool(tool))
+
     def test_does_not_finish_before_other_requested_actions(self):
         self.agent.task='Fix sample.py, run tests, and document the changes.'
         self.agent.observe_tool_result('run_project',{'path':'sample.py'},'exit=0\n')

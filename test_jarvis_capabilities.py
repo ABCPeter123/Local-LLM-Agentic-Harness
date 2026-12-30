@@ -99,5 +99,14 @@ for line in sys.stdin:
                          'Result\n```python\nx="\U0001f600"\n```')
         self.assertNotIn('\U0001f680',spoken('Done. \U0001f680','verified'))
 
+    def test_capability_reports_phone_calling(self):
+        from jarvis_freefall_tools import capability_answer
+        ans=capability_answer({'web':False,'write':True,'commands':False},False,True)
+        self.assertIn('phone calling setup',ans['answer'])
+        self.assertNotIn('make outbound phone calls',ans['answer'])
+        report=capability_report(True,False,False,False,{})
+        self.assertTrue(any('phone calling' in w.lower() for w in report['workflows']))
+        self.assertIn('start_phone_call',{t['name'] for t in report['tools']})
+
 
 if __name__=='__main__':unittest.main()

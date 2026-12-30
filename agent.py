@@ -372,7 +372,7 @@ class Agent:
         key=digest(json.dumps(p,sort_keys=True,ensure_ascii=False).encode('utf8'))
         cache=getattr(self,'_size_cache',{})
         if key in cache:return cache[key]
-        shape=json.dumps([p['tools'],p['chat_template_kwargs']],sort_keys=True,ensure_ascii=False)
+        shape=self._prompt_shape(p)
         messages=p['messages'];previous=getattr(self,'_size_exact',None)
         if previous and shape==previous[0] and messages[:len(previous[1])]==previous[1]:
             extra=messages[len(previous[1]):]
@@ -389,6 +389,19 @@ class Agent:
         if len(cache)>64:cache.clear()
         cache[key]=count;self._size_cache=cache
         return count
+    @staticmethod
+    def _prompt_shape(payload):
+        return json.dumps([payload['tools'],payload['chat_template_kwargs']],sort_keys=True,ensure_ascii=False)
+
+    def remember_prompt_size(self,payload,response):
+        # The server already counted this prompt. Only reuse it for the same
+        # template and an unchanged message prefix, as in size().
+        count=(response.get('usage') or {}).get('prompt_tokens')
+        if type(count) is not int or count<=0 or count>=self.ctx:
+            return
+        from copy import deepcopy
+        self._size_exact=(self._prompt_shape(payload),deepcopy(payload['messages']),count)
+
     def compact(self):
         p=self.payload()
         reserve=p['max_tokens']+376
@@ -465,6 +478,7 @@ class Agent:
         start=time.monotonic(); nudges=0; action_nudges=0; failed_final=None
         research_rejections=0
         desktop_web_streak=0
+        repeated_call_streak=0;last_repeated_tool=None
         source_windows={};blocked_reads=0;read_starts={};read_action_hint=False
         policy=VerificationLoop(self,getattr(self,'repair_reserve',0)) if getattr(self,'auto_verify',False) and self.ws.verify_argv and self.ws.allow_write else None
         try:
@@ -512,6 +526,12 @@ class Agent:
                                 ('read_file','search','locate','list_files','inspect_api')]
                     p['messages']=p['messages']+[{'role':'user','content':
                         'Repeated unchanged reads produced no progress. Use the source already provided to make the next edit or answer.'}]
+                if last_repeated_tool and len(p['tools'])>1:
+                    blocked_tool=last_repeated_tool;last_repeated_tool=None
+                    p={**p,'tools':[t for t in p['tools'] if t['function']['name']!=blocked_tool]}
+                    p['messages']=p['messages']+[{'role':'user','content':
+                        f'Do not call {blocked_tool} again with the same arguments. Choose a different tool or answer directly.'}]
+                else:last_repeated_tool=None
                 guard=getattr(self.ws,'research_guard',None)
                 synthesis_only=False
                 if guard and guard.exhausted:
@@ -528,6 +548,7 @@ class Agent:
                 self.turn+=1; self.api_calls+=1; self.save()
                 before_epoch=self.ws.epoch; discovery_before=self.discovery_streak; useful=False;repeated=False
                 r=self.api.request('/v1/chat/completions',p,timeout=300); c=r['choices'][0]; m=c['message']; calls=(m.get('tool_calls') or []) if c.get('finish_reason')!='length' else []
+                self.remember_prompt_size(p,r)
                 if getattr(self,'efficient_coding',False):
                     self.coding_retry_budget=2048 if c.get('finish_reason')=='length' else 0
                 if getattr(self,'final_answer_only',False) and (m.get('tool_calls') or
@@ -564,6 +585,28 @@ class Agent:
                         gap=action_gap(self.task,events,self.answer)
                         if getattr(self.ws,'desktop_needs_check',False):
                             gap='Inspect the last action using desktop_query (preferred for exact labels and input field values), desktop_read_text, desktop_wait, desktop_inspect, or desktop_look.'
+                        elif (not gap and getattr(self.ws,'desktop_revision',0)>0
+                              and getattr(self,'desktop_verified_revision',-1)<getattr(self.ws,'desktop_revision',0)):
+                            gap='Verify the actual window controls and input field values using desktop_query or desktop_inspect (do not rely only on desktop_look).'
+                        if not gap:
+                            for obs_name in ('desktop_inspect','desktop_query'):
+                                obs_raw=events.get(obs_name,'')
+                                if not obs_raw or str(obs_raw).startswith(('ERROR','Denied','Repeated')):continue
+                                try:obs=json.loads(obs_raw)
+                                except (TypeError,ValueError):continue
+                                if not isinstance(obs,dict) or not isinstance(obs.get('controls'),list):continue
+                                dest_ctrls=[c for c in obs['controls'] if isinstance(c,dict) and 'destination' in str(c.get('name','')).lower()]
+                                if not dest_ctrls:continue
+                                dest_val=str(dest_ctrls[0].get('value','')).strip()
+                                origin_filled=any(isinstance(c,dict) and ('starting point' in str(c.get('name','')).lower() or 'origin' in str(c.get('name','')).lower()) and str(c.get('value','')).strip() for c in obs['controls'])
+                                m_addr=re.search(r'\b(?:destination|directions?\s+to|direct\s+to|navigate\s+to|route\s+to)\s+([A-Za-z0-9][^,\n;.!?]*)',self.task,re.I)
+                                req_addr=m_addr.group(1).strip() if m_addr else ''
+                                req_addr=re.sub(r'\s+(?:on|in|using)\s+(?:my\s+)?google\s+maps?$','',req_addr,flags=re.I).strip()
+                                req_addr=re.sub(r'\s+from\s+.+$','',req_addr,flags=re.I).strip()
+                                personal_dest=bool(re.fullmatch(r'(?:(?:my|the)\s+)?(?:home|house|work|workplace|office|place|apartment|condo|dorm|school)',req_addr,re.I))
+                                if (not dest_val and (origin_filled or 'destination' in self.task.lower())) or (req_addr and not personal_dest and req_addr.lower() not in dest_val.lower()) or (personal_dest and (not dest_val or 'from my current location' in dest_val.lower())):
+                                    gap='The observed destination field is empty or does not match the requested destination. Clear any misplaced value (such as in the starting point/origin), enter the requested destination in the destination field, and verify again.'
+                                break
                         if gap:
                             evidence=(getattr(self.ws,'desktop_revision',0),tuple(sorted(events.items())))
                             if evidence==getattr(self,'last_missing_evidence',None) or any(
@@ -734,8 +777,11 @@ class Agent:
                                 result='Repeated empty desktop_query. Use desktop_inspect to identify actionable fields.'
                         elif self.seen[key]>2 and n!='verify':
                             result='Repeated call. Use a different approach.'
+                            repeated=True;repeated_call_streak+=1;last_repeated_tool=n
                             if getattr(self.ws,'freefall',False) and n in ('desktop_action','open_url','desktop_inspect','desktop_look'):
                                 self.blocked_reason='Stopped repeated desktop calls without verified progress. The task remains incomplete.'
+                            elif repeated_call_streak>=3 or self.seen[key]>4:
+                                self.blocked_reason='Stopped repeated tool calls without progress. The task remains incomplete.'
                         else:
                             self.pending={'tool':n,'args':args}; self.save()
                             if n=='enable_tool_group' and callable(getattr(self,'enable_tool_group',None)):
@@ -786,6 +832,10 @@ class Agent:
                                 self.blocked_reason='Four file searches returned no usable matches. Specify a filename or directory to continue.'
                         elif self.ws.epoch!=before_epoch:self.discovery_failures=0
                     result=self.observe_tool_result(n,args,result)
+                    if ((n in ('desktop_query','desktop_inspect','desktop_read_text','desktop_wait')
+                         or (n!='desktop_look' and not getattr(self.ws,'desktop_needs_check',False)))
+                            and not str(result).startswith(('ERROR','Denied','Repeated'))):
+                        self.desktop_verified_revision=getattr(self.ws,'desktop_revision',0)
                     if getattr(self,'desktop_goal',False):
                         from jarvis_desktop_tools import is_mutation
                         if n in (*WEB_TOOLS,'web_links'):desktop_web_streak+=1
@@ -799,7 +849,7 @@ class Agent:
                                 self.blocked_reason='I could not inspect the current page. '+str(result)[:240]
                                 self.inspect_existing_page=False
                         else:self.inspect_existing_page=False
-                    if not str(result).startswith(('ERROR','Repeated','No matches','No ranked','(empty)')) and self.seen.get(key,0)==1 and (not self.smart or not str(result).startswith(('No matching notes.','Denied.','Plan recorded:'))):useful=True
+                    if not str(result).startswith(('ERROR','Repeated','No matches','No ranked','(empty)')) and self.seen.get(key,0)==1 and (not self.smart or not str(result).startswith(('No matching notes.','Denied.','Plan recorded:'))):useful=True;repeated_call_streak=0
                     self.receipts.append(f'{n}: {clip(str(result),350)}'); print(f'[{self.turn}] {n}: {preview(str(result))}',flush=True)
                     if getattr(self,'on_event',None):self.on_event('tool_result',{'name':n,'target':target,'result':clip(str(result),1600)})
                     group.append({'role':'tool','tool_call_id':call.get('id',f'call_{self.turn}_{i}'),

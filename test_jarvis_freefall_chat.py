@@ -37,7 +37,8 @@ class FreefallChatTests(unittest.TestCase):
             self.assertEqual(route(text), 'screen', text)
         for text in ('Click the blue button', 'Read my file', 'Open the browser',
                      'What is on my screen and click the button', 'What is the weather today?',
-                     'Explain this and open my file', 'What is in my file?'):
+                     'Explain this and open my file', 'What is in my file?',
+                     'direct from my home to my work'):
             self.assertEqual(route(text), 'agent', text)
         self.assertEqual(route('What color is it?', [{'request': 'What is on my screen?'}]), 'screen')
         self.assertEqual(route('What does it say?', [{'request': 'What is on my screen?'}]), 'screen')

@@ -15,6 +15,8 @@ class RoutingTests(unittest.TestCase):
         self.assertIn('accounts', suggested_groups('Send an email with Gmail'))
         self.assertIn('system', suggested_groups('How much GPU memory is installed?'))
         self.assertIn('workspace', suggested_groups('Fix the Python module'))
+        self.assertIn('utility', suggested_groups('go to google map and direct to work from my current location'))
+        self.assertNotIn('utility', suggested_groups('work on the Python module'))
 
     def test_selection_preserves_schema_order(self):
         tools = [{'function': {'name': n}} for n in

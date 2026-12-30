@@ -258,11 +258,21 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
     return()=>{window.removeEventListener('resize',update);v?.removeEventListener('resize',update);v?.removeEventListener('scroll',update);
       el.style.removeProperty('--mobile-height');el.style.removeProperty('--mobile-top');};
   },[mobile]);
-  const [open,setOpen]=useState([]),[rects,setRects]=useState({}),[menu,setMenu]=useState(false),[audioMenu,setAudioMenu]=useState(false);
+  const [open,setOpen]=useState([]),[order,setOrder]=useState([]),[rects,setRects]=useState({}),[menu,setMenu]=useState(false),[audioMenu,setAudioMenu]=useState(false);
   const [text,setText]=useState(''),input=useRef(null),previous=useRef(null);
   const available=new Map(items.map(i=>[i.id,i]));
-  const show=useCallback(id=>{setOpen(old=>old.at(-1)===id?old:[...old.filter(x=>x!==id),id]);setMenu(false);setAudioMenu(false);},[]);
-  const close=useCallback(id=>setOpen(old=>old.filter(x=>x!==id)),[]);
+  const show=useCallback(id=>{
+    setOpen(old=>old.includes(id)?old:[...old,id]);
+    setOrder(old=>old.at(-1)===id?old:[...old.filter(x=>x!==id),id]);
+    setMenu(false);setAudioMenu(false);
+  },[]);
+  const focus=useCallback(id=>{
+    setOrder(old=>old.at(-1)===id?old:[...old.filter(x=>x!==id),id]);
+  },[]);
+  const close=useCallback(id=>{
+    setOpen(old=>old.filter(x=>x!==id));
+    setOrder(old=>old.filter(x=>x!==id));
+  },[]);
   const report=useCallback((id,r)=>setRects(old=>{
     const prev=old[id];
     if(!r){if(!prev)return old;const next={...old};delete next[id];return next;}
@@ -287,6 +297,7 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
   useEffect(()=>{
     const ids=new Set(items.map(i=>i.id));
     setOpen(old=>{const next=old.filter(id=>ids.has(id));return next.length===old.length?old:next;});
+    setOrder(old=>{const next=old.filter(id=>ids.has(id));return next.length===old.length?old:next;});
   },[items]);
   const chatOpen=open.includes('chat');
   const toggleChat=()=>chatOpen?close('chat'):show('chat');
@@ -319,10 +330,15 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
       <div className="orb-status" role="status" aria-live="polite"><i className={mode}/><span>J.A.R.V.I.S.</span><small>{status}</small></div>
       {!mobile&&<div className="orb-speed" title="Output tokens per second. ~ indicates an estimate.">{speedLabel(state)}</div>}
     </div>
-    {(phone?(chatOpen?['chat']:[]):mobile?open.slice(-1):open).map((id,index)=>available.has(id)&&<FloatingPanel key={(state.workspace||'')+':'+id} item={available.get(id)} index={index}
-      scope={state.workspace} focus={show} close={close} report={report} mobile={mobile}/>)}
+    {(mobile?order.slice(-1):open).map(id=>{
+      if(!available.has(id))return null;
+      const zIndex=order.indexOf(id);
+      return <FloatingPanel key={(state.workspace||'')+':'+id} item={available.get(id)}
+        index={zIndex<0?open.indexOf(id):zIndex}
+        scope={state.workspace} focus={focus} close={close} report={report} mobile={mobile}/>;
+    })}
     <div className="command-dock">
-      {!state.mobile_access&&state.freefall_available!==false&&<div className="freefall-task-controls">
+      {state.freefall_available!==false&&<div className="freefall-task-controls">
         <button type="button" className="freefall-mode-toggle" aria-label="Freefall mode"
           aria-pressed={!!state.freefall} onClick={()=>submit(state.freefall?'Freefall off':'Freefall on')}>
           Freefall {state.freefall?'on':'off'}
@@ -357,8 +373,8 @@ export function OrbWorkspace({state,items,submit,voiceAction,phoneVoice,connecte
         {audioControls}
       </section>}
       <form className={'dock-input'+(state.mobile_access?' remote-dock':'')} onSubmit={e=>{e.preventDefault();send();}}>
-        {!phone&&<button type="button" className="dock-menu-button" aria-label="Show windows" aria-expanded={menu}
-          onClick={()=>{setMenu(!menu);setAudioMenu(false);}}>▦</button>}
+        <button type="button" className="dock-menu-button" aria-label="Show windows" aria-expanded={menu}
+          onClick={()=>{setMenu(!menu);setAudioMenu(false);}}>▦</button>
         {!state.mobile_access&&<button type="button" className="dock-mobile-button" onClick={()=>show('mobile-pairing')}
           title="Mobile QR pairing" aria-label="Mobile QR pairing">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">

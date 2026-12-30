@@ -68,6 +68,94 @@ class AgenticTests(unittest.TestCase):
         self.mode.tool_runner.assert_called_once()
         self.assertFalse(self.mode.desktop.lock.locked())
 
+    def test_saved_route_skips_agent_and_requires_route_evidence(self):
+        self.mode.browser=SimpleNamespace(run=Mock(return_value={'status':'completed_unverified'}))
+        self.mode.tool_runner=Mock()
+        controls=[{'type':'Edit','name':'Starting point Home'},
+                  {'type':'Edit','name':'Destination Work'}]
+        view={'window':'Google Maps - Google Chrome','controls':controls}
+        with patch('jarvis_desktop.semantic',return_value=view), patch.object(threading.Event,'wait',return_value=False):
+            for request in ('go to google maps and directfrom home to work',
+                            'go on google map and setup from my home to my work',
+                            'on google maps give me direction from my home to my work',
+                            'direct from my home to my work'):
+                with self.subTest(request=request):
+                    controls[:]=[{'type':'Edit','name':'Starting point Home'},
+                                 {'type':'Edit','name':'Destination Work'}]
+                    result=self.mode.run(None,job(request),self.hub)
+                    self.assertEqual(result['status'],'completed_unverified')
+                    controls.append({'type':'Button','name':'25 min (12 km)'})
+                    result=self.mode.run(None,job(request),self.hub)
+                    self.assertEqual(result['status'],'completed')
+                    self.assertIn('25 min',result['answer'])
+        self.mode.tool_runner.assert_not_called()
+        self.assertEqual(self.mode.browser.run.call_args.args[0]['url'],
+                         'https://www.google.com/maps/dir/?api=1&origin=home&destination=work')
+
+    def test_maps_navigation_reaches_agent_as_complete_request(self):
+        self.mode.browser=SimpleNamespace(run=Mock(side_effect=AssertionError('navigation bypassed agent')))
+        self.mode.tool_runner=Mock(return_value={'status':'incomplete','answer':'Destination needs checking.'})
+        for request in ('go to google map and direct to work from my current location',
+                        'open google maps and navigate to the place I mentioned from here',
+                        'go on google maps and direct to 33 dunfield in toronto'):
+            with self.subTest(request=request):
+                self.mode.tool_runner.reset_mock()
+                result=self.mode.run(None,job(request),self.hub)
+                self.assertEqual(result['status'],'incomplete')
+                self.mode.tool_runner.assert_called_once()
+                self.assertIn(request, str(self.mode.tool_runner.call_args))
+        self.mode.browser.run.assert_not_called()
+
+    def test_saved_route_verification_reads_paginated_combobox_values(self):
+        from jarvis_freefall_browser import verify_maps_route
+        pages={0:{'window':'Google Maps - Google Chrome','controls':[
+            {'type':'ComboBox','name':'Choose starting point','value':'Home'},
+            {'type':'ComboBox','name':'Choose destination','value':'Work'}], 'next_offset':2},
+            2:{'window':'Google Maps - Google Chrome','controls':[
+                {'type':'Button','name':'25 min (12 km)'}], 'next_offset':None}}
+        def query(_op,args,_cancel):return pages[args['offset']]
+        with patch('jarvis_desktop.semantic',side_effect=query), patch.object(threading.Event,'wait',return_value=False):
+            request={'route_places':('home','work')}
+            self.assertEqual(verify_maps_route(request,threading.Event())['status'],'completed')
+            pages[0]['controls'][1]['value']='Home'
+            self.assertEqual(verify_maps_route(request,threading.Event())['status'],'completed_unverified')
+            pages[0]['controls'][1]['value']='Work'
+            pages[2]['controls']=[]
+            self.assertEqual(verify_maps_route(request,threading.Event())['status'],'completed_unverified')
+
+    def test_maps_agent_success_claim_without_route_evidence_is_not_reported(self):
+        self.mode.tool_runner=Mock(return_value={'status':'completed_unverified',
+            'answer':'I can see the directions have been set up. The task is complete.'})
+        result=self.mode.run(None,job('open google maps and navigate to the place I mentioned from here'),self.hub)
+        self.assertEqual(result['status'],'incomplete')
+        self.assertIn('could not independently confirm',result['answer'])
+        self.assertNotIn('task is complete',result['answer'])
+
+    def test_phone_capability_uses_live_setup_not_model_guess(self):
+        self.mode.tool_runner=Mock(side_effect=AssertionError('model should not guess phone capabilities'))
+        with patch('jarvis_phone.get_phone_status_info', return_value={
+            'credentials_set':False, 'from_number_set':False, 'allowed_numbers':[], 'configured':False}), \
+             patch.dict('os.environ', {'JARVIS_TWILIO_TWIML_URL':''}):
+            result=self.mode.run(None,job('can you make phone calls now'),self.hub)
+        self.assertEqual(result['status'],'incomplete')
+        self.assertIn('not ready',result['answer'])
+        self.assertIn('calling provider credentials',result['answer'])
+        self.assertIn('real call has not been verified',result['answer'])
+        self.mode.tool_runner.assert_not_called()
+
+    def test_phone_action_exposes_phone_tools_to_the_agent(self):
+        from jarvis_tool_routing import suggested_groups
+        self.assertIn('phone', suggested_groups('call my phone'))
+        self.assertIn('phone', suggested_groups('hang up the call'))
+        self.assertNotIn('phone', suggested_groups('call the Python function'))
+        ws=JarvisWorkspace(self.root,self.state,True,desktop=False)
+        try:
+            agent=JarvisAgent(Mock(),ws,'call my phone',self.state/'phone.json',4)
+            names={t['function']['name'] for t in agent.tools}
+            self.assertIn('start_phone_call',names)
+            self.assertIn('phone_call_status',names)
+        finally:ws.db.close()
+
     def test_repeated_urls_and_existing_tab_navigation(self):
         opener=Mock(return_value=True)
         browser=BrowserLauncher(open_url=opener)
@@ -265,14 +353,16 @@ class AgenticTests(unittest.TestCase):
             def __init__(self):
                 self.calls=[]
                 self.turn=0
-            def request(self,*_a,**_kw):
+            def request(self,path,data=None,timeout=300):
+                if path=='/apply-template':return {'prompt':'test'}
+                if path=='/tokenize':return {'tokens':[1]}
                 self.turn+=1
                 if self.turn==1:
                     return {'choices':[{'message':{'content':'','tool_calls':[{'id':'m1','type':'function',
                         'function':{'name':'desktop_inspect','arguments':'{}'}}]},'finish_reason':'tool_calls'}]}
                 if self.turn==2:
                     return {'choices':[{'message':{'content':'','tool_calls':[{'id':'m2','type':'function',
-                        'function':{'name':'desktop_action','arguments':json.dumps({'action':'click','x':100,'y':150})}}]},'finish_reason':'tool_calls'}]}
+                        'function':{'name':'desktop_fill_fields','arguments':json.dumps({'fields':[{'name':'Choose starting point','value':''},{'name':'Choose destination','value':'33 Dunfield Ave'}]})}}]},'finish_reason':'tool_calls'}]}
                 if self.turn==3:
                     return {'choices':[{'message':{'content':'','tool_calls':[{'id':'m3','type':'function',
                         'function':{'name':'desktop_inspect','arguments':'{}'}}]},'finish_reason':'tool_calls'}]}
@@ -283,7 +373,7 @@ class AgenticTests(unittest.TestCase):
             json.dumps({'window':'Google Maps','scope':'content','controls':[
                 {'name':'Choose starting point','type':'ComboBox','x':100,'y':100,'value':'33 Dunfield Ave'},
                 {'name':'Choose destination','type':'ComboBox','x':100,'y':150,'value':''}]}),
-            json.dumps({'ok':True}),
+            json.dumps({'complete':True,'fields':[{'name':'Choose starting point','verified':True},{'name':'Choose destination','verified':True}]}),
             json.dumps({'window':'Google Maps','scope':'content','controls':[
                 {'name':'Choose starting point','type':'ComboBox','x':100,'y':100,'value':''},
                 {'name':'Choose destination','type':'ComboBox','x':100,'y':150,'value':'33 Dunfield Ave'}]}),
@@ -291,13 +381,64 @@ class AgenticTests(unittest.TestCase):
         try:
             with patch.object(ws2,'_dispatch',side_effect=inspects) as disp:
                 model=MapsCorrectionModel()
-                agent=JarvisAgent(model,ws2,'Inspect Google Maps and fix the destination',self.state/'task_maps.json',6)
+                agent=JarvisAgent(model,ws2,'Inspect the browser page and enter the destination',self.state/'task_maps.json',6)
                 agent.inspect_existing_page=True
                 out=agent.run()
             self.assertEqual(model.turn,4,out)
             self.assertEqual(disp.call_count,3)
+            self.assertEqual(disp.call_args_list[1].args[0], 'desktop_fill_fields')
+            self.assertEqual(disp.call_args_list[1].args[1]['fields'][1]['value'], '33 Dunfield Ave')
             self.assertIn('33 Dunfield Ave',out['answer'])
         finally:ws2.db.close()
+
+    def test_google_maps_misplaced_origin_prompts_correction_and_reverification(self):
+        class MisplacedMapsModel:
+            def __init__(self):
+                self.turn=0
+            def request(self,path,data=None,timeout=300):
+                if path=='/apply-template':return {'prompt':'test'}
+                if path=='/tokenize':return {'tokens':[1]}
+                self.turn+=1
+                if self.turn==1:
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'m1','type':'function',
+                        'function':{'name':'desktop_inspect','arguments':'{}'}}]},'finish_reason':'tool_calls'}]}
+                if self.turn==2:
+                    return {'choices':[{'message':{'content':'Entered 33 Dunfield Ave.'},'finish_reason':'stop'}]}
+                if self.turn==3:
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'m2','type':'function',
+                        'function':{'name':'desktop_fill_fields','arguments':json.dumps({'fields':[{'name':'Choose starting point','value':''},{'name':'Choose destination','value':'33 Dunfield Ave'}]})}}]},'finish_reason':'tool_calls'}]}
+                if self.turn==4:
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'m3','type':'function',
+                        'function':{'name':'desktop_look','arguments':'{}'}}]},'finish_reason':'tool_calls'}]}
+                if self.turn==5:
+                    return {'choices':[{'message':{'content':'Done.'},'finish_reason':'stop'}]}
+                if self.turn==6:
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'m4','type':'function',
+                        'function':{'name':'desktop_inspect','arguments':'{}'}}]},'finish_reason':'tool_calls'}]}
+                return {'choices':[{'message':{'content':'Corrected destination to 33 Dunfield Ave and verified.'},'finish_reason':'stop'}]}
+        ws=JarvisWorkspace(self.root,self.state,True,web=True,desktop=True);ws.freefall=True
+        ws.cancel=threading.Event()
+        responses=[
+            json.dumps({'window':'Google Maps','scope':'content','controls':[
+                {'name':'Choose starting point','type':'ComboBox','x':100,'y':100,'value':'33 Dunfield Ave'},
+                {'name':'Choose destination','type':'ComboBox','x':100,'y':150,'value':''}]}),
+            json.dumps({'complete':True,'fields':[{'name':'Choose starting point','verified':True},{'name':'Choose destination','verified':True}]}),
+            json.dumps({'description':'Google Maps window'}),
+            json.dumps({'window':'Google Maps','scope':'content','controls':[
+                {'name':'Choose starting point','type':'ComboBox','x':100,'y':100,'value':''},
+                {'name':'Choose destination','type':'ComboBox','x':100,'y':150,'value':'33 Dunfield Ave'}]}),
+        ]
+        try:
+            with patch.object(ws,'_dispatch',side_effect=responses) as disp:
+                model=MisplacedMapsModel()
+                agent=JarvisAgent(model,ws,'Inspect the browser page and enter the destination 33 Dunfield Ave',self.state/'task_maps_misplaced.json',10)
+                agent.inspect_existing_page=True
+                out=agent.run()
+            self.assertEqual(out['status'],'completed_unverified',out)
+            self.assertEqual(model.turn,7,out)
+            self.assertEqual(disp.call_count,4)
+            self.assertIn('33 Dunfield Ave',out['answer'])
+        finally:ws.db.close()
 
     def test_password_field_value_never_reaches_observation(self):
         from types import SimpleNamespace
@@ -331,5 +472,74 @@ class AgenticTests(unittest.TestCase):
         self.assertNotIn('super-secret-pw',json.dumps(res))
         self.assertNotIn('9999',json.dumps(res))
 
+    def test_google_maps_trailing_origin_and_personal_destination_delegate_to_agent(self):
+        self.assertIsNone(browser_request('go to google map and direct to work from my current location'))
+        self.assertIsNone(browser_request('open google maps and navigate to my office from here'))
+        req=browser_request('go to google map and direct to 33 dunfield ave from my current location')
+        self.assertIsNotNone(req)
+        self.assertIn('destination=33+dunfield+ave',req['url'])
+        self.assertNotIn('origin=',req['url'])
+        req2=browser_request('go to google map and direct to union station from 33 dunfield ave')
+        self.assertIsNotNone(req2)
+        self.assertIn('destination=union+station',req2['url'])
+        self.assertIn('origin=33+dunfield+ave',req2['url'])
+
+        class ResolvedWorkModel:
+            def __init__(self):
+                self.turn=0
+            def request(self,path,data=None,timeout=300):
+                if path=='/apply-template':return {'prompt':'test'}
+                if path=='/tokenize':return {'tokens':[1]}
+                self.turn+=1
+                if self.turn==1:
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'w1','type':'function',
+                        'function':{'name':'open_url','arguments':json.dumps({'url':'https://www.google.com/maps/dir/?api=1&destination=100+King+St+W,+Toronto'})}}]},'finish_reason':'tool_calls'}]}
+                if self.turn==2:
+                    return {'choices':[{'message':{'content':'','tool_calls':[{'id':'w2','type':'function',
+                        'function':{'name':'desktop_query','arguments':'{}'}}]},'finish_reason':'tool_calls'}]}
+                return {'choices':[{'message':{'content':'Directions set from your current location to 100 King St W, Toronto.'},'finish_reason':'stop'}]}
+
+        ws=JarvisWorkspace(self.root,self.state,True,web=True,desktop=True)
+        ws.freefall=True;ws.cancel=threading.Event()
+        query_out=json.dumps({'window':'Google Maps','scope':'content','controls':[
+            {'name':'Choose starting point','type':'ComboBox','x':100,'y':100,'value':''},
+            {'name':'Choose destination','type':'ComboBox','x':100,'y':150,'value':'100 King St W, Toronto'}]})
+        try:
+            with patch('jarvis_freefall_browser.shared_browser') as sb, patch.object(ws,'_dispatch',return_value=query_out):
+                sb.return_value.run.return_value={'status':'completed_unverified','answer':'Opened the page in your browser.'}
+                model=ResolvedWorkModel()
+                agent=JarvisAgent(model,ws,'go to google map and direct to work from my current location',self.state/'work_task.json',6)
+                agent.run()
+            self.assertEqual(agent.status,'completed_unverified',agent.answer)
+            self.assertEqual(model.turn,3,agent.answer)
+        finally:ws.db.close()
+
+    def test_repeated_desktop_windows_call_is_suppressed_and_stopped(self):
+        class LoopDesktopWindowsModel:
+            def __init__(self):
+                self.turn=0;self.tool_sets=[]
+            def request(self,path,data=None,timeout=300):
+                if path=='/apply-template':return {'prompt':'test'}
+                if path=='/tokenize':return {'tokens':[1]}
+                self.turn+=1
+                self.tool_sets.append([t['function']['name'] for t in (data or {}).get('tools',[])])
+                return {'choices':[{'message':{'content':'','tool_calls':[{'id':f'dw{self.turn}','type':'function',
+                    'function':{'name':'desktop_windows','arguments':'{"op":"list"}'}}]},'finish_reason':'tool_calls'}]}
+
+        ws=JarvisWorkspace(self.root,self.state,True,web=True,desktop=True)
+        ws.freefall=True;ws.cancel=threading.Event()
+        listing=json.dumps({'windows':[{'handle':11,'title':'J.A.R.V.I.S. V31 | Command Center'}],'foreground_handle':11,'next_offset':None})
+        try:
+            with patch.object(ws,'_dispatch',return_value=listing):
+                model=LoopDesktopWindowsModel()
+                agent=JarvisAgent(model,ws,'go to my google maps',self.state/'dw_loop.json',20)
+                agent.run()
+            self.assertEqual(agent.status,'incomplete')
+            self.assertIn('Stopped repeated tool calls',agent.answer)
+            self.assertLessEqual(model.turn,6)
+            self.assertNotIn('desktop_windows',model.tool_sets[3])
+        finally:ws.db.close()
+
 
 if __name__=='__main__':unittest.main()
+

@@ -50,7 +50,14 @@ def tools_for(commands=False, web=False, servers=None, desktop=False, write=Fals
            spec('workspace_diff','Read the Git diff for one workspace file.',{'path':'string'},['path']),
            spec('inspect_api','Read public Python function signatures and class methods without executing the module.',{'path':'string'},['path']),
            spec('list_capabilities','List enabled tools, configured MCP servers and built-in workflows.',{},[]),
-           spec('email_status','Check which email accounts are configured and can send.',{},[])]
+           spec('email_status','Check which email accounts are configured and can send.',{},[]),
+           spec('phone_call_status','Check outbound phone calling configuration, allowed numbers, and active call status.',
+                {'call_id':'string'},[]),
+           spec('start_phone_call','Place an outbound phone call to an allowlisted number. Requires confirmed=true after user confirmation.',
+                {'to_number':'string','confirmed':'boolean'},['to_number']),
+           spec('hangup_phone_call','Hang up an active outbound phone call.',{'call_id':'string'},[]),
+           spec('phone_mic_passthrough','Enable or disable live microphone pass-through on an active phone call.',{'enabled':'boolean','call_id':'string'},['enabled'])]
+    tools.append(spec('request_iphone_conversation','When the user explicitly asks to be called now, send a generic notification asking them to open their paired Jarvis page. Delivery and answer are not confirmed.',{},[]))
     tools.append(spec('show_visual','Open a chart or document. For bar or line, data_json has labels and numeric values. For document, supply a workspace path. For pdf, create a new PDF at path with data_json containing text. For dashboard, render a full-page report from data_json or an existing JSON path. Default format: {"charts":[{"title":"Trend","labels":["Mon","Tue"],"values":[3,5]}]}. For a custom layout, supply a reusable HTML template path and the JSON it expects.',
                       {'kind':'string','title':'string','data_json':'string','path':'string','template':'string'},['kind','title']))
     batch=spec('read_files','Read the first page of up to five files. Absolute paths require system read. Read missing ranges with read_file.',
@@ -453,6 +460,26 @@ class JarvisWorkspace(Workspace):
             from jarvis_connectors import email_availability
             return json.dumps({'accounts':email_availability(self.servers),
                 'setup':'Run jarvis_connectors.py login gmail or outlook with --allow-send to enable sending.'})
+        if n=='phone_call_status':
+            from jarvis_phone import default_call_manager
+            return json.dumps(default_call_manager().get_status(a.get('call_id')))
+        if n=='request_iphone_conversation':
+            task=str(getattr(self,'task','') or '')
+            from jarvis_remote_alert import is_conversation_request
+            if not is_conversation_request(task):
+                raise ValueError('An explicit request to notify your phone now is required.')
+            from jarvis_remote_alert import send_notification
+            return json.dumps(send_notification(self.state))
+        if n=='start_phone_call':
+            from jarvis_phone import default_call_manager
+            return json.dumps(default_call_manager().start_call(
+                a['to_number'], confirmed=bool(a.get('confirmed', False))))
+        if n=='hangup_phone_call':
+            from jarvis_phone import default_call_manager
+            return json.dumps(default_call_manager().hangup(a.get('call_id')))
+        if n=='phone_mic_passthrough':
+            from jarvis_phone import default_call_manager
+            return json.dumps(default_call_manager().set_mic_passthrough(bool(a.get('enabled')), call_id=a.get('call_id')))
         if n in ('send_email','reply_email'):
             from jarvis_connectors import email_availability
             from jarvis_mail import attachments

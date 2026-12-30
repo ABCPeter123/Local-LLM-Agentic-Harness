@@ -239,13 +239,14 @@ WINDOWS_SHORTCUTS = {
 PLAYBOOKS = (
     (
         'maps_directions',
-        re.compile(r'\b(?:google\s+maps?|directions?|route|navigate|distance|drive|walking|transit|commute|address|nearby)\b', re.I),
+        re.compile(r'\b(?:google\s+maps?|direct\s*from|directions?|route|navigate|distance|drive|walking|transit|commute|address|nearby)\b', re.I),
         'Maps/directions: Open Google Maps directly with open_url using '
-        'https://www.google.com/maps/dir/?api=1&destination=<URL_ENCODED> (omit origin if not given; add &origin=<URL_ENCODED> only if given) '
+        'https://www.google.com/maps/dir/?api=1&destination=<URL_ENCODED> (omit origin if not given or if user says "from my current location"/"from here"; add &origin=<URL_ENCODED> only if a specific starting address is given) '
         'or https://www.google.com/maps/search/?api=1&query=<URL_ENCODED>. '
         'NEVER use path form /maps/dir/<place> because it puts <place> in the starting point and leaves destination empty. '
         'After opening, verify the starting-point vs destination field values with desktop_query; if wrong, fix with open_url or desktop_fill_fields/desktop_action. '
-        'Never type directions into YouTube or another unrelated tab. If origin/destination is "home" or "work", check recall or ask.',
+        'Never type directions into YouTube or another unrelated tab. '
+        'If origin/destination is a personal place ("home", "work", "office"), check recall first; if not saved, open https://www.google.com/maps/dir/?api=1 and inspect with desktop_query for a saved Home/Work option, or ask the user for the address (and offer to save it with note).',
     ),
     (
         'browser_navigation',
@@ -403,12 +404,20 @@ def retrieve_playbooks(task, *, freefall=False, desktop=False, coding=False, max
     text = str(task or '')
     if not text.strip():
         return ''
-    scored = []
+    from jarvis_recipes import matching_recipes
+    scored = [(10, name, guide) for name, guide in matching_recipes(text, desktop or freefall)]
     for name, pattern, guidance in PLAYBOOKS:
         matches = len(pattern.findall(text))
         if matches <= 0:
             continue
-        score = matches
+        score = min(matches, 3)
+        if name == 'maps_directions' and (desktop or freefall):
+            score = 12
+            guidance = ('Maps/directions: Resolve saved places with recall or visible Home/Work choices. '
+                        'Use open_url https://www.google.com/maps/dir/?api=1&destination=ENCODED '
+                        'with &origin=ENCODED for an explicit start. Use desktop_query to check both '
+                        'fields and a route time. Your location alone cannot prove Home. '
+                        'If either field is empty, fill that named field and check again.')
         if coding and name in ('coding_debug', 'files_workspace', 'commands_runtime', 'git_workflow'):
             score += 2
         if (freefall or desktop) and name in ('desktop_ui', 'browser_navigation', 'maps_directions', 'local_apps'):
@@ -417,15 +426,17 @@ def retrieve_playbooks(task, *, freefall=False, desktop=False, coding=False, max
     scored.sort(key=lambda item: (-item[0], item[1]))
     lines = []
     used = 0
-    for _, _, guidance in scored[:max_items]:
-        if used + len(guidance) + 2 > max_chars and lines:
+    for _, _, guidance in scored:
+        if len(lines) >= max_items:
             break
+        if used + len(guidance) + 2 > max_chars:
+            continue
         lines.append('- ' + guidance)
         used += len(guidance) + 2
     site_hints = relevant_site_hints(text, max_sites=2)
     if site_hints and used < max_chars:
         hint_line = '- Known URLs: ' + '; '.join(site_hints)
-        if used + len(hint_line) <= max_chars + 160:
+        if len(lines) < max_items and used + len(hint_line) <= max_chars:
             lines.append(hint_line)
     return '\n'.join(lines)
 

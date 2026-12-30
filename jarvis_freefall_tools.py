@@ -33,7 +33,7 @@ _APP_LOCATIONS={
 
 _SKIP_EXE=re.compile(r'(?:uninst|uninstall|setup|update|updater|crash|helper|reporter|elevat|repair|modify|remove|maint)',re.I)
 _PLAIN_APP=re.compile(r'^[^\\/:&|;<>`$"\']+$')
-_GENERIC_APP_WORDS={'browser','file','folder','page','tab','window','website','link','document','email','mail','url'}
+_GENERIC_APP_WORDS={'browser','file','folder','page','tab','window','website','link','document','email','mail','url','script'}
 
 
 def _norm_app(value):
@@ -144,6 +144,10 @@ def app_request(text):
             if find_installed_app(candidate) is not None:return candidate
         except ValueError:
             return candidate
+        # Keep explicit named-app requests on the desktop path even when the
+        # local inventory cannot resolve them. The launcher can then report a
+        # real not-installed error instead of letting the model claim success.
+        return candidate
     return None
 
 
@@ -152,6 +156,14 @@ def launch_app(name,cancel,popen):
     try:open_desktop_target(name,popen=popen)
     except (OSError,ValueError,RuntimeError) as exc:
         return {'status':'incomplete','answer':f'Could not open {name}. {exc}'}
+    # Verify the app actually opened by checking for the process
+    try:
+        import subprocess
+        result = subprocess.run(['powershell', '-Command', f'Get-Process -Name "{name}" -ErrorAction SilentlyContinue'], capture_output=True, text=True, timeout=5)
+        if result.stdout.strip() and result.stderr.strip():
+            return {'status':'incomplete','answer':f'Could not verify {name} opened. Process may not have launched.'}
+    except Exception as e:
+        return {'status':'incomplete','answer':f'Could not verify {name} opened. {e}'}
     return {'status':'completed_unverified','answer':f'Requested Windows to open {name}.'}
 
 
@@ -253,6 +265,7 @@ def capability_answer(options,control,workspace,autonomous=False):
     if workspace and options.get('write'):available.append('edit workspace files')
     if workspace and options.get('commands'):available.append('run workspace commands and scripts')
     if control:available.append('control the desktop and open browser pages')
+    available.append('check phone calling setup')
     result='Freefall is active.'
     if available:result+=' I can '+', '.join(available)+'.'
     if not options.get('web'):result+=' Web search is disabled in this session.'

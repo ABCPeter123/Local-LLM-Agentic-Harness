@@ -32,6 +32,15 @@ class JarvisKnowledgeTests(unittest.TestCase):
         )
         self.assertGreaterEqual(len(KNOWN_URLS), 50)
 
+    def test_recipe_selection_and_budget(self):
+        from jarvis_recipes import RECIPES
+        for phrases, guide in RECIPES:
+            for phrase in phrases.split('|'):
+                with self.subTest(phrase=phrase):
+                    result = retrieve_playbooks(phrase, freefall=True)
+                    self.assertIn(guide, result)
+                    self.assertLessEqual(len(result), 900)
+
     def test_playbook_retrieval_is_selective_and_bounded(self):
         maps_pb = retrieve_playbooks('Get google maps directions to 33 Dunfield Ave', freefall=True, desktop=True)
         self.assertIn('Maps/directions:', maps_pb)

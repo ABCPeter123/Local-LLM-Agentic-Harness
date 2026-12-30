@@ -1,4 +1,4 @@
-"""Open explicit website requests once using the user's browser profile."""
+﻿"""Open explicit website requests once using the user's browser profile."""
 import re
 import queue
 import os
@@ -16,7 +16,15 @@ from jarvis_knowledge import KNOWN_URLS, SITE_SEARCH_PATTERNS, site_search_url
 SITES={**KNOWN_URLS}
 
 _CURRENT_LOCATION=re.compile(r'^(?:my\s+)?(?:current\s+location|present\s+location|location|here|me)$',re.I)
-_PERSONAL_PLACE=re.compile(r'^(?:my\s+)?(?:home|house|work|office|place|apartment|condo|dorm|school)$',re.I)
+_PERSONAL_PLACE=re.compile(r'^(?:(?:my|the)\s+)?(?:home|house|work|workplace|office|place|apartment|condo|dorm|school)$',re.I)
+
+
+def maps_navigation_request(text):
+    """Keep navigation goals together for the agent to interpret and verify."""
+    phrase=clean_lead(text)
+    return bool(re.search(r'\bgoogle\s+maps?\b',phrase,re.I) and
+                re.search(r'\b(?:directions?|direct|navigate|route|guide|commute|take|get|drive|walk|way|bike|transit|ride)\b',phrase,re.I) and
+                not re.match(r'^(?:how (?:do|can|should|would) i|how does|why|what is|explain|teach me)\b',phrase,re.I))
 
 
 def _maps_dir_url(destination,origin=''):
@@ -40,10 +48,19 @@ def maps_dir_url_error(url):
     params=urllib.parse.parse_qs(parsed.query)
     if params.get('destination'):
         return ''
+    if params.get('origin') and not params.get('destination'):
+        place=params['origin'][0]
+        return (
+            'Google Maps URL sets origin without destination, leaving the ending point empty. '
+            f'To set "{place}" as the destination (defaulting start to current location), '
+            'use https://www.google.com/maps/dir/?api=1&destination='
+            +urllib.parse.quote_plus(place)
+            +' (add &origin=<URL_ENCODED> only if the user gave a starting point).'
+        )
     tail=path[len('/maps/dir/'):]
     if not tail or tail.startswith('/'):
         return ''
-    segments=[seg for seg in tail.split('/') if seg]
+    segments=[seg for seg in tail.split('/') if seg and not seg.startswith('@') and not seg.startswith('data=')]
     if len(segments)==1:
         place=urllib.parse.unquote_plus(segments[0])
         return (
@@ -55,6 +72,59 @@ def maps_dir_url_error(url):
             +' (add &origin=<URL_ENCODED> only if the user gave a starting point).'
         )
     return ''
+
+
+def direct_maps_route(text):
+    """Only shortcut complete requests with unambiguous endpoints."""
+    phrase=clean_lead(text).lower().strip(' .!?')
+    phrase=re.sub(r'\bdirectfrom\b','direct from',phrase)
+    match=re.fullmatch(
+        r'(?:(?:(?:open|go to|go on|launch) |on )(?:my |the )?google maps? (?:and )?)?'
+        r'(?:direct|guide|navigate|route|get (?:me )?directions?|give me directions?|set ?up(?: (?:the )?(?:route|directions))?) (?:me )?'
+        r'from (?:my )?(home|work) to (?:my )?(home|work)',phrase)
+    if not match or match[1]==match[2]:return None
+    origin,destination=match.groups()
+    params={'api':'1','origin':origin,'destination':destination}
+    return {'url':'https://www.google.com/maps/dir/?'+urllib.parse.urlencode(params),
+            'video':False,'route_places':(origin,destination)}
+
+
+def verify_maps_route(request,cancel):
+    import jarvis_desktop
+    origin,destination=request['route_places']
+    answer=f'Requested directions from {origin} to {destination} in Google Maps.'
+    for delay in (1,2,3):
+        if cancel.wait(delay):return {'status':'cancelled','answer':'Stopped.'}
+        try:
+            controls=[]
+            offset=0
+            for _ in range(10):
+                view=jarvis_desktop.semantic('query',{'scope':'content','limit':50,'offset':offset},cancel)
+                if 'google maps' not in view.get('window','').lower():break
+                controls.extend(view.get('controls',[]))
+                next_offset=view.get('next_offset')
+                if not isinstance(next_offset,int) or next_offset<=offset:break
+                offset=next_offset
+        except (ValueError,RuntimeError):
+            continue
+        except (OSError,subprocess.TimeoutExpired):
+            break
+        if 'google maps' not in view.get('window','').lower():continue
+        def matches_field(role,place):
+            for row in controls:
+                if row.get('type','').lower() not in ('edit','combobox'):continue
+                name=row.get('name','').strip().lower()
+                value=row.get('value','').strip().lower()
+                if name==f'{role} {place}' and (not value or value==place):return True
+                if name in (role,'choose '+role) and value==place:return True
+            return False
+        if not (matches_field('starting point',origin) and matches_field('destination',destination)):continue
+        for row in controls:
+            label=row.get('name','')
+            if (re.search(r'\b\d+\s*(?:min(?:ute)?s?|hours?|hr)\b',label,re.I)
+                    and re.search(r'\b(?:km|mi|miles?)\b',label,re.I)):
+                return {'status':'completed','answer':f'Google Maps shows a route from {origin} to {destination}. {label}'}
+    return {'status':'completed_unverified','answer':answer+' I could not confirm a displayed route.'}
 
 
 def google_maps_request(phrase):
@@ -82,6 +152,10 @@ def google_maps_request(phrase):
         origin=(m[1] or '').strip(' .!?')
         dest=(m[2] or '').strip(' .!?')
         dest=re.sub(r'\s+(?:on|in|using)\s+(?:my\s+)?google\s+maps?$','',dest).strip(' .!?')
+        if not origin:
+            tail=re.match(r'^(.+?)\s+from\s+(.+?)$',dest)
+            if tail:
+                dest,origin=tail[1].strip(' .!?'),tail[2].strip(' .!?')
         if not dest or _PERSONAL_PLACE.fullmatch(dest):return None
         url=_maps_dir_url(dest,origin)
         if url:return {'url':url,'video':False}

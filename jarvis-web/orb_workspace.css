@@ -154,7 +154,7 @@
   .mobile-layout .command-dock{left:max(8px,env(safe-area-inset-left));right:max(8px,env(safe-area-inset-right));
     bottom:max(8px,env(safe-area-inset-bottom));width:auto;transform:none}
   .mobile-layout .dock-input{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;padding:6px}
-  .mobile-layout .dock-input.remote-dock{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .mobile-layout .dock-input.remote-dock{grid-template-columns:repeat(auto-fit,minmax(44px,1fr))}
   .mobile-layout .dock-input input{grid-column:1/-1;grid-row:1;width:100%;min-height:44px;padding:6px 9px}
   .mobile-layout .dock-input button{grid-row:2;width:100%;height:44px;touch-action:manipulation}
   .mobile-layout .dock-menu,.mobile-layout .dock-audio-panel{width:min(360px,100%);max-height:calc(var(--mobile-height,100dvh) - 130px)}
@@ -173,10 +173,11 @@
 .phone-chat-layout .orbit-window{position:absolute!important;left:max(8px,env(safe-area-inset-left))!important;
   right:max(8px,env(safe-area-inset-right))!important;top:max(8px,env(safe-area-inset-top))!important;
   bottom:calc(76px + env(safe-area-inset-bottom,0px))!important;width:auto;max-height:none!important}
+.phone-chat-layout:has(.freefall-task-controls) .orbit-window{bottom:calc(116px + env(safe-area-inset-bottom,0px))!important}
 .phone-chat-layout .orbit-window-head{min-height:44px;cursor:default;touch-action:pan-y}
 .phone-chat-layout .window-grip{display:none}
-.phone-chat-layout .orbit-window-body{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden;padding:10px}
-.phone-chat-layout .chat-window{display:flex;flex-direction:column;flex:1;min-height:0}
+.phone-chat-layout .orbit-window-body{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto;padding:10px}
+.phone-chat-layout .chat-window{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
 .phone-chat-layout .stream{flex:1;min-height:0;max-height:none!important;overflow:auto!important}
 .phone-chat-layout .command-dock{left:max(8px,env(safe-area-inset-left));right:max(8px,env(safe-area-inset-right));
   bottom:max(8px,env(safe-area-inset-bottom));width:auto;transform:none}
@@ -200,6 +201,7 @@
 .phone-chat-open .orb-status{display:flex;font-size:8px;gap:4px}
 .phone-chat-open .orbit-window{top:max(23%,82px)!important;
   bottom:calc(118px + env(safe-area-inset-bottom,0px))!important}
+.phone-chat-open:has(.freefall-task-controls) .orbit-window{bottom:calc(154px + env(safe-area-inset-bottom,0px))!important}
 .phone-chat-open .dock-input input:not([type=file]){flex:1 0 100%;width:100%;order:-1}
 .phone-chat-layout .phone-chat-button[aria-expanded=true]{background:#713b20;color:#ffc18b}
 .chat-document-link{display:inline-block;margin-top:8px;color:#ffb16b;text-decoration:underline;text-underline-offset:3px}

@@ -579,7 +579,7 @@ function App(){
   }
   const panels=[
     ...(!state.mobile_access?[{id:'mobile-pairing',title:'Mobile QR pairing',content:<MobilePairing/>}]:[]),
-    ...(state.freefall&&!state.mobile_access?[{id:'freefall-control',title:'Freefall control',content:<FreefallControl state={state} act={act}/>}]:[]),
+    ...(state.freefall?[{id:'freefall-control',title:'Freefall control',content:<FreefallControl state={state} act={act}/>}]:[]),
     {id:'chat',title:'Current chat',content:<ChatWindow state={state} view={view} act={act}
       moreChats={moreChats} olderTurns={olderTurns} notices={log.notices}/>},
     {id:'live',title:'Live dashboard',compact:true,content:<LiveDashboard state={state} act={act}/>},

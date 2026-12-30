@@ -119,6 +119,15 @@ class SemanticTests(unittest.TestCase):
         self.assertNotIn('Alice',json.dumps(result))
         self.assertEqual(self.button.invoked,0)
 
+    def test_batch_fill_combo_fields_and_verify(self):
+        start=Control('Starting point','ComboBox');start.value='33 Dunfield'
+        end=Control('Destination','ComboBox')
+        self.window.children.extend([start,end])
+        result=fill_fields(None,self.foreground,[{'name':'Starting point','value':''},
+                                                 {'name':'Destination','value':'33 Dunfield'}])
+        self.assertTrue(result['complete'])
+        self.assertEqual((start.value,end.value),('', '33 Dunfield'))
+
     def test_batch_partial_failure_reported(self):
         self.city.get_value=lambda:'unchanged'
         result=fill_fields(None,self.foreground,[{'name':'Name','value':'Alice'},{'name':'City','value':'Waterloo'}])
@@ -457,6 +466,20 @@ class RegistryTests(unittest.TestCase):
         events={'desktop_windows':'{"operation":"focus","verified":true}'}
         record_evidence(events,'desktop_windows','{"windows":[]}')
         self.assertFalse(action_gap('switch windows',events,'Switched.'))
+
+    def test_foreground_jarvis_allows_navigation_on_first_turn(self):
+        from jarvis_desktop_cycle import initial_observation
+        ws=self.ws;ws.freefall=True;ws.web=True;ws.task='go to my google maps and direct from my location to my work'
+        agent=JarvisAgent(None,ws,ws.task,self.state/'fg_jarvis.json',8)
+        agent.inspect_existing_page=True
+        listing={'windows':[{'handle':11,'title':'J.A.R.V.I.S. V31 | Command Center - Google Chrome'}],
+                 'foreground_handle':11,'next_offset':None}
+        with patch('jarvis_desktop.semantic',return_value=listing):
+            initial_observation(agent)
+        self.assertFalse(agent.inspect_existing_page)
+        content=agent.groups[-1][0]['content']
+        self.assertIn('JARVIS is in the foreground',content)
+        self.assertIn('https://www.google.com/maps',content)
 
 
 if __name__=='__main__':unittest.main()

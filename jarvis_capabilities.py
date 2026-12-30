@@ -12,6 +12,7 @@ WORKFLOWS=[
     'Local resource monitoring, file maps and Git history',
     'Local snapshots of recorded changes',
     'Voice input and speech output when the voice pack is installed',
+    'Outbound phone calling integration (requires setup and real-call verification)',
     'CPU, RAM and disk acceleration profiles and runtime benchmark',
     'Cached local tool, model and package inventory',
     'Persistent major updates and floating live workspace views',
