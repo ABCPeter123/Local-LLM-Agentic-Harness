@@ -219,5 +219,125 @@ class FreefallToolTests(unittest.TestCase):
             self.assertEqual(confirmed['status'],'completed')
             self.assertFalse(folder.exists())
 
+    def test_casual_volume_commands_adjust_and_verify_readback(self):
+        import jarvis_freefall_tools as jft
+        state = {'pct': 40, 'muted': False}
+        def fake_read():
+            return state['pct'], state['muted']
+        def fake_write(*, percent=None, mute=None):
+            if percent is not None: state['pct'] = percent
+            if mute is not None: state['muted'] = mute
+        with patch.object(jft, '_read_system_volume', side_effect=fake_read), \
+             patch.object(jft, '_write_system_volume', side_effect=fake_write):
+            res = jft.direct_request(None, None, SimpleNamespace(text='Turn the volume down a bit'), None)
+            self.assertEqual(res['status'], 'completed')
+            self.assertEqual(state['pct'], 30)
+            self.assertIn('30%', res['answer'])
+
+            res_up = jft.direct_request(None, None, SimpleNamespace(text='turn up the volume'), None)
+            self.assertEqual(res_up['status'], 'completed')
+            self.assertEqual(state['pct'], 45)
+
+            res_q = jft.direct_request(None, None, SimpleNamespace(text="what's the volume level?"), None)
+            self.assertEqual(res_q['status'], 'completed')
+            self.assertIn('45%', res_q['answer'])
+
+        # Mismatched read-back must report incomplete rather than claiming success
+        with patch.object(jft, '_read_system_volume', side_effect=[(40, False), (40, False)]), \
+             patch.object(jft, '_write_system_volume'):
+            bad = jft.direct_request(None, None, SimpleNamespace(text='Turn the volume down a bit'), None)
+            self.assertEqual(bad['status'], 'incomplete')
+
+        with patch.object(jft, '_read_system_volume', side_effect=OSError('COM initialization denied')):
+            failed = jft.direct_request(None, None, SimpleNamespace(text='turn volume up'), None)
+        self.assertEqual(failed['status'], 'incomplete')
+        self.assertIn('COM initialization denied', failed['answer'])
+
+    def test_maps_route_verifier_requires_requested_endpoint_pair(self):
+        from jarvis_freefall_browser import verify_maps_route
+        controls = [
+            {'type':'Edit','name':'Starting point','value':'Home'},
+            {'type':'ComboBox','name':'Destination','value':'Wrong place'},
+            {'type':'Text','name':'Walking, 12 min · 0.8 mi'},
+        ]
+        with patch('jarvis_desktop.semantic', return_value={'window':'Google Maps - Chrome','controls':controls}):
+            result = verify_maps_route({'route_places':('Home','Work')}, threading.Event())
+        self.assertEqual(result['status'], 'completed_unverified')
+
+        controls[1]['value'] = 'Work'
+        controls[2]['name'] = 'Walking, 12 min'
+        with patch('jarvis_desktop.semantic', return_value={'window':'Google Maps - Chrome','controls':controls}):
+            result = verify_maps_route({'route_places':('Home','Work')}, threading.Event())
+        self.assertEqual(result['status'], 'completed_unverified')
+
+        controls[2]['name'] = 'Walking, 12 min · 0.8 mi'
+        with patch('jarvis_desktop.semantic', return_value={'window':'Google Maps - Chrome','controls':controls}):
+            result = verify_maps_route({'route_places':('Home','Work')}, threading.Event())
+        self.assertEqual(result['status'], 'completed')
+
+    def test_maps_walking_directions_intent_and_route_verification(self):
+        from jarvis_freefall_intent import desktop_intent
+        from jarvis_freefall_tools import workspace_result
+        req = 'Find a coffee shop near downtown on Google Maps and show me the walking directions'
+        self.assertTrue(desktop_intent(req))
+        # Unverified claim without route summary does not set maps_verified
+        unverified = workspace_result(
+            {'status': 'completed_unverified', 'answer': 'Opened Google Maps.'},
+            {'desktop_action': '{"ok": true}', 'desktop_query': '{"window": "Google Maps - Chrome", "controls": []}'},
+            req,
+        )
+        self.assertFalse(unverified.get('maps_verified'))
+        # Verified route summary sets maps_verified
+        verified = workspace_result(
+            {'status': 'completed', 'answer': 'Walking directions take 12 min (0.9 km).'},
+            {'desktop_action': '{"ok": true}',
+             'desktop_query': '{"window": "Google Maps - Chrome", "controls": [{"name": "Walking, 12 min (0.9 km)", "type": "Button"}]}'},
+            req,
+        )
+        self.assertTrue(verified.get('maps_verified'))
+        wrong_mode = workspace_result(
+            {'status': 'completed', 'answer': 'Driving route takes 12 min (0.9 km).'},
+            {'desktop_query': '{"window": "Google Maps - Chrome", "controls": [{"name": "Driving, 12 min (0.9 km)", "type": "Button"}]}'},
+            req,
+        )
+        self.assertFalse(wrong_mode.get('maps_verified'))
+
+    def test_workspace_result_reveals_changed_files_when_enabled(self):
+        from jarvis_freefall_tools import workspace_result
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'notes.txt'
+            p.write_text('hello', encoding='utf-8')
+            mock_popen = Mock()
+            res = workspace_result(
+                {'status': 'completed_unverified', 'answer': 'Created notes.txt.', 'changed_paths': [str(p)]},
+                {'write_file': 'ok'},
+                'Create notes.txt',
+                reveal=True,
+                popen=mock_popen,
+            )
+            mock_popen.assert_called_once_with(['explorer.exe', '/select,' + str(p.resolve())])
+            self.assertEqual(res['revealed_paths'], [str(p.resolve())])
+            self.assertIn('Opened File Explorer at', res['answer'])
+
+    def test_research_stopping_to_ask_permission_is_incomplete(self):
+        from jarvis_freefall_tools import workspace_result
+        res = workspace_result(
+            {'status': 'completed_unverified',
+             'answer': 'Python 3.15.3 is latest. Would you like me to fetch the actual release notes page?'},
+            {'web_search': '{"results": []}'},
+            "Look up the latest stable Python version and summarize what's new.",
+        )
+        self.assertEqual(res['status'], 'incomplete')
+
+    def test_find_files_falls_back_to_repo_root_for_system_read(self):
+        from jarvis_tools import JarvisWorkspace
+        with tempfile.TemporaryDirectory() as ws_tmp, tempfile.TemporaryDirectory() as st_tmp:
+            ws = JarvisWorkspace(Path(ws_tmp), Path(st_tmp), system_read=True)
+            try:
+                hits = ws.call('find_files', {'query': 'PROJECT_GRAPH.md'})
+                self.assertIn('PROJECT_GRAPH.md', hits)
+            finally:
+                ws.db.close()
+
 
 if __name__=='__main__':unittest.main()

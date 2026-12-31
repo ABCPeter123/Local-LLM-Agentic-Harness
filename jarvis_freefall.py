@@ -167,15 +167,21 @@ class FreefallMode:
         intent=semantic_route(api,job)
         from jarvis_freefall_conversation import clean_lead
         phrase=clean_lead(job.text)
+        from jarvis_freefall_browser import maps_navigation_request
         if re.match(r'^how (?:do|can|should|would) i\b',phrase,re.I):
             intent='chat'
-        if intent in ('desktop','workspace') and re.match(r'^(?:delete|remove|rename)\s+(?:the\s+)?(?:file|folder|directory|[a-z]:\\)',phrase,re.I):
+        else:
+            if maps_navigation_request(job.text) and intent in (None,'chat','research','workspace'):
+                intent='desktop'
+            if intent in (None,'native','chat','research','workspace'):
+                direct=direct_request(self,api,job,hub)
+                if direct is not None:return direct
+        if intent in ('desktop','workspace') and (
+                re.match(r'^(?:delete|remove|rename)\s+(?:the\s+)?(?:file|folder|directory|[a-z]:\\)',phrase,re.I)
+                or re.match(r'^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?file\s+(?:called|named)\s+.+\s+(?:on|to)\s+(?:my|the)\s+desktop\b',phrase,re.I)):
             intent='native'
         if intent and intent!='native':
             return self._run_single(api,job,hub,intent=intent)
-        direct=direct_request(self,api,job,hub)
-        if direct is not None:return direct
-        from jarvis_freefall_browser import maps_navigation_request
         coding=re.search(r'\b(?:write|create)\b.*\b(?:python|script|function)\b.*\b(?:run|test) it\b',job.text,re.I)
         steps=[job.text] if coding or browser_request(job.text) or maps_navigation_request(job.text) else linearize(job.text)
         if len(steps)>1:
@@ -209,8 +215,8 @@ class FreefallMode:
         if capability_question(job.text):
             return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner),self.autonomous)
         pointer=pointer_request(job.text) if not intent else None
-        browser=direct_maps_route(job.text) if not intent else None
-        maps_navigation=not intent and not browser and maps_navigation_request(job.text)
+        browser=direct_maps_route(job.text) if intent!='chat' else None
+        maps_navigation=intent!='chat' and not browser and maps_navigation_request(job.text)
         if not intent and not browser and not maps_navigation:browser=browser_request(job.text)
         app=app_request(job.text) if not intent else None
         from jarvis_freefall_intent import desktop_intent
@@ -254,7 +260,7 @@ class FreefallMode:
                     return self._run_routed(api,job,hub,None,'agent')
                 return result
             result=self._run_routed(api,job,hub,pointer,route_name,semantic=bool(intent))
-            if maps_navigation and result.get('status') in ('completed','verified','completed_unverified'):
+            if maps_navigation and result.get('status') in ('completed','verified','completed_unverified') and not result.get('maps_verified'):
                 return {'status':'incomplete','answer':'I could not independently confirm that Google Maps shows the requested route. Please check the starting point, destination, and route on the map.'}
             return result
         finally:

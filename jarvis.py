@@ -127,7 +127,7 @@ class JarvisAgent(Agent):
                 groups=list(dict.fromkeys([*groups,'desktop']))
             if getattr(ws,'freefall',False) and demonstration(task):
                 groups=list(dict.fromkeys([*groups,'system','source','utility']))
-            if getattr(ws,'freefall',False) and re.search(r'\b(open|play|click|type|navigate|browser|tab|page|go to|go on|fill|form|application|switch|select|drag|scroll|close|launch|press|focus|window|toggle|expand|collapse)\b',task,re.I):
+            if getattr(ws,'freefall',False) and re.search(r'\b(open|play|click|type|navigate|browser|tab|page|go to|go on|fill|form|application|switch|select|drag|scroll|close|launch|press|focus|window|toggle|expand|collapse|google\s+maps?)\b',task,re.I):
                 extra=['desktop','system'] if re.search(r'\b(?:app|application|program)\b',task,re.I) else ['desktop','web']
                 groups=list(dict.fromkeys([*groups,*extra]))
             self.tools=select_tools(self.tools,groups,TOOL_GROUPS)
@@ -136,6 +136,16 @@ class JarvisAgent(Agent):
             datetime.now().astimezone().strftime('%Y-%m-%d')+'. '+(
             ' Use the prefetched source and its revision when sufficient. Read missing context. '
             'Make focused edits, run the authorized checks, and use failures to repair the code.' if coding else '')}
+        repo_root=Path(__file__).resolve().parent
+        if getattr(ws,'system_read',False) and ws.root.resolve()!=repo_root.resolve():
+            import os
+            desktop_dir=Path(os.environ.get('USERPROFILE') or Path.home())/'Desktop'
+            self.prefix[0]['content']+=(
+                f' Active workspace: {ws.root}. Project repository root: {repo_root} '
+                '(when asked about project files such as PROJECT_GRAPH.md, AGENTS.md, or repository source not in the active workspace, '
+                'inspect or read them there using absolute paths). '
+                f'User Windows Desktop folder: {desktop_dir}.'
+            )
         from jarvis_connectors import email_availability
         senders=[name for name,info in email_availability(getattr(ws,'servers',{})).items() if info['send_enabled']]
         if not self.require_changes or re.search(r'\b(email|gmail|outlook|mail)\b',task,re.I):
@@ -523,6 +533,14 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                     'then use desktop tools to accomplish the goal. Web research is not a substitute for interacting with the laptop. '
                     'Read automatic desktop observations and use them directly instead of asking for the same view again. '
                     'If search results are irrelevant, inspect the actual UI instead of repeatedly reformulating searches.')
+                from jarvis_freefall_browser import maps_navigation_request
+                if maps_navigation_request(task):
+                    agent.prefix[0]['content']+=(' For Google Maps requests, use open_url with '
+                        'https://www.google.com/maps/search/?api=1&query=<encoded> or '
+                        'https://www.google.com/maps/dir/?api=1&destination=<encoded>, then use desktop_query, '
+                        'desktop_read_text, and desktop_control to pick a place, select the requested travel mode '
+                        '(e.g. Walking), and confirm the displayed route time and distance. '
+                        'If location or origin cannot be resolved, ask the user.')
             agent.base_prefix=list(agent.prefix)
         if cancel.is_set():raise TaskCancelled('Stopped by user')
         if on_event:agent.on_event=on_event
@@ -597,6 +615,15 @@ def execute_task(raw_api,workspace,state,task,history,*,commands,web,servers,rea
                 else:
                     result.update(status='incomplete',answer='No runnable HTML entry page was available for browser verification.')
         result['checkpoint']=str(checkpoint)
+        if ws.changed:
+            result['changed_paths']=[str((ws.root/rel).resolve()) for rel in ws.changed]
+            if desktop and result.get('status') not in ('interrupted','cancelled'):
+                from jarvis_freefall_tools import reveal_changed_paths
+                revealed=reveal_changed_paths(result['changed_paths'])
+                if revealed:
+                    result['revealed_paths']=revealed
+                    result['answer']=(str(result.get('answer','')).rstrip()+'\nOpened File Explorer at '+
+                                      ', '.join(revealed)+'.').strip()
         if 'answer' in result:result['answer']=plain_response(result['answer'])
         if result['status']=='interrupted':
             write_active(state,task,checkpoint,signature,'paused',result.get('answer','Stopped'))

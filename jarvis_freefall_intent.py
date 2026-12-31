@@ -21,6 +21,9 @@ def desktop_intent(text):
     if re.match(r'^(?:click|double.?click|right.?click|scroll|drag|press|type|fill|focus|toggle|expand|collapse|maximize|minimize|restore|bring up|pull up|take me to)\b',phrase,re.I):return True
     if _DESKTOP.search(phrase):
         # Pure informational questions still use the read-only screen route.
+        from jarvis_freefall_browser import maps_navigation_request
+        if maps_navigation_request(phrase):
+            return True
         return bool(_ACT.search(phrase) or re.search(r'\b(?:fill|enter|click|select|open|navigate|switch|type|apply|submit)\b',phrase,re.I))
     if named_destination(phrase) and re.search(r'\b(?:and(?: then)?|then|after that)\s+(?:plot|direct|guide|take|click|play|type|enter|scroll|select|fill|submit|drag|toggle|expand|collapse|press|search|find|get|check|navigate)\b',phrase,re.I):
         return True

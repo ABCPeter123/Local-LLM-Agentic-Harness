@@ -1567,7 +1567,7 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
                     system_read=getattr(args,'allow_system_read',False),freefall=True,
                     freefall_browser_opened=getattr(job,'browser_opened',False),
                     external_approval=lambda server,tool,arguments:hub.approve_freefall(server,tool,arguments,job.cancel))
-                return workspace_result(result,events,job.text)
+                return workspace_result(result,events,job.text,reveal=desktop,popen=mode.popen)
             except TaskRetry as exc:
                 active=read_active(state)
                 if active and active['task']==task:

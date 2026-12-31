@@ -262,7 +262,13 @@ class JarvisWorkspace(Workspace):
                 if n=='list_files':return system_list(self,value,a.get('offset',0),a.get('limit',100))
                 return search(self,a['query'],value)
             if n=='find_files':
-                return '\n'.join(find(self,a['query'],a.get('path','.'),bool(a.get('versions')),a.get('limit',40),bool(a.get('include_ignored')))) or 'No matches in bounded search.'
+                req_path=a.get('path','.')
+                hits=find(self,a['query'],req_path,bool(a.get('versions')),a.get('limit',40),bool(a.get('include_ignored')))
+                if not hits and req_path=='.':
+                    repo_root=Path(__file__).resolve().parent
+                    if self.root.resolve()!=repo_root.resolve():
+                        hits=find(self,a['query'],str(repo_root),bool(a.get('versions')),a.get('limit',40),bool(a.get('include_ignored')))
+                return '\n'.join(hits) or 'No matches in bounded search.'
             if n=='file_info':
                 p=read_path(self,a['path'])
                 if not p.is_file():raise ValueError('File not found')

@@ -110,20 +110,27 @@ def verify_maps_route(request,cancel):
         except (OSError,subprocess.TimeoutExpired):
             break
         if 'google maps' not in view.get('window','').lower():continue
+        def normalize(value):
+            value=re.sub(r'\s+',' ',str(value or '').strip().casefold())
+            return re.sub(r'\s*[,;]\s*',' ',value).strip()
         def matches_field(role,place):
+            wanted=normalize(place)
             for row in controls:
                 if row.get('type','').lower() not in ('edit','combobox'):continue
-                name=row.get('name','').strip().lower()
-                value=row.get('value','').strip().lower()
-                if name==f'{role} {place}' and (not value or value==place):return True
-                if name in (role,'choose '+role) and value==place:return True
+                name=normalize(row.get('name',''))
+                value=normalize(row.get('value',''))
+                if name==normalize(f'{role} {place}') and (not value or value==wanted):return True
+                if name in (normalize(role),normalize('choose '+role)) and value==wanted:return True
             return False
         if not (matches_field('starting point',origin) and matches_field('destination',destination)):continue
+        summary=[]
         for row in controls:
-            label=row.get('name','')
+            label=str(row.get('name','') or '')+' '+str(row.get('value','') or '')
             if (re.search(r'\b\d+\s*(?:min(?:ute)?s?|hours?|hr)\b',label,re.I)
                     and re.search(r'\b(?:km|mi|miles?)\b',label,re.I)):
-                return {'status':'completed','answer':f'Google Maps shows a route from {origin} to {destination}. {label}'}
+                summary.append(label.strip())
+        if summary:
+            return {'status':'completed','answer':f'Google Maps shows a route from {origin} to {destination}. {summary[0]}'}
     return {'status':'completed_unverified','answer':answer+' I could not confirm a displayed route.'}
 
 

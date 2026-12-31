@@ -591,13 +591,43 @@ def action_gap(text, events, answer):
     return ''
 
 
-def workspace_result(result,events,text):
+def reveal_changed_paths(paths, *, popen=subprocess.Popen):
+    """Reveal created or modified files in Windows Explorer and return verified paths."""
+    existing = []
+    for raw in paths or ():
+        try:
+            p = Path(raw).resolve()
+            if p.exists():
+                existing.append(p)
+        except OSError:
+            continue
+    if not existing:
+        return []
+    try:
+        if len(existing) == 1:
+            target = existing[0]
+            args = ['explorer.exe', '/select,' + str(target)] if target.is_file() else ['explorer.exe', str(target)]
+            popen(args)
+        else:
+            folders = list(dict.fromkeys(p.parent if p.is_file() else p for p in existing))
+            popen(['explorer.exe', str(folders[0])])
+    except OSError:
+        return []
+    return [str(p) for p in existing]
+
+
+def workspace_result(result,events,text,*,reveal=False,popen=subprocess.Popen):
     """An execution request cannot succeed without a recorded execution tool result."""
     phrase=clean_lead(text)
     if (re.match(r'^(?:research|investigate|look up|search (?:the (?:web|internet)|online|for)|browse (?:the web|online))\b',phrase,re.I)
-            and result.get('status') in ('verified','completed_unverified','completed')
-            and not any(name in events for name in ('web_search','web_search_many','web_fetch','web_links','delegate_research'))):
-        return {'status':'incomplete','answer':'No web tool ran. The research could not be verified.'}
+            and result.get('status') in ('verified','completed_unverified','completed')):
+        if not any(name in events for name in ('web_search','web_search_many','web_fetch','web_links','delegate_research')):
+            return {'status':'incomplete','answer':'No web tool ran. The research could not be verified.'}
+        if re.search(r'\b(?:what\'?s new|release notes|changelog|summarize)\b', phrase, re.I) and re.search(
+                r'\b(?:would you like me to|shall i|should i|want me to)\s+(?:fetch|open|read|check)\b',
+                str(result.get('answer', '')), re.I):
+            return {**result, 'status': 'incomplete',
+                    'answer': 'Research stopped after search without fetching the release notes page.'}
     if result.get('status') in ('verified','completed_unverified','completed') and not result.get('preview_path'):
         gap=action_gap(text,events,result.get('answer',''))
         if gap:return {**result,'status':'incomplete','answer':gap}
@@ -610,7 +640,183 @@ def workspace_result(result,events,text):
                   re.search(r'^(?:ERROR:|exit=(?!0\b))',str(value),re.I)]
         if failures and result.get('status') in ('verified','completed_unverified','completed'):
             return {'status':'incomplete','answer':'Execution reported an error. '+str(failures[-1])[:800]}
+    from jarvis_freefall_browser import maps_navigation_request
+    if maps_navigation_request(text) and result.get('status') in ('verified', 'completed_unverified', 'completed'):
+        for obs_name in ('desktop_query', 'desktop_read_text', 'desktop_inspect'):
+            obs = str(events.get(obs_name, ''))
+            if ('google maps' in obs.lower()
+                    and re.search(r'\bwalk(?:ing)?\b', obs, re.I)
+                    and re.search(r'\b\d+\s*(?:min(?:ute)?s?|hours?|hr)\b', obs, re.I)
+                    and re.search(r'\b(?:km|mi|miles?)\b', obs, re.I)):
+                result = {**result, 'maps_verified': True}
+                break
+    if reveal and result.get('changed_paths') and result.get('status') not in ('interrupted', 'cancelled'):
+        revealed = reveal_changed_paths(result['changed_paths'], popen=popen)
+        if revealed:
+            answer = str(result.get('answer', '')).rstrip()
+            note = 'Opened File Explorer at ' + ', '.join(revealed) + '.'
+            result = {**result, 'revealed_paths': revealed, 'answer': (answer + '\n' + note).strip()}
     return result
+
+
+def _with_audio_endpoint(fn):
+    """Run fn(vol_ptr, vtbl_helper) against Windows Core Audio IAudioEndpointVolume."""
+    import ctypes
+    import uuid
+    from ctypes import POINTER, Structure, c_int, c_long, c_void_p, byref
+    from ctypes.wintypes import DWORD
+
+    class _GUID(Structure):
+        _fields_ = [
+            ('Data1', ctypes.c_ulong), ('Data2', ctypes.c_ushort),
+            ('Data3', ctypes.c_ushort), ('Data4', ctypes.c_ubyte * 8),
+        ]
+
+        @classmethod
+        def from_str(cls, s):
+            u = uuid.UUID(s)
+            d4 = (ctypes.c_ubyte * 8)(*u.bytes[8:])
+            return cls(u.time_low, u.time_mid, u.time_hi_version, d4)
+
+    clsid_enum = _GUID.from_str('{BCDE0395-E52F-467C-8E3D-C4579291692E}')
+    iid_enum = _GUID.from_str('{A95664D2-9614-4F35-A746-DE8DB63617E6}')
+    iid_vol = _GUID.from_str('{5CDF2C82-841E-4546-9722-0CF74078229A}')
+
+    def _vtbl(ptr, idx, restype, *argtypes):
+        vt = ctypes.cast(ptr, POINTER(POINTER(c_void_p))).contents
+        return ctypes.WINFUNCTYPE(restype, c_void_p, *argtypes)(vt[idx])
+
+    ole32 = ctypes.windll.ole32
+    init_hr = ole32.CoInitialize(None)
+    enum_ptr, dev_ptr, vol_ptr = c_void_p(), c_void_p(), c_void_p()
+    try:
+        hr = ole32.CoCreateInstance(byref(clsid_enum), None, 1, byref(iid_enum), byref(enum_ptr))
+        if hr != 0:
+            raise OSError(f'CoCreateInstance failed: 0x{hr & 0xFFFFFFFF:08x}')
+        hr = _vtbl(enum_ptr, 4, c_long, c_int, c_int, POINTER(c_void_p))(enum_ptr, 0, 1, byref(dev_ptr))
+        if hr != 0:
+            raise OSError(f'GetDefaultAudioEndpoint failed: 0x{hr & 0xFFFFFFFF:08x}')
+        hr = _vtbl(dev_ptr, 3, c_long, POINTER(_GUID), DWORD, c_void_p, POINTER(c_void_p))(
+            dev_ptr, byref(iid_vol), 1, None, byref(vol_ptr))
+        if hr != 0:
+            raise OSError(f'Activate IAudioEndpointVolume failed: 0x{hr & 0xFFFFFFFF:08x}')
+        return fn(vol_ptr, _vtbl)
+    finally:
+        for ptr in (vol_ptr, dev_ptr, enum_ptr):
+            if ptr.value:
+                try:
+                    _vtbl(ptr, 2, ctypes.c_ulong)(ptr)
+                except Exception:
+                    pass
+        if init_hr in (0, 1):
+            ole32.CoUninitialize()
+
+
+def _read_system_volume():
+    """Return (percent_int, is_muted_bool) from Windows Core Audio."""
+    import ctypes
+    from ctypes import POINTER, c_float, c_long, byref
+    from ctypes.wintypes import BOOL
+
+    def _op(vol_ptr, vtbl):
+        lvl = c_float()
+        hr = vtbl(vol_ptr, 9, c_long, POINTER(c_float))(vol_ptr, byref(lvl))
+        if hr != 0:
+            raise OSError(f'GetMasterVolumeLevelScalar failed: 0x{hr & 0xFFFFFFFF:08x}')
+        muted = BOOL()
+        hr2 = vtbl(vol_ptr, 15, c_long, POINTER(BOOL))(vol_ptr, byref(muted))
+        if hr2 != 0:
+            raise OSError(f'GetMute failed: 0x{hr2 & 0xFFFFFFFF:08x}')
+        return max(0, min(100, round(lvl.value * 100))), bool(muted.value)
+
+    return _with_audio_endpoint(_op)
+
+
+def _write_system_volume(*, percent=None, mute=None):
+    """Set master volume percent (0-100) and/or mute state via Windows Core Audio."""
+    from ctypes import c_float, c_long, c_void_p
+    from ctypes.wintypes import BOOL
+
+    def _op(vol_ptr, vtbl):
+        if percent is not None:
+            scalar = max(0.0, min(1.0, float(percent) / 100.0))
+            hr = vtbl(vol_ptr, 7, c_long, c_float, c_void_p)(vol_ptr, scalar, None)
+            if hr != 0:
+                raise OSError(f'SetMasterVolumeLevelScalar failed: 0x{hr & 0xFFFFFFFF:08x}')
+        if mute is not None:
+            hr = vtbl(vol_ptr, 14, c_long, BOOL, c_void_p)(vol_ptr, BOOL(bool(mute)), None)
+            if hr != 0:
+                raise OSError(f'SetMute failed: 0x{hr & 0xFFFFFFFF:08x}')
+
+    _with_audio_endpoint(_op)
+
+
+def _handle_volume_request(low):
+    """Adjust or query system volume and verify the resulting state by read-back."""
+    try:
+        before_pct, before_muted = _read_system_volume()
+    except Exception as exc:
+        detail = str(exc).strip() or type(exc).__name__
+        return {'status': 'incomplete', 'answer': f'I could not read the Windows system volume: {detail}'}
+    num_match = re.search(r'(\d{1,3})\s*%?', low)
+    if 'unmute' in low:
+        try:
+            _write_system_volume(mute=False)
+            after_pct, after_muted = _read_system_volume()
+        except Exception as exc:
+            return {'status': 'incomplete', 'answer': f'I could not unmute Windows system audio: {str(exc).strip() or type(exc).__name__}'}
+        if after_muted:
+            return {'status': 'incomplete', 'answer': f'Attempted to unmute, but system audio still reports muted ({after_pct}%).'}
+        return {'status': 'completed', 'answer': f'Unmuted system volume (currently {after_pct}%).'}
+    if 'mute' in low and not num_match:
+        target_mute = (not before_muted) if 'toggle' in low else True
+        try:
+            _write_system_volume(mute=target_mute)
+            after_pct, after_muted = _read_system_volume()
+        except Exception as exc:
+            return {'status': 'incomplete', 'answer': f'I could not change Windows mute state: {str(exc).strip() or type(exc).__name__}'}
+        if after_muted != target_mute:
+            return {'status': 'incomplete', 'answer': f'Could not confirm mute state (volume {after_pct}%, muted={after_muted}).'}
+        state_word = 'Muted' if after_muted else 'Unmuted'
+        return {'status': 'completed', 'answer': f'{state_word} system volume ({after_pct}%).'}
+
+    down = bool(re.search(r'\b(?:down|lower|decrease|quieter|softer)\b', low))
+    up = bool(re.search(r'\b(?:up|raise|increase|louder)\b', low))
+    if num_match and not (down or up):
+        target = max(0, min(100, int(num_match.group(1))))
+        try:
+            _write_system_volume(percent=target)
+            after_pct, after_muted = _read_system_volume()
+        except Exception as exc:
+            return {'status': 'incomplete', 'answer': f'I could not set Windows volume to {target}%: {str(exc).strip() or type(exc).__name__}'}
+        if abs(after_pct - target) > 2:
+            return {'status': 'incomplete', 'answer': f'Requested {target}% volume, but system reports {after_pct}%.'}
+        suffix = ' (muted)' if after_muted else ''
+        return {'status': 'completed', 'answer': f'Set system volume to {after_pct}%{suffix}.'}
+
+    if down or up:
+        if num_match:
+            delta = max(1, min(100, int(num_match.group(1))))
+        elif re.search(r'\b(?:a\s+bit|a\s+little|slightly)\b', low):
+            delta = 10
+        else:
+            delta = 15
+        target = max(0, before_pct - delta) if down else min(100, before_pct + delta)
+        unmute_on_up = False if (up and before_muted) else None
+        try:
+            _write_system_volume(percent=target, mute=unmute_on_up)
+            after_pct, after_muted = _read_system_volume()
+        except Exception as exc:
+            return {'status': 'incomplete', 'answer': f'I could not adjust Windows system volume: {str(exc).strip() or type(exc).__name__}'}
+        if abs(after_pct - target) > 2:
+            return {'status': 'incomplete', 'answer': f'Requested volume {target}%, but system reports {after_pct}%.'}
+        direction = 'down' if down else 'up'
+        suffix = ' (muted)' if after_muted else ''
+        return {'status': 'completed', 'answer': f'Turned volume {direction} from {before_pct}% to {after_pct}%{suffix}.'}
+
+    # Pure volume query
+    suffix = ' (muted)' if before_muted else ''
+    return {'status': 'completed', 'answer': f'System volume is at {before_pct}%{suffix}.'}
 
 
 def direct_request(freefall, api, job, hub):
@@ -667,6 +873,30 @@ def direct_request(freefall, api, job, hub):
             return {'status': 'incomplete' if errors else 'completed', 'answer': answer}
         except (OSError, ValueError) as exc:
             return {'status': 'incomplete', 'answer': f'Could not list files: {exc}'}
+
+    # Create/write a simple text file directly on the user's Windows Desktop and reveal it.
+    desktop_file = re.match(
+        r'^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?file\s+(?:called|named)\s+["\']?([^"\'\r\n\\/]+?)["\']?\s+'
+        r'(?:on|to)\s+(?:my|the)\s+desktop\s+(?:that\s+says|with(?:\s+the)?\s+(?:text|content)|saying)\s+["\'](.+?)["\']$',
+        text, re.I)
+    if desktop_file and getattr(freefall, 'tool_options', {}).get('write', True) and getattr(freefall, 'allow_control', False):
+        name, content = desktop_file.groups()
+        name = name.strip().strip('"\'').rstrip('?.!')
+        if name and not Path(name).is_absolute() and '..' not in Path(name).parts:
+            desktop_dir = (Path(os.environ.get('USERPROFILE') or Path.home()) / 'Desktop').resolve()
+            if desktop_dir.is_dir():
+                target = (desktop_dir / name).resolve()
+                if desktop_dir in target.parents:
+                    try:
+                        target.write_text(content, encoding='utf-8')
+                        if target.is_file() and target.read_text(encoding='utf-8') == content:
+                            popen = getattr(freefall, 'popen', subprocess.Popen)
+                            revealed = reveal_changed_paths([target], popen=popen)
+                            extra = f' Opened File Explorer at {target}.' if revealed else ''
+                            return {'status': 'completed', 'answer': f'Created {target} with "{content}".{extra}'}
+                        return {'status': 'incomplete', 'answer': f'Could not verify {target} on disk.'}
+                    except OSError as exc:
+                        return {'status': 'incomplete', 'answer': f'Could not create {target}: {exc}'}
 
     # Safe filesystem rename/delete with explicit confirmation and on-disk verification.
     if re.match(r'^(?:confirm\s+)?(?:rename|delete|remove)\b', low) and not re.search(r'\b(?:window|tab|app|browser|note|email|mail|chat|conversation)\b', low):
@@ -815,28 +1045,18 @@ def direct_request(freefall, api, job, hub):
         if parts:
             return {'status': 'completed', 'answer': ' '.join(parts)}
 
-    # 4. Volume control / mute
-    if re.search(r'\b(?:turn\s+volume|set\s+volume|volume\s+(?:to|down|up))\b|\b(?:un)?mute\b', low):
+    # 4. Volume control / mute (Core Audio COM with read-back verification)
+    if (re.search(r'\b(?:(?:what(?:\'s| is)|check|get|show)\s+(?:the\s+)?(?:system\s+|current\s+)?volume(?:\s+level)?|volume\s+level)\b', low)
+            or re.search(
+                r'\b(?:(?:turn|set|put|bring|adjust|change|raise|lower|increase|decrease)\s+(?:the\s+)?(?:system\s+|master\s+)?(?:volume|audio|sound)'
+                r'|(?:turn|bring)\s+(?:down|up)\s+(?:the\s+)?(?:system\s+|master\s+)?(?:volume|audio|sound)'
+                r'|(?:system\s+)?volume\s+(?:to|down|up|\d{1,3}\s*%?)'
+                r'|(?:un)?mute(?:\s+(?:the\s+)?(?:system|volume|audio|sound))?)\b',
+                low)):
         try:
-            import ctypes
-            u32 = ctypes.windll.user32
-            VK_VOLUME_MUTE, VK_VOLUME_DOWN, VK_VOLUME_UP, KEYEVENTF_KEYUP = 0xAD, 0xAE, 0xAF, 0x0002
-            def _tap(vk):
-                u32.keybd_event(vk, 0, 0, 0)
-                u32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
-            m = re.search(r'(\d{1,3})\s*%?', low)
-            if 'mute' in low and not m:
-                _tap(VK_VOLUME_MUTE)
-                return {'status': 'completed', 'answer': 'Toggled system mute.'}
-            if m:
-                target = max(0, min(100, int(m.group(1))))
-                for _ in range(50):
-                    _tap(VK_VOLUME_DOWN)
-                for _ in range(round(target / 2)):
-                    _tap(VK_VOLUME_UP)
-                return {'status': 'completed', 'answer': f'Set system volume to {target}%.'}
+            return _handle_volume_request(low)
         except Exception as exc:
-            return {'status': 'incomplete', 'answer': f'Could not adjust volume: {exc}'}
+            return {'status': 'incomplete', 'answer': f'Could not adjust or verify system volume: {exc}'}
 
     # 5. Show hidden tray icons
     if re.search(r'\b(?:show\s+hidden\s+tray\s+icons|open\s+(?:the\s+)?(?:system\s+)?tray(?:\s+overflow)?)\b', low):

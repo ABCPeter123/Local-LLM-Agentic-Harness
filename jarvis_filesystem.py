@@ -33,6 +33,12 @@ def read_path(ws, value):
     if raw.drive and not raw.is_absolute():
         raise ValueError('Use an absolute path or a workspace-relative path')
     p = (raw if raw.is_absolute() else ws.root / raw).resolve()
+    if not raw.is_absolute() and not p.exists():
+        repo_root = Path(__file__).resolve().parent
+        if ws.root.resolve() != repo_root.resolve():
+            candidate = (repo_root / raw).resolve()
+            if candidate.exists() and (candidate == repo_root or repo_root in candidate.parents):
+                p = candidate
     if any(SECRET.search(part) for part in p.parts):
         raise ValueError('Credential files are restricted')
     return p

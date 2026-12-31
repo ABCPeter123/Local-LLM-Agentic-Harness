@@ -34,6 +34,8 @@ RECIPES = (
      "Use inspect_api for Python signatures. Read the caller and implementation before changing the contract."),
     ("latest news|recent news|current price|today's weather|latest release",
      "Use web_search for the exact subject and location. Open a dated primary source with web_fetch and report its timestamp."),
+    ("what's new|whats new|release notes|latest stable|latest version|changelog",
+     "Do not guess version numbers from memory or repeat web_search. Use web_search once to find the official docs or release-notes URL, then immediately call web_fetch on that URL (for Python, fetch https://docs.python.org/ or https://docs.python.org/3/whatsnew/<major.minor>.html) and summarize the fetched page without asking permission."),
     ("compare prices|compare products|compare plans|compare flights|compare hotels",
      "Batch independent queries with web_search_many. Check each offer on its source page for matching dates, units and total price."),
     ("summarize this page|read this link|summarize article|read this website|summarize webpage",
