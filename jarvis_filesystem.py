@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -29,16 +30,22 @@ def read_path(ws, value):
         return ws.path(value)
     if not isinstance(value, str) or not value.strip() or '\x00' in value:
         raise ValueError('A file or directory path is required')
-    raw = Path(value).expanduser()
-    if raw.drive and not raw.is_absolute():
-        raise ValueError('Use an absolute path or a workspace-relative path')
-    p = (raw if raw.is_absolute() else ws.root / raw).resolve()
-    if not raw.is_absolute() and not p.exists():
-        repo_root = Path(__file__).resolve().parent
-        if ws.root.resolve() != repo_root.resolve():
-            candidate = (repo_root / raw).resolve()
-            if candidate.exists() and (candidate == repo_root or repo_root in candidate.parents):
-                p = candidate
+    raw_text = value.strip()
+    workspace_alias = re.match(r'^[/\\]workspace(?:[/\\](.*))?$', raw_text, re.I)
+    if workspace_alias:
+        sub = (workspace_alias.group(1) or '').lstrip('/\\')
+        p = (ws.root / sub).resolve() if sub else ws.root.resolve()
+    else:
+        raw = Path(value).expanduser()
+        if raw.drive and not raw.is_absolute():
+            raise ValueError('Use an absolute path or a workspace-relative path')
+        p = (raw if raw.is_absolute() else ws.root / raw).resolve()
+        if not raw.is_absolute() and not p.exists():
+            repo_root = Path(__file__).resolve().parent
+            if ws.root.resolve() != repo_root.resolve():
+                candidate = (repo_root / raw).resolve()
+                if candidate.exists() and (candidate == repo_root or repo_root in candidate.parents):
+                    p = candidate
     if any(SECRET.search(part) for part in p.parts):
         raise ValueError('Credential files are restricted')
     return p
@@ -54,7 +61,7 @@ def system_list(ws, value, offset=0, limit=100):
     if p.is_file():
         return identity(ws, str(p))
     if not p.is_dir():
-        raise ValueError('Directory not found')
+        raise ValueError(f'Directory not found: {p}')
     rows, seen = [], 0
     offset, limit = max(0, int(offset)), max(1, min(100, int(limit)))
     for child in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.casefold())):
@@ -80,7 +87,7 @@ def walk(ws, value, limit=20000, seconds=4, include_ignored=False):
         yield p
         return
     if not p.is_dir():
-        raise ValueError('Directory not found')
+        raise ValueError(f'Directory not found: {p}')
     deadline, count = time.monotonic() + seconds, 0
     for folder, dirs, files in os.walk(p, followlinks=False):
         if time.monotonic() >= deadline:

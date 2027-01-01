@@ -1538,13 +1538,16 @@ def run_engine(hub,args,prepared,execute,server_factory,spoken):
         mode.tool_options={'web':bool(args.allow_web),'commands':bool(args.allow_commands),
                            'write':not args.read_only}
         def freefall_workspace(api,job,view):
-            from jarvis_freefall_tools import workspace_result,workspace_task,script_request,run_script
+            from jarvis_freefall_tools import workspace_result,workspace_task,script_request,run_script,list_directory_request
             with hub.lock:current=hub.prepared or prepared
             workspace,root,state,servers,verify=current
             task=workspace_task(job.text)
             script=script_request(task)
             if script and args.allow_commands and not args.read_only:
                 return run_script(script,workspace,state,job,view)
+            listed=list_directory_request(task,workspace,state,system_read=getattr(args,'allow_system_read',False))
+            if listed is not None:
+                return listed
             events={}
             def progress(kind,data):
                 if kind=='tool_result':

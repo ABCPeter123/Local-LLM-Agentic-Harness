@@ -332,6 +332,35 @@ def script_request(text):
     return path if path and Path(path).suffix.lower() in ('.py','.js','.mjs','.cjs') else None
 
 
+def list_directory_request(text,workspace,state,*,system_read=False):
+    """Handle explicit directory listing requests deterministically without root fallback."""
+    phrase=workspace_task(text).strip().rstrip('!?').rstrip('.')
+    match=re.fullmatch(
+        r'(?:list|show)\s+(?:all\s+)?(?:the\s+)?files\s+(?:in|inside|under)\s+'
+        r'(?:the\s+)?["\']?([^"\'\r\n]+?)["\']?(?:\s+(?:directory|folder))?',
+        phrase,re.I)
+    if not match:return None
+    target=match.group(1).strip().strip('"\'')
+    if not target:return None
+    if target.lower() in ('workspace','the workspace','workspace root','this workspace','my workspace','root'):
+        target='.'
+    from jarvis_tools import JarvisWorkspace
+    ws=JarvisWorkspace(workspace,state,system_read=system_read)
+    try:
+        if system_read:
+            from jarvis_filesystem import read_path,system_list
+            resolved=read_path(ws,target)
+            listing=system_list(ws,target,0,100)
+        else:
+            resolved=ws.path(target)
+            listing=ws._call('list_files',{'path':target})
+        return {'status':'completed','answer':f'Files in {resolved}:\n{listing}'}
+    except Exception as exc:
+        return {'status':'incomplete','answer':f'Could not list {target}: {exc}'}
+    finally:
+        ws.db.close()
+
+
 def run_script(path,workspace,state,job,view):
     from jarvis_tools import JarvisWorkspace
     ws=JarvisWorkspace(workspace,state,commands=True)
@@ -640,6 +669,12 @@ def workspace_result(result,events,text,*,reveal=False,popen=subprocess.Popen):
                   re.search(r'^(?:ERROR:|exit=(?!0\b))',str(value),re.I)]
         if failures and result.get('status') in ('verified','completed_unverified','completed'):
             return {'status':'incomplete','answer':'Execution reported an error. '+str(failures[-1])[:800]}
+    if (re.search(r'\b(?:list|show)\s+(?:all\s+)?(?:the\s+)?files\s+(?:in|inside|under)\b',phrase,re.I)
+            and result.get('status') in ('verified','completed_unverified','completed')):
+        list_err=str(events.get('list_files',''))
+        if re.match(r'^ERROR:.*Directory not found',list_err,re.I):
+            cleaned=re.sub(r'^ERROR:\s*(?:ValueError:\s*)?','',list_err).strip()
+            return {'status':'incomplete','answer':cleaned}
     from jarvis_freefall_browser import maps_navigation_request
     if maps_navigation_request(text) and result.get('status') in ('verified', 'completed_unverified', 'completed'):
         for obs_name in ('desktop_query', 'desktop_read_text', 'desktop_inspect'):

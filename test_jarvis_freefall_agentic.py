@@ -92,6 +92,18 @@ class AgenticTests(unittest.TestCase):
         self.assertEqual(self.mode.browser.run.call_args.args[0]['url'],
                          'https://www.google.com/maps/dir/?api=1&origin=home&destination=work')
 
+    def test_explicit_saved_route_bypasses_chat_intent_classification(self):
+        self.mode.browser=SimpleNamespace(run=Mock(return_value={'status':'completed_unverified'}))
+        self.mode.tool_runner=Mock(side_effect=AssertionError('direct route fell through to agent'))
+        request='go to google maps and give me the direction from home to work'
+        with patch('jarvis_freefall_plan.semantic_route', return_value='chat'), \
+             patch('jarvis_desktop.semantic', return_value={'window':'Google Maps - Chrome','controls':[]}):
+            result=self.mode.run(None,job(request),self.hub)
+        self.mode.browser.run.assert_called_once()
+        self.assertEqual(self.mode.browser.run.call_args.args[0]['route_places'],('home','work'))
+        self.mode.tool_runner.assert_not_called()
+        self.assertEqual(result['status'],'completed_unverified')
+
     def test_maps_navigation_reaches_agent_as_complete_request(self):
         self.mode.browser=SimpleNamespace(run=Mock(side_effect=AssertionError('navigation bypassed agent')))
         self.mode.tool_runner=Mock(return_value={'status':'incomplete','answer':'Destination needs checking.'})

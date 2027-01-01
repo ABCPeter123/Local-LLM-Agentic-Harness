@@ -339,5 +339,81 @@ class FreefallToolTests(unittest.TestCase):
             finally:
                 ws.db.close()
 
+    def test_named_place_directions_without_google_maps_word(self):
+        from jarvis_freefall_browser import direct_maps_route, maps_navigation_request, verify_maps_route
+        req = 'Jarvis, get directions from Central Park to Times Square'
+        self.assertTrue(maps_navigation_request(req))
+        route = direct_maps_route(req)
+        self.assertIsNotNone(route)
+        self.assertEqual(route['route_places'], ('Central Park', 'Times Square'))
+        self.assertIn('destination=Times+Square', route['url'])
+        self.assertIn('origin=Central+Park', route['url'])
+
+        self.assertFalse(maps_navigation_request('How do I get directions from Central Park to Times Square?'))
+        self.assertIsNone(direct_maps_route('How do I get directions from Central Park to Times Square?'))
+        self.assertIsNone(direct_maps_route('get directions from Central Park to my house'))
+
+        hw = direct_maps_route('get directions from home to work')
+        self.assertEqual(hw['route_places'], ('home', 'work'))
+        hw_the = direct_maps_route('go to google maps and give me the direction from home to work')
+        self.assertIsNotNone(hw_the)
+        self.assertEqual(hw_the['route_places'], ('home', 'work'))
+
+        controls = [
+            {'type': 'ComboBox', 'name': 'Choose starting point', 'value': 'Central Park, New York, NY'},
+            {'type': 'ComboBox', 'name': 'Choose destination', 'value': 'Times Square, Manhattan, NY'},
+            {'type': 'Button', 'name': 'Walking, 28 min (1.4 mi)'},
+        ]
+        with patch('jarvis_desktop.semantic', return_value={'window': 'Google Maps - Chrome', 'controls': controls}):
+            self.assertEqual(verify_maps_route(route, threading.Event())['status'], 'completed')
+
+        controls[1]['value'] = 'Bryant Park, New York, NY'
+        with patch('jarvis_desktop.semantic', return_value={'window': 'Google Maps - Chrome', 'controls': controls}), \
+             patch.object(threading.Event, 'wait', return_value=False):
+            self.assertEqual(verify_maps_route(route, threading.Event())['status'], 'completed_unverified')
+
+    def test_workspace_alias_resolution_and_missing_directory_reporting(self):
+        from jarvis_freefall_tools import list_directory_request, workspace_result
+        from jarvis_tools import JarvisWorkspace
+        with tempfile.TemporaryDirectory() as ws_tmp, tempfile.TemporaryDirectory() as st_tmp:
+            ws_root = Path(ws_tmp)
+            state = Path(st_tmp)
+            (ws_root / 'reverse_string.py').write_text('print(1)', encoding='utf-8')
+            sub = ws_root / 'jarvis-test'
+            sub.mkdir()
+            (sub / 'notes.txt').write_text('ok', encoding='utf-8')
+
+            ws = JarvisWorkspace(ws_root, state, system_read=True)
+            try:
+                self.assertIn('notes.txt', ws.call('list_files', {'path': '/workspace/jarvis-test'}))
+                missing = ws.call('list_files', {'path': '/workspace/jarvis'})
+                self.assertIn('Directory not found:', missing)
+                self.assertIn(str((ws_root / 'jarvis').resolve()), missing)
+            finally:
+                ws.db.close()
+
+            missing_res = list_directory_request(
+                'Jarvis, list all files in the /workspace/jarvis directory',
+                ws_root, state, system_read=True,
+            )
+            self.assertEqual(missing_res['status'], 'incomplete')
+            self.assertIn(str((ws_root / 'jarvis').resolve()), missing_res['answer'])
+            self.assertNotIn('reverse_string.py', missing_res['answer'])
+
+            found_res = list_directory_request(
+                'Jarvis, list all files in the /workspace/jarvis-test directory',
+                ws_root, state, system_read=True,
+            )
+            self.assertEqual(found_res['status'], 'completed')
+            self.assertIn('notes.txt', found_res['answer'])
+
+            guarded = workspace_result(
+                {'status': 'completed_unverified', 'answer': 'Here are the files in the workspace root: reverse_string.py'},
+                {'list_files': f"ERROR: ValueError: Directory not found: {(ws_root / 'jarvis').resolve()}"},
+                'Jarvis, list all files in the /workspace/jarvis directory',
+            )
+            self.assertEqual(guarded['status'], 'incomplete')
+            self.assertNotIn('reverse_string.py', guarded['answer'])
+
 
 if __name__=='__main__':unittest.main()

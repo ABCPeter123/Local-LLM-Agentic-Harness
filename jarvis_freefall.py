@@ -215,7 +215,9 @@ class FreefallMode:
         if capability_question(job.text):
             return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner),self.autonomous)
         pointer=pointer_request(job.text) if not intent else None
-        browser=direct_maps_route(job.text) if intent!='chat' else None
+        # Complete explicit routes are deterministic browser actions even when
+        # semantic intent classifies the wording as chat.
+        browser=direct_maps_route(job.text)
         maps_navigation=intent!='chat' and not browser and maps_navigation_request(job.text)
         if not intent and not browser and not maps_navigation:browser=browser_request(job.text)
         app=app_request(job.text) if not intent else None
