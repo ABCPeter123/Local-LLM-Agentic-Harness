@@ -164,6 +164,9 @@ class FreefallMode:
             return self._run_single(api,job,hub)
         if re.match(r'^\s*confirm\s+(?:delete|remove)\b',job.text,re.I):
             return direct_request(self,api,job,hub) or {'status':'incomplete','answer':'Specify the file or folder to delete.'}
+        from jarvis_freefall_browser import direct_maps_route
+        if direct_maps_route(job.text):
+            return self._run_single(api,job,hub,intent='desktop')
         intent=semantic_route(api,job)
         from jarvis_freefall_conversation import clean_lead
         phrase=clean_lead(job.text)

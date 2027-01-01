@@ -21,6 +21,7 @@ _PERSONAL_PLACE=re.compile(r'^(?:(?:my|the)\s+)?(?:home|house|work|workplace|off
 
 def maps_navigation_request(text):
     """Keep navigation goals together for the agent to interpret and verify."""
+    if direct_maps_route(text):return True
     phrase=clean_lead(text)
     if re.match(r'^(?:how (?:do|can|should|would) i|how does|why|what is|explain|teach me)\b',phrase,re.I):
         return False
@@ -37,7 +38,7 @@ def _maps_dir_url(destination,origin=''):
     params={'api':'1','destination':destination}
     origin=origin.strip(' .!?')
     if origin and not _CURRENT_LOCATION.fullmatch(origin):
-        if _PERSONAL_PLACE.fullmatch(origin):return None
+        if _PERSONAL_PLACE.fullmatch(origin) and origin.lower() not in ("home","work"):return None
         params['origin']=origin
     return 'https://www.google.com/maps/dir/?'+urllib.parse.urlencode(params)
 
@@ -82,41 +83,49 @@ def maps_dir_url_error(url):
 
 def direct_maps_route(text):
     """Only shortcut complete requests with unambiguous endpoints."""
-    raw_phrase=clean_lead(text).strip(' .!?')
+    raw_phrase=re.sub(r'\s+(?:please|right now|for me)$','',clean_lead(text).strip(' .!?'),flags=re.I)
     raw_phrase=re.sub(r'\bdirectfrom\b','direct from',raw_phrase,flags=re.I)
-    if re.match(r'^(?:how (?:do|can|should|would) i|how does|why|what is|explain|teach me)\b',raw_phrase,re.I):
+    if re.match(r'^(?:how (?:do|can|should|would) i(?! get from )|how does|why|what is|explain|teach me)\b',raw_phrase,re.I):
         return None
     if re.search(r'\b(?:not|never|don\'?t|except|delete|send|install|download)\b',raw_phrase,re.I):
         return None
-    home_work=re.fullmatch(
-        r'(?:(?:(?:open|go to|go on|launch)\s+|on\s+|use\s+)?(?:my\s+|the\s+)?google\s+maps?(?:\s+and|\s+to|\s*:)?\s+)?'
-        r'(?:(?:get|give|find|show)\s+(?:me\s+)?(?:(?:the|a)\s+)?(?:(?:walking|driving|transit|biking|cycling)\s+)?directions?'
-        r'|(?:(?:walking|driving|transit|biking|cycling)\s+)?directions?'
-        r'|direct|guide|navigate|route|set\s*up(?:\s+(?:the\s+)?(?:route|directions?))?)'
-        r'(?:\s+me)?\s+from\s+(?:my\s+)?(home|work)\s+to\s+(?:my\s+)?(home|work)',
-        raw_phrase,re.I)
-    if home_work:
-        origin,destination=home_work[1].lower(),home_work[2].lower()
-        if origin==destination:return None
-        params={'api':'1','origin':origin,'destination':destination}
-        return {'url':'https://www.google.com/maps/dir/?'+urllib.parse.urlencode(params),
-                'video':False,'route_places':(origin,destination)}
     named=re.fullmatch(
         r'(?:(?:(?:open|go to|go on|launch)\s+|on\s+|use\s+)?(?:my\s+|the\s+)?google\s+maps?(?:\s+and|\s+to|\s*:)?\s+)?'
         r'(?:(?:get|give|find|show)\s+(?:me\s+)?(?:(?:the|a)\s+)?(?:(?:walking|driving|transit|biking|cycling)\s+)?directions?'
         r'|(?:(?:walking|driving|transit|biking|cycling)\s+)?directions?'
-        r'|direct|guide|navigate|route|set\s*up(?:\s+(?:the\s+)?(?:route|directions))?)'
-        r'(?:\s+me)?\s+from\s+(.+?)\s+to\s+(.+)',
+        r'|direct|guide|navigate|route|take|drive|walk|bike|how do i get|set\s*up(?:\s+(?:the\s+)?(?:route|directions))?)'
+        r'(?:\s+me)?(?:\s+on\s+google\s+maps?)?\s+from\s+(.+?)\s+to\s+(.+)',
         raw_phrase,re.I)
+    if not named:
+        named=re.fullmatch(r'(?:from\s+)?((?:my\s+)?(?:home|work))\s+to\s+(\d+\s+.+)',raw_phrase,re.I)
     if not named:return None
+    command=raw_phrase[:named.start(1)]
     origin=named[1].strip(' .!?')
     destination=re.sub(r'\s+(?:on|in|using)\s+(?:my\s+)?google\s+maps?$','',named[2],flags=re.I).strip(' .!?')
-    if not origin or not destination or origin.casefold()==destination.casefold():return None
-    if (_CURRENT_LOCATION.fullmatch(origin) or _CURRENT_LOCATION.fullmatch(destination)
-            or _PERSONAL_PLACE.fullmatch(origin) or _PERSONAL_PLACE.fullmatch(destination)):
-        return None
+    places=[]
+    for place in (origin,destination):
+        saved=re.fullmatch(r'(?:(?:my|the)\s+)?(home|work)',place,re.I)
+        if saved:
+            place=saved[1].lower()
+        elif not place or _CURRENT_LOCATION.fullmatch(place) or _PERSONAL_PLACE.fullmatch(place):
+            return None
+        elif re.search(r'\b(?:then|via|avoid|stop at|and (?:open|tell|show|send|find|book)|to)\b|[;!?]',place,re.I):
+            return None
+        elif place.isdigit():
+            return None
+        elif re.match(r'^\d+\s+',place):
+            place=re.sub(r'\bavenu\b','avenue',place,flags=re.I)
+            place=re.sub(r'\s+in\s+([^,]+)$',r', \1',place,flags=re.I)
+        places.append(place)
+    origin,destination=places
+    if origin.casefold()==destination.casefold():return None
     url=_maps_dir_url(destination,origin)
     if not url:return None
+    modes={'drive':'driving','driving':'driving','walk':'walking','walking':'walking',
+           'bike':'bicycling','biking':'bicycling','cycling':'bicycling','transit':'transit'}
+    mode=re.search(r'\b(?:drive|driving|walk|walking|bike|biking|cycling|transit)\b',command,re.I)
+    if mode:
+        url+='&travelmode='+modes[mode[0].lower()]
     return {'url':url,'video':False,'route_places':(origin,destination)}
 
 
@@ -143,7 +152,8 @@ def verify_maps_route(request,cancel):
         if 'google maps' not in view.get('window','').lower():continue
         def normalize(value):
             value=re.sub(r'\s+',' ',str(value or '').strip().casefold())
-            return re.sub(r'\s*[,;]\s*',' ',value).strip()
+            value=re.sub(r'\s*[,;]\s*',' ',value).strip()
+            return re.sub(r'\bave\.?(?= |$)','avenue',value)
         def matches_field(role,place):
             wanted=normalize(place)
             is_personal=bool(_PERSONAL_PLACE.fullmatch(place.strip()))
