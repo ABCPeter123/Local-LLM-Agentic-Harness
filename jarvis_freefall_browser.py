@@ -239,6 +239,12 @@ def google_maps_request(phrase):
             if tail:
                 dest,origin=tail[1].strip(' .!?'),tail[2].strip(' .!?')
         if not dest or _PERSONAL_PLACE.fullmatch(dest) or _CURRENT_LOCATION.fullmatch(dest):return None
+        from jarvis_freefall_plan import _SEPARATOR
+        for endpoint in (dest, origin):
+            if _COMPLEX_ROUTE_MOD.search(endpoint) or _SEPARATOR.search(endpoint):
+                return None
+            if re.search(r'\b(?:and|also|after that)\s+(?:please\s+)?(?:mute|unmute|turn|change|set|adjust|raise|lower|increase|decrease|remove)\b',endpoint,re.I):
+                return None
         if re.search(r'\b(?:the|my|this|that)\s+(?:file|folder|tab|page|window|app|website|repo|code)\b',dest,re.I):return None
         url=_maps_dir_url(dest,origin)
         return {'url':url,'video':False} if url else None

@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from jarvis_freefall import FreefallMode
-from jarvis_freefall_browser import direct_maps_route, verify_maps_route
+from jarvis_freefall_browser import direct_maps_route, google_maps_request, verify_maps_route
 
 
 class MapsReplay(unittest.TestCase):
@@ -46,12 +46,39 @@ class MapsReplay(unittest.TestCase):
         for address in addresses:
             for lead in ('Direct from home', 'Hey Jarvis, take me from my home',
                          'show me directions from home', 'go to Google Maps and give me the direction from home',
-                         'from home', 'home', 'how do I get from home', 'drive from home'):
+                         'from home', 'home', 'drive from home'):
                 prompt = f'{lead} to {address} in Toronto.'
                 with self.subTest(prompt=prompt):
                     self.replay(prompt, 'home', address + ', Toronto')
         classify.assert_not_called()
-        self.assertEqual(verify.call_count, 5 + len(addresses) * 8)
+        self.assertEqual(verify.call_count, 5 + len(addresses) * 7)
+
+    @patch('jarvis_freefall_chat.answer', return_value={'status': 'completed', 'answer': 'Take the highway.'})
+    @patch('jarvis_freefall_plan.semantic_route', return_value='chat')
+    def test_how_do_i_get_respects_chat_classification(self, classify, chat_answer):
+        job = SimpleNamespace(text='How do I get from home to work?', history=[], cancel=threading.Event())
+        result = self.agent.run(None, job, self.hub)
+        classify.assert_called_once()
+        self.agent.browser.run.assert_not_called()
+        chat_answer.assert_called_once()
+        self.assertEqual(result['status'], 'completed')
+
+    @patch('jarvis_freefall_browser.verify_maps_route', return_value={'status': 'completed_unverified'})
+    @patch('jarvis_freefall_plan.semantic_route', return_value='research')
+    def test_how_do_i_get_dispatches_maps_when_not_chat(self, classify, verify):
+        self.replay('How do I get from home to work?', 'home', 'work')
+        classify.assert_called_once()
+        verify.assert_called_once()
+
+    def test_standalone_directions_reject_second_action(self):
+        for prompt in ('directions to Toronto and open Notepad',
+                       'navigate to Toronto and launch Chrome',
+                       'directions to Toronto and play music',
+                       'directions to Toronto and mute audio',
+                       'directions to Toronto from Ottawa then open Paint'):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(google_maps_request(prompt))
+        self.assertIn('destination=Toronto', google_maps_request('directions to Toronto')['url'])
 
     def test_ambiguous_requests(self):
         for prompt in ('explain directions from home to work', 'do not direct from home to work',

@@ -22,7 +22,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sys
 import tempfile
 import threading
@@ -215,11 +214,9 @@ def _infer_primary_action(trace: dict[str, Any], result: dict[str, Any]) -> str:
 
 
 def _prepare_sandbox(sim_root: Path) -> dict[str, Path]:
-    """Create reproducible sandbox files & desktop dir inside E:\\workspace."""
+    """Create reproducible fixtures in a fresh per-case directory."""
     sim_dir = sim_root / "files"
     sim_desktop = sim_root / "desktop"
-    if sim_root.exists():
-        shutil.rmtree(sim_root, ignore_errors=True)
     sim_dir.mkdir(parents=True, exist_ok=True)
     sim_desktop.mkdir(parents=True, exist_ok=True)
     (sim_dir / "notes.txt").write_text("hello from sim", encoding="utf-8")
@@ -657,13 +654,10 @@ def run_suite(
             offline = True
 
     print(f"Running {len(selected)} prompts | mode: {mode_label}")
-    sim_base = Path(__file__).resolve().parent / "jarvis-data" / "workspace"
-    sim_base.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory(prefix="_sim_", dir=str(sim_base)) as tmp:
-        sim_root = Path(tmp)
+    with tempfile.TemporaryDirectory(prefix="jarvis_sim_", dir=Path(__file__).resolve().parent) as tmp:
         for idx, case in enumerate(selected, 1):
-            res = simulate_case(case, api, sim_root, offline=offline)
+            res = simulate_case(case, api, Path(tmp) / str(idx), offline=offline)
             results.append(res)
             if not fail_only and not res["passed"]:
                 print(f"  [{idx}/{len(selected)}] FAIL {res['id']}: {'; '.join(res['reasons'])}", flush=True)
@@ -675,8 +669,15 @@ def run_suite(
     summary["offline"] = offline
     summary["timestamp"] = datetime.now(timezone.utc).isoformat()
     if report_path is not None:
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(json.dumps({"summary": summary, "results": results}, indent=2), encoding="utf-8")
+        report = json.dumps({"summary": summary, "results": results}, indent=2)
+        try:
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(report, encoding="utf-8")
+        except PermissionError:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="jarvis_sim_",
+                                             suffix=".json", delete=False) as fallback:
+                fallback.write(report)
+            print(f"[WARN] Cannot write {report_path}. Saved report to {fallback.name}")
     print_summary(summary, results, fail_only=fail_only)
     return summary, results
 

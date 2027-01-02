@@ -164,17 +164,18 @@ class FreefallMode:
             return self._run_single(api,job,hub)
         if re.match(r'^\s*confirm\s+(?:delete|remove)\b',job.text,re.I):
             return direct_request(self,api,job,hub) or {'status':'incomplete','answer':'Specify the file or folder to delete.'}
-        from jarvis_freefall_browser import direct_maps_route
-        if direct_maps_route(job.text):
-            return self._run_single(api,job,hub,intent='desktop')
-        intent=semantic_route(api,job)
         from jarvis_freefall_conversation import clean_lead
         phrase=clean_lead(job.text)
-        from jarvis_freefall_browser import maps_navigation_request
+        how_question=bool(re.match(r'^how (?:do|can|should|would) i\b',phrase,re.I))
         non_action_chat=bool(
-            re.match(r'^how (?:do|can|should|would) i\b',phrase,re.I)
+            re.match(r'^how (?:do|can|should|would) i(?! get from )\b',phrase,re.I)
             or re.match(r'^if i (?:want(?:ed)?|need(?:ed)?) to\b.*\bhow (?:would|do|can|should) i\b',phrase,re.I)
             or re.match(r'^(?:do not|don\'?t|never|please don\'?t)\s+(?:open|launch|go to|navigate|delete|remove|give|show|run|mute|turn|change)\b',phrase,re.I))
+        from jarvis_freefall_browser import direct_maps_route
+        if not non_action_chat and not how_question and direct_maps_route(job.text):
+            return self._run_single(api,job,hub,intent='desktop')
+        intent=semantic_route(api,job)
+        from jarvis_freefall_browser import maps_navigation_request
         if non_action_chat:
             intent='chat'
         else:
@@ -182,7 +183,7 @@ class FreefallMode:
                     re.match(r'^(?:delete|remove|rename)\s+(?:the\s+)?(?:file|folder|directory|[a-z]:\\)',phrase,re.I)
                     or re.match(r'^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?file\s+(?:called|named)\s+.+\s+(?:on|to)\s+(?:my|the)\s+desktop\b',phrase,re.I)):
                 intent='native'
-            if maps_navigation_request(job.text) and intent in (None,'chat','research','workspace'):
+            if maps_navigation_request(job.text) and (intent in (None,'research','workspace') or (intent=='chat' and not how_question)):
                 intent='desktop'
             if intent in (None,'native','chat','research','workspace'):
                 direct=direct_request(self,api,job,hub)
