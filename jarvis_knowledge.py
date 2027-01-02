@@ -429,14 +429,16 @@ def retrieve_playbooks(task, *, freefall=False, desktop=False, coding=False, max
     for _, _, guidance in scored:
         if len(lines) >= max_items:
             break
-        if used + len(guidance) + 2 > max_chars:
+        extra = (1 if lines else 0) + len(guidance) + 2
+        if used + extra > max_chars:
             continue
         lines.append('- ' + guidance)
-        used += len(guidance) + 2
+        used += extra
     site_hints = relevant_site_hints(text, max_sites=2)
     if site_hints and used < max_chars:
         hint_line = '- Known URLs: ' + '; '.join(site_hints)
-        if len(lines) < max_items and used + len(hint_line) <= max_chars:
+        extra = (1 if lines else 0) + len(hint_line)
+        if len(lines) < max_items and used + extra <= max_chars:
             lines.append(hint_line)
     return '\n'.join(lines)
 

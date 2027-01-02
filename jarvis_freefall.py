@@ -168,9 +168,15 @@ class FreefallMode:
         phrase=clean_lead(job.text)
         how_question=bool(re.match(r'^how (?:do|can|should|would) i\b',phrase,re.I))
         non_action_chat=bool(
-            re.match(r'^how (?:do|can|should|would) i(?! get from )\b',phrase,re.I)
+            re.match(r'^how (?:do|can|should|would) (?:i|you|we|someone|one)(?! get from )\b',phrase,re.I)
+            or re.match(r'^how to\b',phrase,re.I)
+            or re.match(r'^(?:can|could|would) you (?:tell me|explain|show me) how (?:to|i|you|we)\b',phrase,re.I)
+            or re.match(r'^(?:explain|tell me) how (?:to|i|you|we)\b',phrase,re.I)
+            or re.match(r'^explain (?:why|how|what|the\b)\b',phrase,re.I)
             or re.match(r'^if i (?:want(?:ed)?|need(?:ed)?) to\b.*\bhow (?:would|do|can|should) i\b',phrase,re.I)
-            or re.match(r'^(?:do not|don\'?t|never|please don\'?t)\s+(?:open|launch|go to|navigate|delete|remove|give|show|run|mute|turn|change)\b',phrase,re.I))
+            or re.match(r'^(?:why|what makes|explain why)\s+(?:is\s+)?(?:my\s+)?(?:battery|volume|audio|disk|storage|chrome|youtube|windows|computer|laptop|pc)\b',phrase,re.I)
+            or re.match(r'^(?:do not|don\'?t|never|please don\'?t)\s+(?:open|launch|go to|navigate|search|play|watch|close|delete|remove|rename|create|make|write|give|show|run|execute|mute|unmute|turn|set|adjust|raise|lower|increase|decrease|change|send|reply|click|type|minimize|maximize)\b',phrase,re.I)
+            or re.match(r'^stop\s+(?:opening|launching|deleting|removing|muting|closing|playing|changing|turning|running|sending|renaming)\b',phrase,re.I))
         from jarvis_freefall_browser import direct_maps_route
         if not non_action_chat and not how_question and direct_maps_route(job.text):
             return self._run_single(api,job,hub,intent='desktop')
@@ -181,19 +187,29 @@ class FreefallMode:
         else:
             if intent in ('desktop','workspace') and (
                     re.match(r'^(?:delete|remove|rename)\s+(?:the\s+)?(?:file|folder|directory|[a-z]:\\)',phrase,re.I)
-                    or re.match(r'^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?file\s+(?:called|named)\s+.+\s+(?:on|to)\s+(?:my|the)\s+desktop\b',phrase,re.I)):
+                    or re.match(r'^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?file\s+(?:(?:called|named)\s+)?[^\s\\/:]+\s+(?:on|to)\s+(?:my|the)\s+desktop\b',phrase,re.I)):
                 intent='native'
             if maps_navigation_request(job.text) and (intent in (None,'research','workspace') or (intent=='chat' and not how_question)):
                 intent='desktop'
+            if intent=='chat' and not how_question and browser_request(job.text):
+                intent='native'
+            coding=re.search(r'\b(?:write|create)\b.*\b(?:python|script|function)\b.*\b(?:run|test) it\b',job.text,re.I)
+            multi_steps=([] if (coding or browser_request(job.text) or maps_navigation_request(job.text))
+                         else linearize(job.text))
+            if intent in (None,'native') and len(multi_steps)>1:
+                def _run_plan_step(step_api,step_job,step_hub):
+                    direct=direct_request(self,step_api,step_job,step_hub)
+                    if direct is not None:return direct
+                    return self._run_single(step_api,step_job,step_hub)
+                return run_plan(self,api,job,hub,multi_steps,_run_plan_step)
             if intent in (None,'native','chat','research','workspace'):
-                direct=direct_request(self,api,job,hub)
-                if direct is not None:return direct
+                # Do not hijack workspace/code queries like "check why battery.py fails".
+                is_code_file=bool(intent=='workspace' and re.search(r'\b[\w.-]+\.(?:py|js|ts|tsx|jsx|html|css|ps1|json|md|csv|yml|yaml|toml)\b',phrase,re.I))
+                if not is_code_file:
+                    direct=direct_request(self,api,job,hub)
+                    if direct is not None:return direct
         if intent and intent!='native':
             return self._run_single(api,job,hub,intent=intent)
-        coding=re.search(r'\b(?:write|create)\b.*\b(?:python|script|function)\b.*\b(?:run|test) it\b',job.text,re.I)
-        steps=[job.text] if coding or browser_request(job.text) or maps_navigation_request(job.text) else linearize(job.text)
-        if len(steps)>1:
-            return run_plan(self,api,job,hub,steps,self._run_single)
         return self._run_single(api,job,hub)
 
     def _run_single(self, api, job, hub, *, intent=None):

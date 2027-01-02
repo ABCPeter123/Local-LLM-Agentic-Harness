@@ -27,6 +27,7 @@ _APP_LOCATIONS={
     'microsoft edge':('Microsoft/Edge/Application/msedge.exe',),
     'visual studio code':('Programs/Microsoft VS Code/Code.exe','Microsoft VS Code/Code.exe'),
     'vs code':('Programs/Microsoft VS Code/Code.exe','Microsoft VS Code/Code.exe'),
+    'vscode':('Programs/Microsoft VS Code/Code.exe','Microsoft VS Code/Code.exe'),
     **EXTRA_APP_LOCATIONS,
 }
 
@@ -135,7 +136,10 @@ def find_installed_app(target, *, shortcut_dirs=None, program_dirs=None, check_r
 
 def app_request(text):
     phrase=clean_lead(text).strip(' .!?')
+    phrase=re.sub(r'\s+(?:please|right now|now|for me)$','',phrase,flags=re.I)
     if re.match(r'^(?:do not|don\'?t|never|how|why|explain|what)\b',phrase,re.I):
+        return None
+    if re.search(r',\s*(?:and|then)\b',phrase,re.I):
         return None
     match=re.fullmatch(r'(?:open|launch|start|run|fire\s+up|pop\s+open|boot\s+up)(?:\s+up)?\s+(?:the\s+|my\s+)?(.+?)(?:\s+(?:app|application|program))?',phrase,re.I)
     if not match:return None
@@ -144,6 +148,8 @@ def app_request(text):
     if raw_candidate in known:return raw_candidate
     candidate=re.sub(r'^windows\s+','',raw_candidate)
     if candidate in known:return candidate
+    if re.search(r'\b(?:unit tests?|tests?|timer|door|conversation|new window|new tab|tab|script|marathon)\b',candidate,re.I):
+        return None
     if '.' not in candidate and ' and ' not in candidate and candidate not in _GENERIC_APP_WORDS:
         try:
             if find_installed_app(candidate) is not None:return candidate
@@ -161,14 +167,6 @@ def launch_app(name,cancel,popen):
     try:open_desktop_target(name,popen=popen)
     except (OSError,ValueError,RuntimeError) as exc:
         return {'status':'incomplete','answer':f'Could not open {name}. {exc}'}
-    # Verify the app actually opened by checking for the process
-    try:
-        import subprocess
-        result = subprocess.run(['powershell', '-Command', f'Get-Process -Name "{name}" -ErrorAction SilentlyContinue'], capture_output=True, text=True, timeout=5)
-        if result.stdout.strip() and result.stderr.strip():
-            return {'status':'incomplete','answer':f'Could not verify {name} opened. Process may not have launched.'}
-    except Exception as e:
-        return {'status':'incomplete','answer':f'Could not verify {name} opened. {e}'}
     return {'status':'completed_unverified','answer':f'Requested Windows to open {name}.'}
 
 
@@ -288,9 +286,9 @@ def tool_request(text):
             re.search(r'\b(?:latest|current|today.s|right now|recent news)\b',phrase,re.I) and
             not re.search(r'\b(?:my|screen|desktop|workspace|file|folder|computer|system)\b',phrase,re.I)):
         return 'research'
-    if re.match(r'^(?:do not|don.t|never|how|why|explain|describe|tell me how|what (?:is|are|does|do))\b',
+    if re.match(r'^(?:do not|don.t|never|how (?:do|can|should|would|to)|why|explain|describe|tell me how|can you tell me how|what (?:is|are|does|do))\b',
                 phrase,re.I):
-        if re.match(r'^what (?:is|are) (?:in|inside) (?:my|the|this) (?:file|folder|directory)\b',phrase,re.I):
+        if re.match(r'^what(?:\'?s| is| are) (?:in|inside) (?:my|the|this) (?:file|folder|directory)\b',phrase,re.I):
             return 'workspace'
         return None
     if re.match(r'^(?:research|investigate|look up|browse (?:the web|online)|'
@@ -299,7 +297,7 @@ def tool_request(text):
             return 'workspace'
         return 'research'
     if re.match(r'^(?:run|execute|test|build|create|write|implement|fix|repair|edit|modify|'
-                r'refactor|read|search|check|inspect|list|find)\b',phrase,re.I):
+                r'refactor|read|search|check|inspect|list|find|organize|summarize|move)\b',phrase,re.I):
         if re.search(r'\b(?:screen|mouse|cursor|keyboard|window|button|browser)\b',phrase,re.I) and not re.search(
                 r'\b(?:code|script|project|repository|file|tests?|app|program)\b',phrase,re.I):
             return None
@@ -307,8 +305,8 @@ def tool_request(text):
                      r'command|script|program|code|tests?|project|app|file|git|node|npm|'
                      r'ls|dir|echo|pytest|pip|cargo|dotnet|[a-z]+-[a-z]+)\b',phrase,re.I) or
                 re.search(r'\b(?:code|files?|scripts?|tests?|project|repository|repo|workspace|folder|'
-                          r'directory|program|app|function|module|bug|game|dashboard)\b|'
-                          r'\b[\w.-]+\.(?:py|js|ts|html|css|ps1|json)\b',phrase,re.I)):
+                          r'directory|program|app|function|module|bug|game|dashboard|columns?|lines?)\b|'
+                          r'\b[\w.-]+\.(?:py|js|ts|html|css|ps1|json|csv|md|txt|yml|yaml|toml)\b',phrase,re.I)):
             return 'workspace'
     return None
 
@@ -799,7 +797,14 @@ def _handle_volume_request(low):
         detail = str(exc).strip() or type(exc).__name__
         return {'status': 'incomplete', 'answer': f'I could not read the Windows system volume: {detail}'}
     num_match = re.search(r'(\d{1,3})\s*%?', low)
-    if 'unmute' in low:
+    wants_unmute = bool(re.search(r'\bunmute\b|\bturn\s+on\s+(?:the\s+|my\s+)?(?:sound|audio|speakers?|volume)\b', low))
+    wants_mute = (not wants_unmute) and bool(re.search(
+        r'\bmute\b|\bsilence\b|\bturn\s+off\s+(?:the\s+|my\s+)?(?:sound|audio|speakers?|volume)\b', low))
+    down = bool(re.search(r'\b(?:down|lower|decrease|quieter|softer)\b', low))
+    up = bool(re.search(r'\b(?:up|raise|increase|louder)\b', low))
+    abs_match = re.search(r'\b(?:to|at)\s+(\d{1,3})\s*%?', low)
+
+    if wants_unmute and not (abs_match or down or up):
         try:
             _write_system_volume(mute=False)
             after_pct, after_muted = _read_system_volume()
@@ -808,7 +813,7 @@ def _handle_volume_request(low):
         if after_muted:
             return {'status': 'incomplete', 'answer': f'Attempted to unmute, but system audio still reports muted ({after_pct}%).'}
         return {'status': 'completed', 'answer': f'Unmuted system volume (currently {after_pct}%).'}
-    if 'mute' in low and not num_match:
+    if wants_mute and not (abs_match or down or up or num_match):
         target_mute = (not before_muted) if 'toggle' in low else True
         try:
             _write_system_volume(mute=target_mute)
@@ -820,18 +825,16 @@ def _handle_volume_request(low):
         state_word = 'Muted' if after_muted else 'Unmuted'
         return {'status': 'completed', 'answer': f'{state_word} system volume ({after_pct}%).'}
 
-    down = bool(re.search(r'\b(?:down|lower|decrease|quieter|softer)\b', low))
-    up = bool(re.search(r'\b(?:up|raise|increase|louder)\b', low))
-    abs_match = re.search(r'\b(?:to|at)\s+(\d{1,3})\s*%?', low)
+    mute_arg = False if wants_unmute else (True if wants_mute else None)
     if abs_match or (num_match and not (down or up)):
         target = max(0, min(100, int((abs_match or num_match).group(1))))
         try:
-            _write_system_volume(percent=target)
+            _write_system_volume(percent=target, mute=mute_arg)
             after_pct, after_muted = _read_system_volume()
         except Exception as exc:
             return {'status': 'incomplete', 'answer': f'I could not set Windows volume to {target}%: {str(exc).strip() or type(exc).__name__}'}
-        if abs(after_pct - target) > 2:
-            return {'status': 'incomplete', 'answer': f'Requested {target}% volume, but system reports {after_pct}%.'}
+        if abs(after_pct - target) > 2 or (mute_arg is not None and after_muted != mute_arg):
+            return {'status': 'incomplete', 'answer': f'Requested {target}% volume, but system reports {after_pct}% (muted={after_muted}).'}
         suffix = ' (muted)' if after_muted else ''
         return {'status': 'completed', 'answer': f'Set system volume to {after_pct}%{suffix}.'}
 
@@ -843,14 +846,15 @@ def _handle_volume_request(low):
         else:
             delta = 15
         target = max(0, before_pct - delta) if down else min(100, before_pct + delta)
-        unmute_on_up = False if (up and before_muted) else None
+        if mute_arg is None and up and before_muted:
+            mute_arg = False
         try:
-            _write_system_volume(percent=target, mute=unmute_on_up)
+            _write_system_volume(percent=target, mute=mute_arg)
             after_pct, after_muted = _read_system_volume()
         except Exception as exc:
             return {'status': 'incomplete', 'answer': f'I could not adjust Windows system volume: {str(exc).strip() or type(exc).__name__}'}
-        if abs(after_pct - target) > 2:
-            return {'status': 'incomplete', 'answer': f'Requested volume {target}%, but system reports {after_pct}%.'}
+        if abs(after_pct - target) > 2 or (mute_arg is not None and after_muted != mute_arg):
+            return {'status': 'incomplete', 'answer': f'Requested volume {target}%, but system reports {after_pct}% (muted={after_muted}).'}
         direction = 'down' if down else 'up'
         suffix = ' (muted)' if after_muted else ''
         return {'status': 'completed', 'answer': f'Turned volume {direction} from {before_pct}% to {after_pct}%{suffix}.'}
@@ -863,27 +867,45 @@ def _handle_volume_request(low):
 def direct_request(freefall, api, job, hub):
     """Handle deterministic desktop/system requests without an LLM round-trip."""
     from jarvis_freefall_conversation import clean_lead
+    from jarvis_freefall_plan import _SEPARATOR
     text = clean_lead(getattr(job, 'text', '') or '')
     if not text:
         return None
     low = text.lower().rstrip('?.!')
+    # Never hijack explanatory, hypothetical, or prohibition requests into system actions.
+    if re.match(r'^(?:how (?:do|can|should|would|to)\b|why\b|explain\b|tell me how\b|'
+                r'(?:can|could|would) you (?:tell me|explain|show me) how\b|'
+                r'if i (?:want(?:ed)?|need(?:ed)?) to\b|'
+                r'(?:do not|don\'?t|never|please don\'?t|i don\'?t want to)\b|'
+                r'stop\s+(?:opening|launching|deleting|removing|muting|closing|playing|changing|turning|running|sending|renaming)\b)', low):
+        return None
 
     # Compute simple arithmetic locally, without launching a shell or an LLM.
-    if re.search(r'\b(?:calculator|calculate|compute|what is)\b', low):
-        match = re.search(r'(?<![\w.])(-?\d+(?:\.\d+)?)\s*([+*/×÷-])\s*(-?\d+(?:\.\d+)?)(?![\w.])', text)
-        if match:
-            from decimal import Decimal, DivisionByZero, InvalidOperation
-            a, op, b = match.groups()
-            try:
-                left, right = Decimal(a), Decimal(b)
-                value = {'+': lambda: left + right, '-': lambda: left - right,
-                         '*': lambda: left * right, '×': lambda: left * right,
-                         '/': lambda: left / right, '÷': lambda: left / right}[op]()
-                return {'status': 'completed', 'answer': f'{a} {op} {b} = {value}'}
-            except (DivisionByZero, InvalidOperation, ZeroDivisionError):
-                return {'status': 'incomplete', 'answer': 'That calculation is undefined.'}
+    if re.match(r'^(?:(?:open|launch|start)\s+(?:the\s+)?calculator\s+and\s+)?(?:calculate|compute)\b', low):
+        # Reject multi-action requests like "calculate 15*12 and enter it into the doc".
+        if not re.search(r'\b(?:and|then|after that)\s+(?:enter|type|put|paste|save|write|send|open|click|fill)\b', low):
+            match = re.search(r'(?<![\w.])(-?\d+(?:\.\d+)?)\s*([+*/×÷-])\s*(-?\d+(?:\.\d+)?)(?![\w.])', text)
+            if match:
+                from decimal import Decimal, DivisionByZero, InvalidOperation
+                a, op, b = match.groups()
+                try:
+                    left, right = Decimal(a), Decimal(b)
+                    value = {'+': lambda: left + right, '-': lambda: left - right,
+                             '*': lambda: left * right, '×': lambda: left * right,
+                             '/': lambda: left / right, '÷': lambda: left / right}[op]()
+                    return {'status': 'completed', 'answer': f'{a} {op} {b} = {value}'}
+                except (DivisionByZero, InvalidOperation, ZeroDivisionError):
+                    return {'status': 'incomplete', 'answer': 'That calculation is undefined.'}
+    elif re.match(r'^what(?:\'?s| is)\s+', low):
+        from jarvis_fast_math import answer as fast_math_answer
+        math_res = fast_math_answer(text)
+        if math_res is not None:
+            return {'status': 'completed' if math_res['status'] == 'verified' else math_res['status'],
+                    'answer': math_res['answer']}
 
     if re.search(r'\b(?:largest|biggest)\s+files\b', low):
+        if _SEPARATOR.search(text):
+            return None
         match = re.search(r'\b(?:in|under|inside)\s+["\']?([a-zA-Z]:\\[^"\'\r\n]*?)(?:["\']|\s+(?:recursively|recursive|including subdirectories|root only)\b|[?.!]*$)', text, re.I)
         if not match:
             return {'status': 'incomplete', 'answer': 'Please name the full directory path.'}
@@ -917,13 +939,14 @@ def direct_request(freefall, api, job, hub):
 
     # Create/write a simple text file directly on the user's Windows Desktop and reveal it.
     desktop_file = re.match(
-        r'^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?file\s+(?:called|named)\s+["\']?([^"\'\r\n\\/]+?)["\']?\s+'
-        r'(?:on|to)\s+(?:my|the)\s+desktop\s+(?:that\s+says|with(?:\s+the)?\s+(?:text|content)|saying)\s+["\'](.+?)["\']$',
-        text, re.I)
+        r'^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?file\s+(?:(?:called|named)\s+)?["\']?([^"\'\r\n\\/]+?)["\']?\s+'
+        r'(?:on|to)\s+(?:my|the)\s+desktop\s+(?:that\s+says|with(?:\s+the)?\s+(?:text|content)|saying)\s+(?:["\'](.+?)["\']|(.+?))$',
+        text.rstrip(' .!?'), re.I)
     if desktop_file and getattr(freefall, 'tool_options', {}).get('write', True) and getattr(freefall, 'allow_control', False):
-        name, content = desktop_file.groups()
+        name, q_content, u_content = desktop_file.groups()
+        content = (q_content if q_content is not None else (u_content or '')).strip()
         name = name.strip().strip('"\'').rstrip('?.!')
-        if name and not Path(name).is_absolute() and '..' not in Path(name).parts:
+        if content and not (u_content and _SEPARATOR.search(u_content)) and name and not Path(name).is_absolute() and '..' not in Path(name).parts:
             desktop_dir = (Path(os.environ.get('USERPROFILE') or Path.home()) / 'Desktop').resolve()
             if desktop_dir.is_dir():
                 target = (desktop_dir / name).resolve()
@@ -940,7 +963,7 @@ def direct_request(freefall, api, job, hub):
                         return {'status': 'incomplete', 'answer': f'Could not create {target}: {exc}'}
 
     # Safe filesystem rename/delete with explicit confirmation and on-disk verification.
-    if re.match(r'^(?:confirm\s+)?(?:rename|delete|remove)\b', low) and not re.search(r'\b(?:window|tab|app|browser|note|email|mail|chat|conversation)\b', low):
+    if re.match(r'^(?:confirm\s+)?(?:rename|delete|remove)\b', low) and not _SEPARATOR.search(text) and not re.search(r'\b(?:window|tab|app|browser|note|email|mail|chat|conversation)\b', low):
         def _resolve_allowed(raw_path):
             cleaned = raw_path.strip().strip('"\'').rstrip('?.!')
             p = Path(cleaned)
@@ -1004,7 +1027,7 @@ def direct_request(freefall, api, job, hub):
                 return {'status': 'incomplete', 'answer': f'Could not delete {target}: {exc}'}
 
     # 1. Open windows list
-    if re.search(r'\b(?:which|what)\s+windows\s+are\s+open\b|\blist\s+(?:the\s+)?open\s+windows\b', low):
+    if re.search(r'\b(?:which|what)\s+windows\s+are\s+open\b|\blist\s+(?:the\s+)?open\s+windows\b', low) and not _SEPARATOR.search(text):
         try:
             import ctypes
             u32 = ctypes.windll.user32
@@ -1028,7 +1051,9 @@ def direct_request(freefall, api, job, hub):
             return {'status': 'incomplete', 'answer': f'Could not list open windows: {exc}'}
 
     # 2. Minimize everything (and optionally restore)
-    if re.search(r'\bminimize\s+(?:everything|all(?:\s+windows)?)\b', low):
+    if re.search(r'\bminimize\s+(?:everything|all(?:\s+windows)?)\b', low) and (
+            not _SEPARATOR.search(text)
+            or re.fullmatch(r'minimize\s+(?:everything|all(?:\s+windows)?)\s+(?:and\s+(?:then\s+)?|then\s+)restore(?:\s+(?:it|them|everything|all(?:\s+windows)?))?', low)):
         try:
             import ctypes
             u32 = ctypes.windll.user32
@@ -1047,8 +1072,11 @@ def direct_request(freefall, api, job, hub):
         except Exception as exc:
             return {'status': 'incomplete', 'answer': f'Could not minimize windows: {exc}'}
 
-    # 3. Battery level and/or free disk space
-    if re.search(r'\b(?:battery(?:\s+level)?|free\s+disk\s+space|disk\s+space)\b', low):
+    # 3. Battery level and/or free disk space (only for status queries, never code filenames)
+    if (not re.search(r'\b[\w.-]+\.(?:py|js|ts|md|txt|json|csv|ps1)\b', low)
+            and re.search(r'\b(?:battery\s+(?:level|status|percent|percentage)|how\s+much\s+battery|my\s+battery|free\s+disk\s+space|disk\s+space|storage\s+space\s+left)\b', low)
+            and (not _SEPARATOR.search(text)
+                 or re.fullmatch(r'(?:check|show|get|tell me)\s+(?:my\s+)?battery(?:\s+level)?\s+and\s+(?:free\s+)?disk\s+space(?:\s+on\s+[a-z]:)?', low))):
         parts = []
         if 'battery' in low:
             try:
@@ -1088,11 +1116,15 @@ def direct_request(freefall, api, job, hub):
 
     # 4. Volume control / mute (Core Audio COM with read-back verification)
     vol_low = re.sub(r'\bvolum\b', 'volume', re.sub(r'\bturm\b', 'turn', low))
-    if (not re.search(r'\b(?:how (?:would|do|can|should) i|if i wanted to|do not|don\'?t|never)\b', vol_low)
+    if (not re.search(r'\b(?:how (?:would|do|can|should|to)|if i wanted to|do not|don\'?t|never|tell me how|explain how|volume\s+of)\b', vol_low)
+            and (not _SEPARATOR.search(vol_low)
+                 or re.fullmatch(r'(?:turn|set|put|bring|lower|raise|increase|decrease|adjust)\s+(?:the\s+|my\s+)?(?:system\s+|master\s+)?(?:volume|audio|sound|speakers?)\s+(?:down|up|to\s+\d{1,3}\s*%?|at\s+\d{1,3}\s*%?)(?:\s+a\s+(?:bit|little))?(?:\s+and\s+(?:un)?mute(?:\s+(?:it|the\s+(?:audio|sound|volume|speakers?)))?)', vol_low))
             and (re.search(r'\b(?:(?:what(?:\'s| is)|check|get|show)\s+(?:the\s+)?(?:system\s+|current\s+)?volume(?:\s+level)?|volume\s+level)\b', vol_low)
                  or re.search(
                      r'\b(?:(?:turn|set|put|bring|adjust|change|raise|lower|increase|decrease|crank)\s+(?:the\s+|my\s+)?(?:system\s+|master\s+)?(?:volume|audio|sound|speakers?)'
                      r'|(?:turn|bring|crank)\s+(?:down|up)\s+(?:the\s+|my\s+)?(?:system\s+|master\s+)?(?:volume|audio|sound|speakers?)'
+                     r'|turn\s+(?:off|on)\s+(?:the\s+|my\s+)?(?:system\s+|master\s+)?(?:volume|audio|sound|speakers?)'
+                     r'|silence\s+(?:the\s+|my\s+)?(?:system|audio|sound|speakers?|pc|computer|laptop)'
                      r'|make\s+it\s+(?:a\s+(?:bit|little)\s+|slightly\s+)?(?:quieter|softer|louder)'
                      r'|(?:system\s+)?volume\s+(?:to|down|up|\d{1,3}\s*%?)'
                      r'|(?:un)?mute(?:\s+(?:the\s+|my\s+)?(?:system|volume|audio|sound|pc|computer|laptop|speakers?))?)\b',
@@ -1103,7 +1135,7 @@ def direct_request(freefall, api, job, hub):
             return {'status': 'incomplete', 'answer': f'Could not adjust or verify system volume: {exc}'}
 
     # 5. Show hidden tray icons
-    if re.search(r'\b(?:show\s+hidden\s+tray\s+icons|open\s+(?:the\s+)?(?:system\s+)?tray(?:\s+overflow)?)\b', low):
+    if re.search(r'\b(?:show\s+hidden\s+tray\s+icons|open\s+(?:the\s+)?(?:system\s+)?tray(?:\s+overflow)?)\b', low) and not _SEPARATOR.search(text):
         try:
             import ctypes
             u32 = ctypes.windll.user32

@@ -311,9 +311,12 @@ def browser_request(text):
     phrase=re.sub(r'^go on\s+', 'open ', phrase)
     site_names='|'.join(re.escape(k) for k in sorted(KNOWN_URLS,key=len,reverse=True) if k not in ('x','docs','drive','sheets','maps','calendar','translate','teams'))
     phrase=re.sub(r'^(?:pull|bring)\s+up\s+(?=(?:my\s+|the\s+)?(?:www\.)?(?:'+site_names+r'|https?://)\b)','open ',phrase)
+    phrase=re.sub(r'\s+(?:please|right now|now|for me)$','',phrase)
     chrome=bool(re.search(r'\b(?:in|using|on) (?:google(?: chrome)?|gogole|chrome)\b|'
                           r'^(?:open|launch) (?:google )?chrome\b',phrase))
     phrase=re.sub(r'^(?:open|launch) (?:google )?chrome (?:and|then) (?:go to|open) ', 'open ',phrase)
+    phrase=re.sub(r'^(?:open|launch) (?:google )?chrome (?:and|then) (?:search|look up)(?:\s+google)?\s+(?:for\s+)?',
+                  'open google and search for ',phrase)
     phrase=re.sub(r'\s+(?:in|using|on) (?:google chrome|google|gogole|chrome)$','',phrase)
     chess=chess_computer_request(phrase)
     if chess:
@@ -325,17 +328,27 @@ def browser_request(text):
         return maps
     def request(url,video=False):
         return {'url':url,'video':video,**({'browser':'chrome'} if chrome else {})}
+    if re.match(r'^(?:how (?:do|can|should|would|to)\b|why\b|explain\b|teach me\b)',phrase,re.I):return None
     if re.search(r'\b(?:not|never|don.t|except|delete|send|install|download)\b',phrase):return None
     _multistep_tail=re.compile(
         r'(?:,\s*|\s+)(?:and(?:\s+then)?|then|after that)\s+'
         r'(?:leave|post|write|type|add|like|dislike|subscribe|comment|share|reply|save|bookmark|'
-        r'click|open|copy|move|sort|fill|submit|edit|create|message|dm)\b',re.I)
+        r'click|open|copy|move|sort|fill|submit|edit|create|message|dm|'
+        r'put|check|read|summarize|list|rename|schedule|book|buy|order|pay|'
+        r'login|log in|sign in|sign up|register|export|import|print|scroll|close|'
+        r'maximize|minimize|pause|skip|mute|unmute|turn|set|adjust|raise|lower|increase|decrease|'
+        r'upload|download|delete|remove|send|forward|archive|star|pin)\b',re.I)
+    def _clean_search_query(raw_q):
+        q=raw_q.strip(' .!?')
+        q=re.sub(r'^(?:me|us)\s+','',q,flags=re.I)
+        q=re.sub(r'^(?:a|some)\s+(?=(?:music|song|songs|video|videos|track|tracks|playlist|playlists|tutorial|tutorials|recipe|recipes)\b)','',q,flags=re.I)
+        return q.strip(' .!?')
     phrase=re.sub(r'^(?:search|find|look up) (?:on )?you ?tube(?:\.com)? (?:for )?',
                   'open youtube and search for ',phrase)
     if not _multistep_tail.search(phrase):
         on_youtube_search=re.fullmatch(r'(?:search(?: for)?|find|look up) (.+?) on you ?tube(?:\.com)?',phrase)
-        if on_youtube_search and on_youtube_search[1].strip():
-            return request(site_search_url('youtube',on_youtube_search[1].strip()),False)
+        if on_youtube_search and _clean_search_query(on_youtube_search[1]):
+            return request(site_search_url('youtube',_clean_search_query(on_youtube_search[1])),False)
     youtube_search=re.fullmatch(
         r'(?:(?:open|go to|navigate to|launch) (?:my |the )?)?(?:www\.)?you ?tube(?:\.com)?'
         r',? (?:and |then )?(?:search(?: for)?|find|look up) (.+)',phrase)
@@ -346,17 +359,35 @@ def browser_request(text):
     if youtube_search:
         action=re.fullmatch(r'(.+?)'+playback,youtube_search[1])
         if action and not _multistep_tail.search(action[1]):
-            return request(site_search_url('youtube',action[1]),True)
+            cleaned_q=_clean_search_query(action[1])
+            if cleaned_q:return request(site_search_url('youtube',cleaned_q),True)
     play_on_youtube=re.fullmatch(r'(?:play|put on|watch) (.+?) on you ?tube(?:\.com)?',phrase)
     if play_on_youtube and not _multistep_tail.search(play_on_youtube[1]):
-        return request(site_search_url('youtube',play_on_youtube[1]),True)
+        cleaned_q=_clean_search_query(play_on_youtube[1])
+        if cleaned_q:return request(site_search_url('youtube',cleaned_q),True)
+    _search_sites='|'.join(re.escape(k) for k in sorted(SITE_SEARCH_PATTERNS,key=len,reverse=True)
+                          if k not in ('google maps','google map','maps','google translate'))
+    # Standalone named-site search: "search reddit for X", "look up X on wikipedia", etc.
+    if not _multistep_tail.search(phrase):
+        direct_site=re.fullmatch(r'(?:search|look up)\s+(?:on\s+)?('+_search_sites+r')(?:\.(?:com|org|net|io|tv|so|ai))?\s+(?:for\s+)?(.+)',phrase)
+        if direct_site:
+            cleaned_q=_clean_search_query(direct_site[2])
+            if cleaned_q:
+                target_url=site_search_url(direct_site[1],cleaned_q)
+                if target_url:return request(target_url,False)
+        on_site=re.fullmatch(r'(?:search(?: for)?|find|look up)\s+(.+?)\s+on\s+('+_search_sites+r')(?:\.(?:com|org|net|io|tv|so|ai))?',phrase)
+        if on_site and not re.search(r'\b(?:my|the|this)\s+(?:workspace|repo|repository|files?|folder|directory)\b',on_site[1]):
+            cleaned_q=_clean_search_query(on_site[1])
+            if cleaned_q:
+                target_url=site_search_url(on_site[2],cleaned_q)
+                if target_url:return request(target_url,False)
     search_match=re.fullmatch(
         r'(?:open|go to|navigate to|launch)\s+(?:my\s+|the\s+)?(?:www\.)?([a-z0-9. ]+?)'
         r',?\s+(?:and\s+|then\s+)?(?:search|find|look\s+up)(?:\s+for)?\s+(.+)',phrase)
     if search_match:
-        site_key=search_match[1].strip().removesuffix('.com').removesuffix('.org')
-        query=search_match[2].strip(' .!?')
-        if site_key in SITE_SEARCH_PATTERNS and query and not _multistep_tail.search(query):
+        site_key=re.sub(r'\.(?:com|org|net|io|tv|so|ai)$','',search_match[1].strip())
+        query=_clean_search_query(search_match[2])
+        if site_key in SITE_SEARCH_PATTERNS and query and not _multistep_tail.search(search_match[2]):
             target_url=site_search_url(site_key,query)
             if target_url:return request(target_url,False)
     match=re.fullmatch(r'(?:open|go to|navigate to|launch)\s+'

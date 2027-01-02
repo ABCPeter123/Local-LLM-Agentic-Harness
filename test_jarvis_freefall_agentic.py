@@ -552,6 +552,116 @@ class AgenticTests(unittest.TestCase):
             self.assertNotIn('desktop_windows',model.tool_sets[3])
         finally:ws.db.close()
 
+    def test_multi_action_direct_requests_linearize_without_dropping_steps(self):
+        import jarvis_freefall_tools as jft
+        vol={'pct':50,'muted':False}
+        def fake_read():return vol['pct'],vol['muted']
+        def fake_write(*,percent=None,mute=None):
+            if percent is not None:vol['pct']=percent
+            if mute is not None:vol['muted']=mute
+        with patch('jarvis_freefall_plan.semantic_route',return_value='native'), \
+             patch.object(jft,'_read_system_volume',side_effect=fake_read), \
+             patch.object(jft,'_write_system_volume',side_effect=fake_write), \
+             patch.object(jft,'launch_app',return_value={'status':'completed_unverified','answer':'Requested Windows to open notepad.'}) as launch:
+            res=self.mode.run(None,job('Turn the volume down a bit and open notepad'),self.hub)
+            self.assertEqual(vol['pct'],40)
+            self.assertIn('40%',res['answer'])
+            launch.assert_called_once()
+            res2=self.mode.run(None,job('Turn the volume down a bit and tell me my battery level'),self.hub)
+            self.assertEqual(vol['pct'],30)
+            self.assertIn('30%',res2['answer'])
+            self.assertRegex(res2['answer'],r'(?i)battery')
+
+    def test_non_action_chat_guards_and_direct_request_safety(self):
+        import jarvis_freefall_tools as jft
+        from jarvis_fast_math import answer as fast_math
+        with patch('jarvis_freefall_chat.answer',return_value={'status':'completed','answer':'Info.'}) as chat_answer, \
+             patch('jarvis_freefall_plan.semantic_route',return_value='native'), \
+             patch.object(jft,'_write_system_volume') as vol_write:
+            for prompt in (
+                'can you tell me how to set volume to 50',
+                'explain how to mute the speakers',
+                'never search youtube',
+                'stop opening chrome',
+                'why is my battery draining fast?',
+                'how to rename a file in windows',
+            ):
+                with self.subTest(prompt=prompt):
+                    res=self.mode.run(None,job(prompt),self.hub)
+                    self.assertEqual(res['status'],'completed')
+            vol_write.assert_not_called()
+            self.assertEqual(chat_answer.call_count,6)
+
+        # Dates, ratios, code filenames, and multi-action tails must not be hijacked by direct_request.
+        for prompt in (
+            'what is 2026-01-01?',
+            'what is 24/7?',
+            'what is 50/50?',
+            'check why battery.py fails',
+            'calculate 15*12 and enter it into the open google doc',
+            'find the 5 largest files in C:\\tmp and delete them',
+            'rename a.txt to b.txt and open b.txt',
+            'delete old.txt and open notepad',
+        ):
+            with self.subTest(direct_guard=prompt):
+                self.assertIsNone(jft.direct_request(self.mode,None,job(prompt),self.hub))
+
+        # Fast math handles comma-grouped percentages.
+        res=fast_math("What's 18% of 2,450, plus 37")
+        self.assertIsNotNone(res)
+        self.assertEqual(res['status'],'verified')
+        self.assertIn('478',res['answer'])
+
+    def test_natural_volume_unquoted_desktop_file_and_app_request_guards(self):
+        import jarvis_freefall_tools as jft
+        vol={'pct':50,'muted':False}
+        def fake_read():return vol['pct'],vol['muted']
+        def fake_write(*,percent=None,mute=None):
+            if percent is not None:vol['pct']=percent
+            if mute is not None:vol['muted']=mute
+        with patch.object(jft,'_read_system_volume',side_effect=fake_read), \
+             patch.object(jft,'_write_system_volume',side_effect=fake_write):
+            res=jft.direct_request(self.mode,None,job('turn off the sound'),self.hub)
+            self.assertEqual(res['status'],'completed');self.assertTrue(vol['muted'])
+            res=jft.direct_request(self.mode,None,job('turn on the sound'),self.hub)
+            self.assertEqual(res['status'],'completed');self.assertFalse(vol['muted'])
+            res=jft.direct_request(self.mode,None,job('silence the audio'),self.hub)
+            self.assertEqual(res['status'],'completed');self.assertTrue(vol['muted'])
+            res=jft.direct_request(self.mode,None,job('set volume to 35% and unmute'),self.hub)
+            self.assertEqual(res['status'],'completed');self.assertEqual(vol['pct'],35);self.assertFalse(vol['muted'])
+            res=jft.direct_request(self.mode,None,job('turn volume down and mute'),self.hub)
+            self.assertEqual(res['status'],'completed');self.assertEqual(vol['pct'],20);self.assertTrue(vol['muted'])
+
+        # Unquoted desktop file creation writes exact text into sandboxed USERPROFILE/Desktop.
+        with tempfile.TemporaryDirectory() as tmp:
+            desktop=Path(tmp)/'Desktop';desktop.mkdir()
+            with patch.dict('os.environ',{'USERPROFILE':tmp}), \
+                 patch.object(jft,'reveal_changed_paths',return_value=[]):
+                res=jft.direct_request(self.mode,None,job('create a file notes.txt on my desktop saying hi there'),self.hub)
+                self.assertEqual(res['status'],'completed')
+                self.assertEqual((desktop/'notes.txt').read_text(encoding='utf-8'),'hi there')
+
+        # app_request handles aliases/filler and rejects non-app/multi-clause prompts.
+        self.assertEqual(jft.app_request('open vscode right now'),'vscode')
+        self.assertEqual(jft.app_request('launch notepad please'),'notepad')
+        for bad in ('run the unit tests','start a timer for 5 minutes','open notepad, then type hello','open the door'):
+            with self.subTest(bad_app=bad):
+                self.assertIsNone(jft.app_request(bad))
+
+    def test_tool_request_recognizes_local_data_and_organization(self):
+        from jarvis_freefall_tools import tool_request
+        for prompt in (
+            'check how many lines are in jarvis.py',
+            'summarize the columns in report.csv',
+            'organize the files in my downloads folder by file type',
+            'move all pdf files into a pdfs subfolder',
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(tool_request(prompt),'workspace')
+        for non_tool in ('how to rename a file','can you tell me how to check lines in a file'):
+            with self.subTest(non_tool=non_tool):
+                self.assertIsNone(tool_request(non_tool))
+
 
 if __name__=='__main__':unittest.main()
 

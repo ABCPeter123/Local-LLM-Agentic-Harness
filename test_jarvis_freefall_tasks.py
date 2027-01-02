@@ -265,5 +265,36 @@ class FreefallTaskTests(unittest.TestCase):
             finally:
                 release.set();hub.shutdown();thread.join(6)
 
+    def test_browser_query_cleanup_standalone_search_and_multistep_guards(self):
+        # Clean filler "me a " from YouTube search queries (from real chat log turn 223).
+        vibe=browser_request('can you open youtube and find me a music that fits the vibe')
+        self.assertIsNotNone(vibe)
+        self.assertEqual(vibe['url'],'https://www.youtube.com/results?search_query=music+that+fits+the+vibe')
+        self.assertFalse(vibe['video'])
+
+        # Standalone named-site searches and "open chrome and search for ...".
+        reddit=browser_request('search reddit for mechanical keyboards')
+        self.assertEqual(reddit['url'],'https://www.reddit.com/search/?q=mechanical+keyboards')
+        wiki=browser_request('look up quantum computing on wikipedia')
+        self.assertEqual(wiki['url'],'https://en.wikipedia.org/wiki/Special:Search?search=quantum+computing')
+        chrome_s=browser_request('open chrome and search for python asyncio')
+        self.assertEqual(chrome_s['url'],'https://www.google.com/search?q=python+asyncio')
+        self.assertEqual(chrome_s['browser'],'chrome')
+
+        # Do not hijack generic web research, workspace searches, or multi-step tails.
+        for prompt in (
+            'search the web for python 3.14',
+            'search for RTX 5090 release date',
+            'search my workspace for api_key',
+            'open youtube and search for python and mute the audio',
+            'open google drive and put the invoice in a folder',
+            'open reddit and read the top post',
+            'open amazon and buy wireless mouse',
+            'open calendar and schedule a meeting',
+            'how to search reddit for keyboards',
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(browser_request(prompt))
+
 
 if __name__=='__main__':unittest.main()
