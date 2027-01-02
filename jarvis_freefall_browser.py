@@ -287,6 +287,36 @@ def google_maps_request(phrase):
 
 CHESS_COMPUTER_URL='https://www.chess.com/play/computer'
 
+_MOOD_QUESTION='What mood or vibe should the music match?'
+_MOOD_WORDS=r'(?:happy|sad|relaxed|calm|chill|energetic|upbeat|romantic|melancholy|angry|anxious|peaceful|focused|sleepy|nostalgic)'
+
+def youtube_mood_request(text, history=()):
+    """Resolve an explicitly stated mood, or ask instead of guessing one."""
+    phrase=clean_lead(text).lower().strip(' .!?')
+    target=bool(re.search(r'\b(?:youtube|you tube)\b',phrase) and
+                re.search(r'\b(?:music|songs?|tracks?|playlist)\b',phrase) and
+                re.search(r'\b(?:fits?|match(?:es|ing)?)\s+(?:my|the|this)\s+(?:mood|vibe)\b',phrase) and
+                re.search(r'\b(?:open|go|search|find|infd|look|play)\b',phrase) and
+                not re.search(r"\b(?:not|never|don.t|do not)\b",phrase))
+    latest=history[-1] if history else {}
+    followup=latest.get('answer')==_MOOD_QUESTION and bool(re.fullmatch(r'(?:i(?: am|\'m) (?:feeling )?|feeling |(?:the )?(?:mood|vibe) is )?'+_MOOD_WORDS+r'[ .!?]*',phrase))
+    if not target and not followup:return None
+    original=phrase if target else str(latest.get('request','')).lower()
+    if re.search(r'\b(?:and|then)\s+(?:mute|unmute|open|close|set|turn|send|write|delete|create|search)\b',original):
+        return {'status':'incomplete','answer':'Please specify the mood and the other action separately so I do not miss a step.'}
+    sources=[phrase]
+    if target and history:sources.append(str(latest.get('request','')).lower())
+    mood=None
+    for source in sources:
+        if re.search(r"\b(?:not|never|don.t|was|were|yesterday)\b",source):continue
+        match=re.search(r'\b(?:i(?: am|\'m) (?:feeling )?|feeling |(?:mood|vibe) (?:is|: )\s*)('+_MOOD_WORDS+r')\b',source)
+        if not match and (source==phrase and followup):match=re.fullmatch(r'('+_MOOD_WORDS+r')[ .!?]*',source)
+        if match:
+            mood=match[1];break
+    if not mood:return {'status':'incomplete','answer':_MOOD_QUESTION}
+    play=bool(re.search(r'\b(?:play|watch|start|put on)\b',original))
+    return {'request':{'url':site_search_url('youtube',mood+' music'),'video':play}}
+
 
 def chess_computer_request(phrase):
     """Recognize requests to play Chess.com against its computer opponent."""
@@ -301,6 +331,7 @@ def chess_computer_request(phrase):
 
 
 def browser_request(text):
+    if youtube_mood_request(text):return None
     phrase=clean_lead(text).lower().strip(' .!?')
     phrase=re.sub(r'\b(?:uh|um|just|please)\b[ ,]*','',phrase)
     phrase=' '.join(phrase.split())
@@ -472,7 +503,7 @@ class BrowserLauncher:
                  if isinstance(navigation,dict) and navigation.get('new_tab')
                  else 'Requested navigation in the existing browser tab.')
         if fallback:return {'status':'incomplete','answer':'I opened YouTube but could not select a video.'}
-        if request['video']:message+=' I could not verify playback.'
+        if request['video']:return {'status':'incomplete','answer':message+' I could not verify playback.'}
         return {'status':'completed_unverified','answer':message}
 
     def run(self,request,cancel):
@@ -487,7 +518,7 @@ class BrowserLauncher:
             self.recent={k:t for k,t in self.recent.items() if now-t<30}
             if cancel.is_set():return {'status':'cancelled','answer':'Stopped.'}
             if key in self.recent:
-                return {'status':'completed_unverified','answer':'That page was already opened recently.'}
+                return {'status':'incomplete' if request['video'] else 'completed_unverified','answer':'That page was requested recently.'+(' I could not verify playback.' if request['video'] else '')}
         if request['video']:
             video=self.find_video(cancel,url)
             if cancel.is_set():return {'status':'cancelled','answer':'Stopped.'}
@@ -497,7 +528,7 @@ class BrowserLauncher:
             if cancel.is_set():return {'status':'cancelled','answer':'Stopped.'}
             now=self.clock()
             if now-self.recent.get(key,float('-inf'))<30:
-                return {'status':'completed_unverified','answer':'That page was already opened recently.'}
+                return {'status':'incomplete' if request['video'] else 'completed_unverified','answer':'That page was requested recently.'+(' I could not verify playback.' if request['video'] else '')}
             chrome_unavailable=False
             try:
                 opened=request.get('browser')=='chrome' and self.open_chrome(url)
@@ -509,10 +540,10 @@ class BrowserLauncher:
             self.recent[key]=now
             if request.get('reuse'):self.session_open=True
         if fallback:return {'status':'incomplete','answer':'YouTube was opened, but I could not select a video.'}
-        answer='Opened '+('a YouTube video' if request['video'] else 'the page')+' in your browser.'
+        answer='Requested opening '+('a YouTube video' if request['video'] else 'the page')+' in your browser.'
         if request['video']:answer+=' I could not verify playback.'
         if chrome_unavailable:answer+=' Chrome was unavailable, so I used the default browser.'
-        return {'status':'completed_unverified','answer':answer}
+        return {'status':'incomplete' if request['video'] else 'completed_unverified','answer':answer}
 
 
 _shared_browser=BrowserLauncher()

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
 
-from jarvis_freefall_browser import BrowserLauncher,browser_request
+from jarvis_freefall_browser import BrowserLauncher,browser_request,youtube_mood_request
 from jarvis_freefall_conversation import DirectedSpeech,task_intent
 from jarvis_freefall_tasks import DesktopAccess
 from jarvis_freefall_model_proxy import shared_freefall_model
@@ -19,6 +19,25 @@ from jarvis_ui import Hub,run_engine
 
 
 class FreefallTaskTests(unittest.TestCase):
+    def test_youtube_mood_request_and_followup(self):
+        from jarvis_freefall import FreefallMode
+        raw='go on youtube and infd me a music that fits the mood'
+        mode=FreefallMode(Path('.'))
+        job=SimpleNamespace(text=raw,history=[])
+        result=mode.run(None,job,Mock())
+        self.assertEqual(result['status'],'incomplete')
+        self.assertIn('What mood',result['answer'])
+        self.assertIsNone(youtube_mood_request('do not open youtube and find music that fits the mood'))
+        history=[{'request':"I'm feeling sad",'answer':'I hear you.'}]
+        mood=youtube_mood_request(raw,history)
+        self.assertEqual(mood['request']['url'],'https://www.youtube.com/results?search_query=sad+music')
+        history=[{'request':raw,'answer':result['answer'],'status':'incomplete'}]
+        self.assertIn('chill+music',youtube_mood_request('chill',history)['request']['url'])
+        self.assertEqual(youtube_mood_request(raw,[{'request':"I'm not feeling sad"}])['status'],'incomplete')
+        with patch.object(mode,'_run_single',return_value={'status':'completed_unverified','answer':'requested'}) as run:
+            mode.run(None,SimpleNamespace(text='chill',history=history),Mock())
+            self.assertEqual(run.call_args.args[1].text,'open youtube and search for chill music')
+
     def test_speech_filter_and_followups(self):
         now=[0]
         speech=DirectedSpeech(clock=lambda:now[0],window=10)
@@ -68,7 +87,8 @@ class FreefallTaskTests(unittest.TestCase):
                 result=BrowserLauncher(opener,lookup).run(request,threading.Event())
                 lookup.assert_called_once_with(search_url=request['url'])
                 opener.assert_called_once_with(video,new=2)
-                self.assertEqual(result['status'],'completed_unverified')
+                self.assertEqual(result['status'],'incomplete')
+                self.assertIn('could not verify playback',result['answer'])
 
     def test_youtube_selects_first_result_from_requested_search(self):
         request=browser_request('Open YouTube and search for lo-fi music and play one')
@@ -103,7 +123,7 @@ class FreefallTaskTests(unittest.TestCase):
         chrome=Mock(return_value=True)
         launcher=BrowserLauncher(opener,lambda:'https://www.youtube.com/watch?v=abcdefghijk',open_chrome=chrome)
         cancel=threading.Event()
-        self.assertEqual(launcher.run(req,cancel)['status'],'completed_unverified')
+        self.assertEqual(launcher.run(req,cancel)['status'],'incomplete')
         launcher.run(req,cancel)
         chrome.assert_called_once_with('https://www.youtube.com/watch?v=abcdefghijk')
         opener.assert_not_called()
@@ -266,11 +286,9 @@ class FreefallTaskTests(unittest.TestCase):
                 release.set();hub.shutdown();thread.join(6)
 
     def test_browser_query_cleanup_standalone_search_and_multistep_guards(self):
-        # Clean filler "me a " from YouTube search queries (from real chat log turn 223).
+        # An unspecified vibe needs clarification, not a literal search.
         vibe=browser_request('can you open youtube and find me a music that fits the vibe')
-        self.assertIsNotNone(vibe)
-        self.assertEqual(vibe['url'],'https://www.youtube.com/results?search_query=music+that+fits+the+vibe')
-        self.assertFalse(vibe['video'])
+        self.assertIsNone(vibe)
 
         # Standalone named-site searches and "open chrome and search for ...".
         reddit=browser_request('search reddit for mechanical keyboards')

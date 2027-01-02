@@ -147,6 +147,17 @@ class FreefallMode:
         from jarvis_freefall_tools import retry_request
         from jarvis_freefall_intent import resolve_continuation,continuation,demonstration
         history=getattr(job,'history',[])
+        from jarvis_freefall_browser import youtube_mood_request
+        mood_request=youtube_mood_request(job.text,history)
+        if mood_request:
+            if 'answer' in mood_request:return mood_request
+            import copy
+            mood_job=copy.copy(job)
+            from urllib.parse import parse_qs,urlsplit
+            query=parse_qs(urlsplit(mood_request['request']['url']).query)['search_query'][0]
+            mood_job.text='open youtube and search for '+query
+            if mood_request['request']['video']:mood_job.text+=' and play one'
+            return self._run_single(api,mood_job,hub,intent='native')
         from jarvis_freefall_tools import direct_request
         previous=resolve_continuation(job.text,history) or retry_request(job.text,history)
         if previous:

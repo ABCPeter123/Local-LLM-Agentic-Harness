@@ -1,6 +1,6 @@
 # JARVIS project map
 
-Freefall YouTube search and play requests use the requested search URL to select the first video in `jarvis_freefall_browser.py`. Playback remains unverified. See `test_jarvis_freefall_tasks.py`.
+Freefall YouTube search and play requests use the requested search URL to select the first video in `jarvis_freefall_browser.py`. Playback is reported incomplete when unverified. Mood-matching requests ask for an unspecified mood or use an explicitly stated recent mood; `jarvis_freefall.py` routes the clarification and follow-up. See `test_jarvis_freefall_tasks.py`.
 
 Start here for orientation, then read the linked source and recent logs for the task. This map is an index, not a substitute for current code. Updated 2026-12-25; paths are relative to this checkout.
 
