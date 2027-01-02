@@ -135,10 +135,15 @@ def find_installed_app(target, *, shortcut_dirs=None, program_dirs=None, check_r
 
 def app_request(text):
     phrase=clean_lead(text).strip(' .!?')
-    match=re.fullmatch(r'(?:open|launch|start|run)(?:\s+up)?\s+(?:the\s+|my\s+)?(?:windows\s+)?(.+?)(?:\s+(?:app|application|program))?',phrase,re.I)
+    if re.match(r'^(?:do not|don\'?t|never|how|why|explain|what)\b',phrase,re.I):
+        return None
+    match=re.fullmatch(r'(?:open|launch|start|run|fire\s+up|pop\s+open|boot\s+up)(?:\s+up)?\s+(?:the\s+|my\s+)?(.+?)(?:\s+(?:app|application|program))?',phrase,re.I)
     if not match:return None
-    candidate=match[1].strip().lower()
-    if candidate in (_APPS.keys()|_APP_LOCATIONS.keys()|WINDOWS_URI_APPS.keys()):return candidate
+    raw_candidate=match[1].strip().lower()
+    known=_APPS.keys()|_APP_LOCATIONS.keys()|WINDOWS_URI_APPS.keys()
+    if raw_candidate in known:return raw_candidate
+    candidate=re.sub(r'^windows\s+','',raw_candidate)
+    if candidate in known:return candidate
     if '.' not in candidate and ' and ' not in candidate and candidate not in _GENERIC_APP_WORDS:
         try:
             if find_installed_app(candidate) is not None:return candidate
@@ -817,8 +822,9 @@ def _handle_volume_request(low):
 
     down = bool(re.search(r'\b(?:down|lower|decrease|quieter|softer)\b', low))
     up = bool(re.search(r'\b(?:up|raise|increase|louder)\b', low))
-    if num_match and not (down or up):
-        target = max(0, min(100, int(num_match.group(1))))
+    abs_match = re.search(r'\b(?:to|at)\s+(\d{1,3})\s*%?', low)
+    if abs_match or (num_match and not (down or up)):
+        target = max(0, min(100, int((abs_match or num_match).group(1))))
         try:
             _write_system_volume(percent=target)
             after_pct, after_muted = _read_system_volume()
@@ -1081,15 +1087,18 @@ def direct_request(freefall, api, job, hub):
             return {'status': 'completed', 'answer': ' '.join(parts)}
 
     # 4. Volume control / mute (Core Audio COM with read-back verification)
-    if (re.search(r'\b(?:(?:what(?:\'s| is)|check|get|show)\s+(?:the\s+)?(?:system\s+|current\s+)?volume(?:\s+level)?|volume\s+level)\b', low)
-            or re.search(
-                r'\b(?:(?:turn|set|put|bring|adjust|change|raise|lower|increase|decrease)\s+(?:the\s+)?(?:system\s+|master\s+)?(?:volume|audio|sound)'
-                r'|(?:turn|bring)\s+(?:down|up)\s+(?:the\s+)?(?:system\s+|master\s+)?(?:volume|audio|sound)'
-                r'|(?:system\s+)?volume\s+(?:to|down|up|\d{1,3}\s*%?)'
-                r'|(?:un)?mute(?:\s+(?:the\s+)?(?:system|volume|audio|sound))?)\b',
-                low)):
+    vol_low = re.sub(r'\bvolum\b', 'volume', re.sub(r'\bturm\b', 'turn', low))
+    if (not re.search(r'\b(?:how (?:would|do|can|should) i|if i wanted to|do not|don\'?t|never)\b', vol_low)
+            and (re.search(r'\b(?:(?:what(?:\'s| is)|check|get|show)\s+(?:the\s+)?(?:system\s+|current\s+)?volume(?:\s+level)?|volume\s+level)\b', vol_low)
+                 or re.search(
+                     r'\b(?:(?:turn|set|put|bring|adjust|change|raise|lower|increase|decrease|crank)\s+(?:the\s+|my\s+)?(?:system\s+|master\s+)?(?:volume|audio|sound|speakers?)'
+                     r'|(?:turn|bring|crank)\s+(?:down|up)\s+(?:the\s+|my\s+)?(?:system\s+|master\s+)?(?:volume|audio|sound|speakers?)'
+                     r'|make\s+it\s+(?:a\s+(?:bit|little)\s+|slightly\s+)?(?:quieter|softer|louder)'
+                     r'|(?:system\s+)?volume\s+(?:to|down|up|\d{1,3}\s*%?)'
+                     r'|(?:un)?mute(?:\s+(?:the\s+|my\s+)?(?:system|volume|audio|sound|pc|computer|laptop|speakers?))?)\b',
+                     vol_low))):
         try:
-            return _handle_volume_request(low)
+            return _handle_volume_request(vol_low)
         except Exception as exc:
             return {'status': 'incomplete', 'answer': f'Could not adjust or verify system volume: {exc}'}
 

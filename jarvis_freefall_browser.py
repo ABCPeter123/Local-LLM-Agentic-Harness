@@ -35,11 +35,12 @@ def maps_navigation_request(text):
 
 
 def _maps_dir_url(destination,origin=''):
-    params={'api':'1','destination':destination}
+    params={'api':'1'}
     origin=origin.strip(' .!?')
     if origin and not _CURRENT_LOCATION.fullmatch(origin):
         if _PERSONAL_PLACE.fullmatch(origin) and origin.lower() not in ("home","work"):return None
         params['origin']=origin
+    params['destination']=destination
     return 'https://www.google.com/maps/dir/?'+urllib.parse.urlencode(params)
 
 
@@ -81,27 +82,63 @@ def maps_dir_url_error(url):
     return ''
 
 
+def _normalize_maps_phrase(text):
+    """Normalize common speech/typing mistakes in Maps direction queries."""
+    phrase=re.sub(r'\s+(?:please|right now|for me)$','',clean_lead(text).strip(' .!?'),flags=re.I)
+    phrase=re.sub(r'\bdirectfrom\b','direct from',phrase,flags=re.I)
+    phrase=re.sub(r'\bgogle\s+maps?\b','google maps',phrase,flags=re.I)
+    phrase=re.sub(r'\b(?:dirctions|directons|direcitons)\b','directions',phrase,flags=re.I)
+    phrase=re.sub(r'\b((?:take|direct|route|guide|drive|walk|bike|directions?)(?:\s+me)?)\s+form\b',r'\1 from',phrase,flags=re.I)
+    phrase=re.sub(r'\b(?:streeet|streat)\b','street',phrase,flags=re.I)
+    phrase=re.sub(r'\btornto\b','toronto',phrase,flags=re.I)
+    phrase=re.sub(r'\bavenu\b','avenue',phrase,flags=re.I)
+    return phrase
+
+
+_COMPLEX_ROUTE_MOD=re.compile(
+    r'\b(?:then|via|avoid\w*|without|stop at|detour|except|no\s+(?:tolls?|highways?|ferries?)|'
+    r'and\s+(?:open|tell|show|send|find|book|avoid\w*)|to)\b|[;!?]',re.I)
+
+
 def direct_maps_route(text):
     """Only shortcut complete requests with unambiguous endpoints."""
-    raw_phrase=re.sub(r'\s+(?:please|right now|for me)$','',clean_lead(text).strip(' .!?'),flags=re.I)
-    raw_phrase=re.sub(r'\bdirectfrom\b','direct from',raw_phrase,flags=re.I)
+    raw_phrase=_normalize_maps_phrase(text)
     if re.match(r'^(?:how (?:do|can|should|would) i(?! get from )|how does|why|what is|explain|teach me)\b',raw_phrase,re.I):
         return None
-    if re.search(r'\b(?:not|never|don\'?t|except|delete|send|install|download)\b',raw_phrase,re.I):
+    if re.search(r'\b(?:not|never|don\'?t|except|delete|send|install|download|via|avoid\w*|without|detour|no\s+(?:tolls?|highways?|ferries?))\b',raw_phrase,re.I):
         return None
+    mode_phrase=raw_phrase
+    trailing_mode=''
+    tm=re.search(r'\s+(on foot|by (?:car|bike|bicycle|cycling|transit|bus|train|subway))\s*$',mode_phrase,re.I)
+    if tm:
+        trailing_mode=tm[1].lower()
+        mode_phrase=mode_phrase[:tm.start()].strip(' .!?')
     named=re.fullmatch(
         r'(?:(?:(?:open|go to|go on|launch)\s+|on\s+|use\s+)?(?:my\s+|the\s+)?google\s+maps?(?:\s+and|\s+to|\s*:)?\s+)?'
-        r'(?:(?:get|give|find|show)\s+(?:me\s+)?(?:(?:the|a)\s+)?(?:(?:walking|driving|transit|biking|cycling)\s+)?directions?'
-        r'|(?:(?:walking|driving|transit|biking|cycling)\s+)?directions?'
+        r'(?:(?:get|give|find|show|plot)\s+(?:me\s+)?(?:(?:the|a)\s+)?(?:(?:walking|driving|transit|biking|cycling)\s+)?(?:directions?|route)'
+        r'|(?:(?:walking|driving|transit|biking|cycling)\s+)?(?:directions?|route)'
         r'|direct|guide|navigate|route|take|drive|walk|bike|how do i get|set\s*up(?:\s+(?:the\s+)?(?:route|directions))?)'
         r'(?:\s+me)?(?:\s+on\s+google\s+maps?)?\s+from\s+(.+?)\s+to\s+(.+)',
-        raw_phrase,re.I)
+        mode_phrase,re.I)
+    reversed_match=False
     if not named:
-        named=re.fullmatch(r'(?:from\s+)?((?:my\s+)?(?:home|work))\s+to\s+(\d+\s+.+)',raw_phrase,re.I)
+        named=re.fullmatch(
+            r'(?:(?:(?:open|go to|go on|launch)\s+|on\s+|use\s+)?(?:my\s+|the\s+)?google\s+maps?(?:\s+and|\s+to|\s*:)?\s+)?'
+            r'(?:(?:get|give|find|show|plot)\s+(?:me\s+)?(?:(?:the|a)\s+)?(?:(?:walking|driving|transit|biking|cycling)\s+)?(?:directions?|route)'
+            r'|(?:(?:walking|driving|transit|biking|cycling)\s+)?(?:directions?|route)|navigate|direct|take\s+me)'
+            r'(?:\s+on\s+google\s+maps?)?\s+to\s+(.+?)\s+from\s+(.+)',
+            mode_phrase,re.I)
+        if named:reversed_match=True
+    if not named:
+        named=re.fullmatch(r'(?:from\s+)?((?:my\s+)?(?:home|work))\s+to\s+(\d+\s+.+)',mode_phrase,re.I)
     if not named:return None
-    command=raw_phrase[:named.start(1)]
-    origin=named[1].strip(' .!?')
-    destination=re.sub(r'\s+(?:on|in|using)\s+(?:my\s+)?google\s+maps?$','',named[2],flags=re.I).strip(' .!?')
+    command=mode_phrase[:named.start(1)]
+    if reversed_match:
+        destination=named[1].strip(' .!?')
+        origin=named[2].strip(' .!?')
+    else:
+        origin=named[1].strip(' .!?')
+        destination=re.sub(r'\s+(?:on|in|using)\s+(?:my\s+)?google\s+maps?$','',named[2],flags=re.I).strip(' .!?')
     places=[]
     for place in (origin,destination):
         saved=re.fullmatch(r'(?:(?:my|the)\s+)?(home|work)',place,re.I)
@@ -109,7 +146,7 @@ def direct_maps_route(text):
             place=saved[1].lower()
         elif not place or _CURRENT_LOCATION.fullmatch(place) or _PERSONAL_PLACE.fullmatch(place):
             return None
-        elif re.search(r'\b(?:then|via|avoid|stop at|and (?:open|tell|show|send|find|book)|to)\b|[;!?]',place,re.I):
+        elif _COMPLEX_ROUTE_MOD.search(place):
             return None
         elif place.isdigit():
             return None
@@ -122,10 +159,13 @@ def direct_maps_route(text):
     url=_maps_dir_url(destination,origin)
     if not url:return None
     modes={'drive':'driving','driving':'driving','walk':'walking','walking':'walking',
-           'bike':'bicycling','biking':'bicycling','cycling':'bicycling','transit':'transit'}
+           'bike':'bicycling','biking':'bicycling','cycling':'bicycling','transit':'transit',
+           'on foot':'walking','by car':'driving','by bike':'bicycling','by bicycle':'bicycling',
+           'by cycling':'bicycling','by transit':'transit','by bus':'transit','by train':'transit','by subway':'transit'}
     mode=re.search(r'\b(?:drive|driving|walk|walking|bike|biking|cycling|transit)\b',command,re.I)
-    if mode:
-        url+='&travelmode='+modes[mode[0].lower()]
+    travel=modes[mode[0].lower()] if mode else modes.get(trailing_mode,'')
+    if travel:
+        url+='&travelmode='+travel
     return {'url':url,'video':False,'route_places':(origin,destination)}
 
 
@@ -179,10 +219,29 @@ def verify_maps_route(request,cancel):
 
 def google_maps_request(phrase):
     """Build a direct Google Maps URL for open, search, or navigation requests."""
-    if not re.search(r'\bgoogle\s+maps?\b',phrase):return None
-    if re.search(r'\b(?:not|never|don.t|except|delete|send|install|download)\b',phrase):return None
+    phrase=re.sub(r'\bgogle\s+maps?\b','google maps',phrase,flags=re.I)
+    if re.search(r'\b(?:not|never|don.t|except|delete|send|install|download|via|avoid\w*|without|detour|no\s+(?:tolls?|highways?|ferries?))\b',phrase,re.I):return None
+    if re.match(r'^(?:how (?:do|can|should|would) i|how does|why|what is|explain|teach me)\b',phrase,re.I):return None
     # Strip trailing filler like "please" / "right now".
     cleaned=re.sub(r'\s+(?:right now|now|for me)$','',phrase).strip(' .!?')
+    has_maps=bool(re.search(r'\bgoogle\s+maps?\b',cleaned))
+    if not has_maps:
+        # Allow unambiguous standalone directions/navigation to a non-personal destination.
+        bare=re.fullmatch(
+            r'(?:(?:get|give|find|show|plot)\s+(?:me\s+)?(?:(?:the|a)\s+)?(?:(?:walking|driving|transit|biking|cycling)\s+)?directions?'
+            r'|(?:(?:walking|driving|transit|biking|cycling)\s+)?directions?|navigate)(?:\s+me)?'
+            r'(?:\s+from\s+(.+?))?\s+to\s+(.+)',cleaned,re.I)
+        if not bare:return None
+        origin=(bare[1] or '').strip(' .!?')
+        dest=(bare[2] or '').strip(' .!?')
+        if not origin:
+            tail=re.match(r'^(.+?)\s+from\s+(.+?)$',dest)
+            if tail:
+                dest,origin=tail[1].strip(' .!?'),tail[2].strip(' .!?')
+        if not dest or _PERSONAL_PLACE.fullmatch(dest) or _CURRENT_LOCATION.fullmatch(dest):return None
+        if re.search(r'\b(?:the|my|this|that)\s+(?:file|folder|tab|page|window|app|website|repo|code)\b',dest,re.I):return None
+        url=_maps_dir_url(dest,origin)
+        return {'url':url,'video':False} if url else None
     if re.fullmatch(r'(?:open|go to|go on|navigate to|launch)\s+(?:my\s+|the\s+)?google\s+maps?',cleaned):
         return {'url':SITES['google maps'],'video':False}
     # Directions / navigation: "open/go on my google maps and navigate/direct/directions/route [from X] to Y"
@@ -239,7 +298,13 @@ def browser_request(text):
     phrase=clean_lead(text).lower().strip(' .!?')
     phrase=re.sub(r'\b(?:uh|um|just|please)\b[ ,]*','',phrase)
     phrase=' '.join(phrase.split())
+    phrase=re.sub(r'\bgogle\b','google',phrase)
+    phrase=re.sub(r'\byoutub\b|\byou tube\b','youtube',phrase)
+    phrase=re.sub(r'\bserach\b','search',phrase)
+    phrase=re.sub(r'\bredit\b','reddit',phrase)
     phrase=re.sub(r'^go on\s+', 'open ', phrase)
+    site_names='|'.join(re.escape(k) for k in sorted(KNOWN_URLS,key=len,reverse=True) if k not in ('x','docs','drive','sheets','maps','calendar','translate','teams'))
+    phrase=re.sub(r'^(?:pull|bring)\s+up\s+(?=(?:my\s+|the\s+)?(?:www\.)?(?:'+site_names+r'|https?://)\b)','open ',phrase)
     chrome=bool(re.search(r'\b(?:in|using|on) (?:google(?: chrome)?|gogole|chrome)\b|'
                           r'^(?:open|launch) (?:google )?chrome\b',phrase))
     phrase=re.sub(r'^(?:open|launch) (?:google )?chrome (?:and|then) (?:go to|open) ', 'open ',phrase)
@@ -255,8 +320,16 @@ def browser_request(text):
     def request(url,video=False):
         return {'url':url,'video':video,**({'browser':'chrome'} if chrome else {})}
     if re.search(r'\b(?:not|never|don.t|except|delete|send|install|download)\b',phrase):return None
+    _multistep_tail=re.compile(
+        r'(?:,\s*|\s+)(?:and(?:\s+then)?|then|after that)\s+'
+        r'(?:leave|post|write|type|add|like|dislike|subscribe|comment|share|reply|save|bookmark|'
+        r'click|open|copy|move|sort|fill|submit|edit|create|message|dm)\b',re.I)
     phrase=re.sub(r'^(?:search|find|look up) (?:on )?you ?tube(?:\.com)? (?:for )?',
                   'open youtube and search for ',phrase)
+    if not _multistep_tail.search(phrase):
+        on_youtube_search=re.fullmatch(r'(?:search(?: for)?|find|look up) (.+?) on you ?tube(?:\.com)?',phrase)
+        if on_youtube_search and on_youtube_search[1].strip():
+            return request(site_search_url('youtube',on_youtube_search[1].strip()),False)
     youtube_search=re.fullmatch(
         r'(?:(?:open|go to|navigate to|launch) (?:my |the )?)?(?:www\.)?you ?tube(?:\.com)?'
         r',? (?:and |then )?(?:search(?: for)?|find|look up) (.+)',phrase)
@@ -266,10 +339,10 @@ def browser_request(text):
         r'|(?:a|any|a random) (?:one|video|song|track))')
     if youtube_search:
         action=re.fullmatch(r'(.+?)'+playback,youtube_search[1])
-        if action:
+        if action and not _multistep_tail.search(action[1]):
             return request(site_search_url('youtube',action[1]),True)
     play_on_youtube=re.fullmatch(r'(?:play|put on|watch) (.+?) on you ?tube(?:\.com)?',phrase)
-    if play_on_youtube:
+    if play_on_youtube and not _multistep_tail.search(play_on_youtube[1]):
         return request(site_search_url('youtube',play_on_youtube[1]),True)
     search_match=re.fullmatch(
         r'(?:open|go to|navigate to|launch)\s+(?:my\s+|the\s+)?(?:www\.)?([a-z0-9. ]+?)'
@@ -277,10 +350,9 @@ def browser_request(text):
     if search_match:
         site_key=search_match[1].strip().removesuffix('.com').removesuffix('.org')
         query=search_match[2].strip(' .!?')
-        if site_key in SITE_SEARCH_PATTERNS and query:
+        if site_key in SITE_SEARCH_PATTERNS and query and not _multistep_tail.search(query):
             target_url=site_search_url(site_key,query)
             if target_url:return request(target_url,False)
-    site_names='|'.join(re.escape(k) for k in sorted(KNOWN_URLS,key=len,reverse=True) if k not in ('x','docs','drive','sheets','maps','calendar','translate','teams'))
     match=re.fullmatch(r'(?:open|go to|navigate to|launch)\s+'
         r'(?:(?:a |the )?new (?:chrome |google |browser )?tab (?:in (?:chrome|google) )?and (?:go to|open)\s+)?'
         r'(?:(?:my|the)\s+)?(?:www\.)?(youtube(?:\.com)?|google(?:\.com)?|chess(?:\.com)?|github(?:\.com)?|lichess(?:\.org)?|'+site_names+')'

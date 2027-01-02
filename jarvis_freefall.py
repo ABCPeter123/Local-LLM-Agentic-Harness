@@ -171,18 +171,22 @@ class FreefallMode:
         from jarvis_freefall_conversation import clean_lead
         phrase=clean_lead(job.text)
         from jarvis_freefall_browser import maps_navigation_request
-        if re.match(r'^how (?:do|can|should|would) i\b',phrase,re.I):
+        non_action_chat=bool(
+            re.match(r'^how (?:do|can|should|would) i\b',phrase,re.I)
+            or re.match(r'^if i (?:want(?:ed)?|need(?:ed)?) to\b.*\bhow (?:would|do|can|should) i\b',phrase,re.I)
+            or re.match(r'^(?:do not|don\'?t|never|please don\'?t)\s+(?:open|launch|go to|navigate|delete|remove|give|show|run|mute|turn|change)\b',phrase,re.I))
+        if non_action_chat:
             intent='chat'
         else:
+            if intent in ('desktop','workspace') and (
+                    re.match(r'^(?:delete|remove|rename)\s+(?:the\s+)?(?:file|folder|directory|[a-z]:\\)',phrase,re.I)
+                    or re.match(r'^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?file\s+(?:called|named)\s+.+\s+(?:on|to)\s+(?:my|the)\s+desktop\b',phrase,re.I)):
+                intent='native'
             if maps_navigation_request(job.text) and intent in (None,'chat','research','workspace'):
                 intent='desktop'
             if intent in (None,'native','chat','research','workspace'):
                 direct=direct_request(self,api,job,hub)
                 if direct is not None:return direct
-        if intent in ('desktop','workspace') and (
-                re.match(r'^(?:delete|remove|rename)\s+(?:the\s+)?(?:file|folder|directory|[a-z]:\\)',phrase,re.I)
-                or re.match(r'^(?:create|make|write)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?file\s+(?:called|named)\s+.+\s+(?:on|to)\s+(?:my|the)\s+desktop\b',phrase,re.I)):
-            intent='native'
         if intent and intent!='native':
             return self._run_single(api,job,hub,intent=intent)
         coding=re.search(r'\b(?:write|create)\b.*\b(?:python|script|function)\b.*\b(?:run|test) it\b',job.text,re.I)
@@ -218,11 +222,10 @@ class FreefallMode:
         if capability_question(job.text):
             return capability_answer(self.tool_options,self.allow_control,bool(self.tool_runner),self.autonomous)
         pointer=pointer_request(job.text) if not intent else None
-        # Complete explicit routes are deterministic browser actions even when
-        # semantic intent classifies the wording as chat.
-        browser=direct_maps_route(job.text)
+        browser=direct_maps_route(job.text) if intent!='chat' else None
         maps_navigation=intent!='chat' and not browser and maps_navigation_request(job.text)
-        if not intent and not browser and not maps_navigation:browser=browser_request(job.text)
+        if not browser and not maps_navigation and intent!='chat':
+            browser=browser_request(job.text)
         app=app_request(job.text) if not intent else None
         from jarvis_freefall_intent import desktop_intent
         route_name='agent' if intent=='desktop' else intent
@@ -276,7 +279,7 @@ class FreefallMode:
         from jarvis_freefall_chat import answer,quick_answer
         if pointer:
             return self._run(api,job,hub,pointer=pointer)
-        quick=None if semantic else quick_answer(job.text)
+        quick=quick_answer(job.text) if (not semantic or route_name=='chat') else None
         if quick is not None:return quick
         if route_name=='research' and not self.tool_runner:
             from jarvis_freefall_tools import research

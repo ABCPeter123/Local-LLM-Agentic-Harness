@@ -10,7 +10,7 @@ _COMPUTER=re.compile(r'\b(?:youtube|google|chrome|browser|tab|website|site|video
 
 def clean_lead(text):
     text=' '.join(str(text).replace('’',"'").strip().split())
-    lead=r'^(?:(?:hey\s+)?jarvis|hey|please|uh|um|yo|okay|ok|alright|bro|can you|could you|would you|will you|'
+    lead=r'^(?:(?:hey\s+)?jarvis|hey|please|uh|um|yo|okay|ok|alright|bro|can (?:you|u)|could (?:you|u)|would (?:you|u)|will (?:you|u)|'
     lead+=r'i (?:want|need|would like) you to|i\x27d like you to|try to)[\s,]+'
     while True:
         cleaned=re.sub(lead,'',text,count=1,flags=re.I).strip()
